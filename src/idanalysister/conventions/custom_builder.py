@@ -11,6 +11,8 @@ resolver code required:
         .stack_offset(2, 0x28)
         .build()
     )
+
+Declaring an index again replaces its earlier location.
 """
 
 from __future__ import annotations
@@ -52,10 +54,12 @@ class ConventionBuilder:
         self._register_names: dict[int, str] = {}
 
     def reg(self, index: int, register_name: str) -> "ConventionBuilder":
+        self._slot_specs.pop(index, None)
         self._register_names[index] = register_name
         return self
 
     def stack_offset(self, index: int, offset: int) -> "ConventionBuilder":
+        self._register_names.pop(index, None)
         self._slot_specs[index] = ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=offset)
         return self
 
@@ -63,6 +67,7 @@ class ConventionBuilder:
         """`position` counts from the top of the (non-register) push
         sequence at call time: 0 = the first stack argument (the last one
         pushed, i.e. closest to the call instruction)."""
+        self._register_names.pop(index, None)
         self._slot_specs[index] = ArgSlot(index=index, kind=SlotKind.STACK_PUSH, stack_push_position=position)
         return self
 

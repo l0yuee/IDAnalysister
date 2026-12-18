@@ -1,4 +1,4 @@
-"""Shared helper for locators that need to read a memory operand.
+"""Shared helpers for locators that read operands.
 
 Not a `Locator` itself — used by any locator whose source operand is a
 memory reference (register loads, pushes, register-indirect writes) to
@@ -9,9 +9,10 @@ local-write-shadowing search.
 
 from __future__ import annotations
 
+from idanalysister.core.bitslice import sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
-from idanalysister.core.insn_model import Operand, OperandKind
-from idanalysister.core.values import ValueLattice, unknown
+from idanalysister.core.insn_model import Instruction, Operand, OperandKind
+from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
 from idanalysister.locators.base import ResolutionContext
 
 
@@ -19,6 +20,10 @@ from idanalysister.locators.base import ResolutionContext
 #: without *any* wraparound would let a subtraction underflow into a
 #: nonsensical huge/negative address, so a default is safer than none.
 _DEFAULT_REGISTER_WIDTH = 8
+
+#: Plain moves, and the subset of them that sign-extends a narrower source.
+MOVE_MNEMONICS = ("mov", "movzx", "movsx", "movsxd")
+_SIGN_EXTENDING = ("movsx", "movsxd")
 
 
 def wrap_to_width(value: int, size_bytes: int) -> int:
@@ -40,10 +45,11 @@ def unsupported_address_shape(op: Operand) -> ValueLattice | None:
     Two shapes qualify, and both used to be silently flattened into an
     ordinary `(base, disp)` pair:
 
-    * **Indexed addressing** (`[base+index*scale+disp]`). The index is a
-      runtime value, so the operand names a *family* of addresses, not one
-      cell. Dropping it turns an array element access into an access to
-      element zero.
+    * **Indexed addressing** (`[base+index*scale+disp]`, and
+      `table[index*scale]` with no base register). The index is a runtime
+      value, so the operand names a *family* of addresses, not one cell.
+      Dropping it turns an array element access into an access to element
+      zero.
     * **A non-default segment override** (`fs:`/`gs:`, i.e. TLS). The
       displacement is an offset within a segment whose base is not known
       statically, so it is not a linear address and must not be read as
@@ -75,3 +81,25 @@ def load_memory_operand(op: Operand, ctx: ResolutionContext, before_ea: int) -> 
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
         return ctx.resolve_memory(op.reg, op.disp, before_ea, size)
     return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
+
+
+def read_operand(op: Operand, ctx: ResolutionContext, before_ea: int) -> ValueLattice:
+    """The value an instruction at `before_ea` reads from `op`, at the
+    operand's own width."""
+    if op.kind is OperandKind.REG:
+        return ctx.resolve_register(op.reg, before_ea, op.dtype_size)
+    if op.kind is OperandKind.IMMEDIATE:
+        return Concrete(op.imm_value, ValueKind.INT)
+    if op.is_memory:
+        return load_memory_operand(op, ctx, before_ea)
+    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
+
+
+def moved_value(instr: Instruction, value: ValueLattice) -> ValueLattice:
+    """What operand 0 of a `mov`-family instruction receives when operand 1
+    holds `value`: sign-extended for `movsx`/`movsxd`, as is otherwise
+    (`value` was read at the source's width, so zero-extension is free)."""
+    dst, src = instr.operand(0), instr.operand(1)
+    if instr.mnem in _SIGN_EXTENDING and src.dtype_size and dst.dtype_size:
+        return sign_extend_value(value, src.dtype_size * 8, dst.dtype_size * 8)
+    return value

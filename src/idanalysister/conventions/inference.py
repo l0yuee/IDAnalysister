@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.templates import BUILTIN_TEMPLATES, RegisterThenStackConvention
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -38,31 +39,51 @@ class PrototypeConvention(CallingConvention):
 
     @property
     def arg_count(self) -> int:
-        return len(self._prototype.arg_locations)
+        return self._prototype.arg_count
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
         by_index = {loc.index: loc for loc in self._prototype.arg_locations}
-        result: list[ArgSlot] = []
-        for index in range(num_args):
+        declared: list[ArgSlot] = []
+        for index in range(self.arg_count):
             loc = by_index.get(index)
             if loc is None:
-                # No prototype entry for this index (e.g. a variadic tail
-                # argument beyond the declared parameters) — fall back to
-                # an unresolved register slot rather than guessing a
-                # location; resolution degrades to Unknown cleanly.
-                result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=None))
+                # Split over several registers or stack slots. An unresolved
+                # register slot makes it `Unknown` rather than a guess.
+                declared.append(_nowhere(index))
             elif loc.is_register:
-                result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=loc.reg))
+                declared.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=loc.reg))
             else:
-                result.append(ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=loc.stack_offset))
-        return result
+                declared.append(
+                    ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=loc.stack_offset, size=loc.size)
+                )
+        if num_args <= len(declared):
+            return declared[:num_args]
+        # More arguments than the prototype has: the variable part of a
+        # `printf`, or IDA guessed the prototype and saw fewer than the
+        # caller knows of. They go where the function's convention puts the
+        # next ones.
+        template = self._template(port)
+        further = None if template is None else template.slots_after(declared, num_args, port)
+        return declared + (further or [_nowhere(index) for index in range(len(declared), num_args)])
+
+    def _template(self, port: "IdaPort") -> RegisterThenStackConvention | None:
+        # `calling_convention` tells the 32-bit ones apart. The 64-bit ABI
+        # follows from the file type instead.
+        name = self._prototype.calling_convention if port.pointer_size() == 4 else port.default_convention()
+        template = BUILTIN_TEMPLATES.get(name) if name is not None else None
+        return template if isinstance(template, RegisterThenStackConvention) else None
+
+
+def _nowhere(index: int) -> ArgSlot:
+    return ArgSlot(index=index, kind=SlotKind.REGISTER, reg=None)
 
 
 def infer(func_ea: int, port: "IdaPort") -> PrototypeConvention | None:
     """Build a `CallingConvention` from IDA's own recognized prototype for
     `func_ea`, or `None` if IDA has no prototype (caller should fall back
-    to a built-in template)."""
+    to a built-in template). A prototype without arguments is still a
+    prototype: its `arg_count` is 0."""
     prototype = port.get_prototype(func_ea)
-    if prototype is None or not prototype.arg_locations:
+    if prototype is None:
         return None
     return PrototypeConvention(prototype)

@@ -29,6 +29,10 @@ class RegisterThenStackConvention(CallingConvention):
     stack_base_offset: int = 0
     #: For stack_mode == "offset": byte increment per stack argument.
     stack_arg_size: int = 4
+    #: Whether an argument uses up the register at its own position even if
+    #: it is passed elsewhere: on Windows x64, the argument after a `double`
+    #: in xmm0 is in rdx. Otherwise it is in the first register still free.
+    positional: bool = False
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
         result: list[ArgSlot] = []
@@ -45,6 +49,37 @@ class RegisterThenStackConvention(CallingConvention):
             else:
                 offset = self.stack_base_offset + stack_index * self.stack_arg_size
                 result.append(ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=offset))
+        return result
+
+    def slots_after(self, known: list[ArgSlot], num_args: int, port: "IdaPort") -> list[ArgSlot] | None:
+        """Slots for the arguments from `len(known)` up to `num_args`, each
+        of pointer size, given where the ones before them are. `None` if
+        `known` isn't a list this convention would produce."""
+        size = port.pointer_size()
+        registers = [port.register_by_name(name) for name in self.register_names]
+        taken = [(slot.index, slot.reg) for slot in known if slot.reg in registers and slot.reg is not None]
+        stack = [slot for slot in known if slot.kind is SlotKind.STACK_OFFSET]
+        if any(slot.kind is SlotKind.REGISTER and slot.reg is None for slot in known):
+            return None
+        if self.positional:
+            if any(registers[index : index + 1] != [reg] for index, reg in taken):
+                return None
+            free = dict(enumerate(registers))
+        else:
+            if [reg for _index, reg in taken] != registers[: len(taken)]:
+                return None
+            free = {len(known) + offset: reg for offset, reg in enumerate(registers[len(taken) :])}
+        next_offset = self.stack_base_offset
+        if stack:
+            last = max(stack, key=lambda slot: slot.stack_offset)
+            next_offset = last.stack_offset + -(-max(last.size or size, 1) // size) * size
+        result: list[ArgSlot] = []
+        for index in range(len(known), num_args):
+            if free.get(index) is not None:
+                result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=free[index]))
+            else:
+                result.append(ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=next_offset))
+                next_offset += size
         return result
 
 
@@ -70,6 +105,7 @@ MS_X64 = RegisterThenStackConvention(
     stack_mode="offset",
     stack_base_offset=0x20,
     stack_arg_size=8,
+    positional=True,
 )
 
 #: System V AMD64 ABI (Linux/macOS): first six integer/pointer args in rdi,

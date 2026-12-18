@@ -52,3 +52,14 @@ def test_join_all_empty_is_no_definition():
 def test_join_all_single_value_passthrough():
     v = Concrete(9, ValueKind.INT)
     assert join_all([v]) == v
+
+
+def test_join_ignores_the_formatting_hint_of_equal_values():
+    # `mov eax, offset x` on one path, `lea eax, x` on the other.
+    number, pointer = Concrete(0x404000, ValueKind.INT), Concrete(0x404000, ValueKind.POINTER)
+    assert join(number, pointer) == join(pointer, number) == pointer
+
+
+def test_memory_ref_is_known_only_if_its_contents_are():
+    assert MemoryRef(addr=0x1000, value=Concrete(1, ValueKind.INT)).is_known
+    assert not MemoryRef(addr=0x1000, value=unknown(UnknownReason.MEMORY_READ_FAILED)).is_known

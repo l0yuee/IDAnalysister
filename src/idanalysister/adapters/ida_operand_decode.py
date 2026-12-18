@@ -17,6 +17,9 @@ are silently lossy if taken at face value:
   `REX.X`/`REX.B` bits of the instruction's REX prefix (`insn_t.insnpref`).
   Reading `op_t.reg` directly therefore reports `[ebx+ecx*4]` as `[esp+0]`
   — a *stack-pointer-relative* access — and drops the index entirely.
+  `o_mem` operands can carry a SIB byte as well: `table[ecx*4]` has no base
+  register, so IDA classifies it like a plain global, with the index again
+  only in `op_t.specflag2`.
 
 * **Width.** IDA widens `op_t.addr` (displacement) and `op_t.value`
   (immediate) to a sign-extended 64-bit `ea_t`/`uval_t` regardless of the
@@ -87,6 +90,19 @@ def memory_operand_addressing(
     if not has_sib:
         return op_reg, None, 1
     return decode_sib(sib_byte, rex)
+
+
+def direct_operand_index(has_sib: bool, sib_byte: int, rex: int) -> tuple[int | None, int]:
+    """`(index_reg, scale)` for an `o_mem` operand.
+
+    `index_reg` is `None` for a plain global, including x86-64's SIB
+    encoding of an absolute address (`[disp32]` with neither register).
+    The SIB base field means "no base" here and is ignored.
+    """
+    if not has_sib:
+        return None, 1
+    _base, index_reg, scale = decode_sib(sib_byte, rex)
+    return index_reg, scale
 
 
 def sign_extend(value: int, bits: int = 64) -> int:

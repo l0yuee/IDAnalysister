@@ -10,9 +10,12 @@ the framework core"):
        operand kinds only — cheap, no IDA calls.
     3. `extract(instr, dest_operand, ctx)` computes the value, recursing
        into `ctx.resolve_register` / `ctx.resolve_memory` for source
-       operands that are themselves not yet resolved. Return
-       `LocatorOutcome.not_applicable()` for any shape you don't handle —
-       never guess.
+       operands that are themselves not yet resolved. Pass the operand's
+       `dtype_size` along, so that `not cx` reads 16 bits. Return
+       `LocatorOutcome.not_applicable()` for any shape you don't handle,
+       and `opaque(value)` for a source value you can't compute with —
+       never the source value itself, which would claim the instruction
+       did nothing.
     4. Register an instance with a `LocatorRegistry`, either by passing
        `registry=...` to `api.facade.ParamExtractor` at construction, or by
        calling `extractor.registry.register(YourLocator())` afterward.
@@ -28,6 +31,7 @@ call `register_example` to add it, exactly as a user would add their own.
 
 from __future__ import annotations
 
+from idanalysister.core.bitslice import int_of, opaque
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.values import Concrete, ValueKind
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
@@ -53,12 +57,13 @@ class NotLocator(Locator):
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
         dst = instr.operand(dest_operand)
-        prior = ctx.resolve_register(dst.reg, instr.ea)
-        if not isinstance(prior, Concrete) or not isinstance(prior.value, int):
-            return LocatorOutcome.resolved(prior)  # propagate Unknown/Symbolic as-is
+        prior = ctx.resolve_register(dst.reg, instr.ea, dst.dtype_size)
+        prior_int = int_of(prior)
+        if prior_int is None:
+            return LocatorOutcome.resolved(opaque(prior))
         width_bits = (dst.dtype_size or 4) * _BITS_PER_BYTE
         mask = (1 << width_bits) - 1
-        return LocatorOutcome.resolved(Concrete((~prior.value) & mask, ValueKind.INT))
+        return LocatorOutcome.resolved(Concrete(~prior_int & mask, ValueKind.INT))
 
 
 def register_example(registry: LocatorRegistry) -> None:

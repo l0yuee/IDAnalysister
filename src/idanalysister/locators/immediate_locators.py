@@ -29,6 +29,9 @@ class MovMemImmLocator(Locator):
         src = instr.operand(1)
         return LocatorOutcome.resolved(Concrete(src.imm_value, ValueKind.INT))
 
+    def copied_value(self, instr: Instruction, read):
+        return read(instr.operand(1))
+
 
 def register_builtins(registry: LocatorRegistry) -> None:
     registry.register(MovMemImmLocator())

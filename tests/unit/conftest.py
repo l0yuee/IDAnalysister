@@ -15,6 +15,8 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 from idanalysister.adapters.fake_port import FakeIdaPort
+from idanalysister.adapters.x86_implicit import lowers_first_operand
+from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 
 # Register numbers matching FakeIdaPort.DEFAULT_REGISTERS.
@@ -74,7 +76,7 @@ def mem_index(number, base_reg, index_reg, scale=4, disp=0, size=4):
     )
 
 
-def insn(ea, mnem, size, operands, written=None, read=None, itype=1, is_control_transfer=None):
+def insn(ea, mnem, size, operands, written=None, read=None, itype=1, is_control_transfer=None, **facts):
     """`written` defaults to True for operand 0 only (the common case),
     False elsewhere — pass an explicit tuple to override.
 
@@ -87,14 +89,20 @@ def insn(ea, mnem, size, operands, written=None, read=None, itype=1, is_control_
     bug that distinction exists to prevent.
 
     `is_control_transfer` defaults to True for call/jmp/j<cc>/ret mnemonics
-    (mirroring IDA's own CF_CALL|CF_JUMP|CF_STOP feature bits) and False
-    otherwise — pass an explicit bool to override."""
+    (mirroring what `IdaPortImpl` reports) and False
+    otherwise — pass an explicit bool to override. `facts` are the remaining
+    `Instruction` fields the adapter would fill in (`implicit_reg_writes`,
+    `is_repeated`); `takes_address` defaults to True for `lea`, and
+    `lowers_destination` to what the adapter's table says."""
     if written is None:
         written = tuple(i == 0 for i in range(len(operands)))
     if read is None:
         read = tuple(not (i == 0 and written[i]) for i in range(len(operands)))
     if is_control_transfer is None:
         is_control_transfer = mnem.startswith(("call", "jmp", "j", "ret"))
+    facts.setdefault("takes_address", mnem == "lea")
+    if operands and operands[0].kind is OperandKind.REG:
+        facts.setdefault("lowers_destination", lowers_first_operand(mnem, operands[-1].kind is OperandKind.IMMEDIATE))
     return Instruction(
         ea=ea,
         mnem=mnem,
@@ -104,4 +112,19 @@ def insn(ea, mnem, size, operands, written=None, read=None, itype=1, is_control_
         operand_written=written,
         operand_read=read,
         is_control_transfer=is_control_transfer,
+        **facts,
+    )
+
+
+def blocks(*edges):
+    """`BasicBlockInfo`s from `(start, end, *successor starts)` tuples, with
+    the predecessors filled in."""
+    return tuple(
+        BasicBlockInfo(
+            start,
+            end,
+            succ_starts=tuple(successors),
+            pred_starts=tuple(other for other, _end, *targets in edges if start in targets),
+        )
+        for start, end, *successors in edges
     )

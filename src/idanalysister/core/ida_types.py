@@ -30,6 +30,7 @@ class ArgLocation:
     reg: int | None = None  # processor register number, if is_register
     reg_name: str | None = None
     stack_offset: int | None = None  # offset from the argument area base, if not a register
+    size: int | None = None  # size of the argument in bytes, if its type has one
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,17 @@ class FunctionPrototype:
     inference (`conventions.inference`)."""
 
     calling_convention: str  # "cdecl" | "stdcall" | "fastcall" | "thiscall" | "ms_x64" | "sysv_x64" | "unknown"
+    #: One entry per argument whose location a single `ArgSlot` can
+    #: describe. An argument split over several places (a register pair, a
+    #: scattered struct) has none, so this can be shorter than `arg_count`.
     arg_locations: tuple[ArgLocation, ...]
     is_variadic: bool = False
+    #: Number of declared arguments; defaults to what `arg_locations` covers.
+    arg_count: int | None = None
+
+    def __post_init__(self):
+        if self.arg_count is None:
+            object.__setattr__(self, "arg_count", max((loc.index + 1 for loc in self.arg_locations), default=0))
 
 
 @dataclass(frozen=True)

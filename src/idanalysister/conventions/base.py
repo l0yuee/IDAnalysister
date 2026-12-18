@@ -22,11 +22,12 @@ if TYPE_CHECKING:
 class SlotKind(Enum):
     #: Value lives in a fixed register at call time.
     REGISTER = auto()
-    #: Value is the Nth-from-the-top element of a contiguous `push`
-    #: sequence immediately preceding the call (0 = the last instruction
-    #: pushed before the call, i.e. the topmost stack value / the
-    #: leftmost not-yet-in-a-register argument in a right-to-left push
-    #: order).
+    #: Value is where the Nth most recent `push` before the call leaves it
+    #: (0 = the topmost stack value, i.e. the leftmost argument that is not
+    #: in a register, arguments being pushed right to left). That is a stack
+    #: slot, and whatever was last written to it is the argument, `push` or
+    #: not. Only where IDA has no stack depths are the pushes themselves
+    #: counted.
     STACK_PUSH = auto()
     #: Value lives at a fixed byte offset from the stack pointer at the
     #: moment of the call (written via `mov [esp+N], ...` rather than a
@@ -41,6 +42,9 @@ class ArgSlot:
     reg: int | None = None  # for SlotKind.REGISTER
     stack_push_position: int | None = None  # for SlotKind.STACK_PUSH — see SlotKind docstring
     stack_offset: int | None = None  # for SlotKind.STACK_OFFSET
+    #: Size of the argument in bytes, when it is known to be wider than one
+    #: stack slot (`__int64` or a by-value struct on 32-bit x86).
+    size: int | None = None
 
 
 class CallingConvention(ABC):

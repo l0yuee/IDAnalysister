@@ -16,10 +16,13 @@ from ..conftest import (
     EBX,
     ECX,
     EDX,
+    EDI,
     ESI,
+    ESP,
     RCX,
     RDX,
     RSI,
+    blocks,
     imm,
     insn,
     mem_direct,
@@ -246,3 +249,198 @@ def test_unconverged_fixpoint_reports_budget_exceeded_rather_than_a_value(port64
     engine = make_engine(port64, max_instructions=1)
     result = engine.resolve_at(FUNC, arg_index=0, target_ea=0x500005, initial_reg=RCX)
     assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+# -- instructions that look like a move but are not ------------------------------------
+ARG0 = Symbolic("arg0")
+SPILL = insn(0x401000, "mov", 3, [mem_displ(0, EBP, -8), reg(1, ECX)])
+
+
+def test_only_a_move_carries_a_value_out_of_memory(port):
+    # `bsf ecx, [ebp-8]` has exactly the operand flags of a load.
+    out = simulate(port, [SPILL, insn(0x401003, "bsf", 4, [reg(0, ECX), mem_displ(1, EBP, -8)])], seed={ECX: ARG0})
+    assert isinstance(out.get_register(ECX), Unknown)
+
+
+def test_exchange_with_memory_changes_the_register(port):
+    out = simulate(
+        port,
+        [
+            insn(0x401000, "mov", 7, [mem_displ(0, EBP, -8), imm(1, 0)]),
+            insn(0x401007, "xchg", 3, [reg(0, ECX), mem_displ(1, EBP, -8)], written=(True, True), read=(True, True)),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert out.get_register(ECX) != ARG0
+
+
+def test_conditional_load_does_not_take_the_value_of_its_base_register(port):
+    out = simulate(
+        port, [insn(0x401000, "cmovz", 3, [reg(0, ECX), mem_displ(1, EAX, 0)])], seed={ECX: ARG0, EAX: ARG0}
+    )
+    assert isinstance(out.get_register(ECX), Unknown)
+
+
+# -- widths ------------------------------------------------------------------------------
+def test_reload_of_one_byte_is_labelled_as_such(port):
+    out = simulate(
+        port, [SPILL, insn(0x401003, "movzx", 4, [reg(0, EAX), mem_displ(1, EBP, -8, size=1)])], seed={ECX: ARG0}
+    )
+    assert out.get_register(EAX) == Symbolic("(arg0 & 0xff)")
+
+
+def test_move_of_a_narrow_register(port):
+    out = simulate(port, [insn(0x401000, "movzx", 3, [reg(0, EAX), reg(1, ECX, size=2)])], seed={ECX: Concrete(0x12345)})
+    assert out.get_register(EAX) == Concrete(0x2345)
+
+
+def test_partly_overwritten_slot_is_forgotten(port):
+    out = simulate(
+        port,
+        [
+            SPILL,
+            insn(0x401003, "mov", 4, [mem_displ(0, EBP, -7, size=1), imm(1, 0, size=1)]),
+            insn(0x401007, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
+
+
+# -- side effects ------------------------------------------------------------------------
+def test_implicit_register_write_is_applied(port):
+    out = simulate(
+        port,
+        [insn(0x401000, "stos", 2, [mem_phrase(0, EDI)], implicit_reg_writes=(EDI, ECX), is_repeated=True)],
+        seed={ECX: ARG0, EDI: ARG0},
+    )
+    assert isinstance(out.get_register(ECX), Unknown) and isinstance(out.get_register(EDI), Unknown)
+
+
+def test_push_overwrites_the_slot_it_lands_on(port):
+    for ea, delta in ((0x401000, -4), (0x401003, -4), (0x401006, 0), (0x40100B, -4)):
+        port.set_sp_delta(0x401000, ea, delta)
+    out = simulate(
+        port,
+        [
+            insn(0x401000, "mov", 3, [mem_displ(0, ESP, 0), reg(1, ECX)]),
+            insn(0x401003, "add", 3, [reg(0, ESP), imm(1, 4)], read=(True, True)),
+            insn(0x401006, "push", 5, [imm(0, 0)], written=(False,), implicit_reg_writes=(ESP,)),
+            insn(0x40100B, "mov", 3, [reg(0, EAX), mem_displ(1, ESP, 0)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert out.get_register(EAX) == Concrete(0)
+
+
+def test_local_whose_address_was_taken_does_not_survive_a_call(port):
+    reload_after = [
+        insn(0x401006, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        insn(0x40100B, "mov", 3, [reg(0, ESI), mem_displ(1, EBP, -8)]),
+    ]
+    address = insn(0x401003, "lea", 3, [reg(0, EAX), mem_displ(1, EBP, -8)])
+    out = simulate(port, [SPILL, address, *reload_after], seed={ECX: ARG0})
+    assert isinstance(out.get_register(ESI), Unknown)
+
+
+def test_local_kept_to_the_function_survives_a_call(port):
+    out = simulate(
+        port,
+        [
+            SPILL,
+            insn(0x401006, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+            insn(0x40100B, "mov", 3, [reg(0, ESI), mem_displ(1, EBP, -8)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert out.get_register(ESI) == ARG0
+
+
+# -- fixpoint ------------------------------------------------------------------------------
+def many_ways_into_one_block(port, last_path):
+    """90 `if (...) goto out;` in a row, then `last_path`, then `out:`"""
+    out_ea = FUNC + 0x1000
+    edges = [(FUNC + i * 4, FUNC + i * 4 + 4, FUNC + i * 4 + 4, out_ea) for i in range(90)]
+    last = FUNC + 90 * 4
+    edges += [(last, last + 8, out_ea), (out_ea, out_ea + 8)]
+    port.add_instructions([insn(start, "jz", 4, [mem_direct(0, out_ea)], written=(False,)) for start, *_ in edges[:90]])
+    port.add_instructions([last_path(last), insn(out_ea, "nop", 1, [])])
+    port.set_function(FUNC, out_ea + 8, blocks=blocks(*edges))
+    return make_engine(port).resolve_at(FUNC, arg_index=0, target_ea=out_ea, initial_reg=ECX)
+
+
+def test_every_incoming_path_counts_however_many_there_are(port):
+    changed = many_ways_into_one_block(port, lambda ea: insn(ea, "mov", 5, [reg(0, ECX), imm(1, 5)]))
+    assert isinstance(changed, Unknown) and changed.reason is UnknownReason.DIVERGENT_PATHS
+
+
+def test_many_incoming_paths_that_agree_are_not_a_budget_problem(port):
+    assert many_ways_into_one_block(port, lambda ea: insn(ea, "nop", 5, [])) == ARG0
+
+
+def test_back_edge_to_the_entry_block_is_a_path(port):
+    port.add_instructions(
+        [
+            insn(FUNC, "nop", 1, []),
+            insn(FUNC + 1, "mov", 5, [reg(0, ECX), imm(1, 5)]),
+            insn(FUNC + 6, "jmp", 2, [mem_direct(0, FUNC)], written=(False,)),
+        ]
+    )
+    port.set_function(FUNC, FUNC + 8, blocks=blocks((FUNC, FUNC + 8, FUNC)))
+    result = make_engine(port).resolve_at(FUNC, arg_index=0, target_ea=FUNC, initial_reg=ECX)
+    assert isinstance(result, Unknown)
+
+
+# -- stack cells under several names ---------------------------------------------------------
+def framed(port, *body):
+    """Run `body` (from 0x401003 on) with a classic frame and arg0 in ecx."""
+    deltas = dict.fromkeys((instr.ea for instr in body), -0x24)
+    for ea, delta in ({instr.next_ea: -0x24 for instr in body} | deltas | {0x401000: -4}).items():
+        port.set_sp_delta(0x401000, ea, delta)
+    return simulate(port, [insn(0x401000, "mov", 3, [reg(0, EBP), reg(1, ESP)]), *body], seed={ECX: ARG0})
+
+
+def test_store_through_a_copied_address_replaces_the_spilled_value(port):
+    out = framed(
+        port,
+        insn(0x401003, "mov", 3, [mem_displ(0, EBP, -8), reg(1, ECX)]),
+        insn(0x401006, "lea", 3, [reg(0, ESI), mem_displ(1, EBP, -0xC)]),
+        insn(0x401009, "mov", 7, [mem_displ(0, ESI, 4), imm(1, 7)]),
+        insn(0x401010, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+    )
+    assert out.get_register(EAX) == Concrete(7)
+
+
+def test_spill_survives_an_unpredictable_stack_pointer_only_under_its_own_name(port):
+    out = framed(
+        port,
+        insn(0x401003, "mov", 3, [mem_displ(0, EBP, -8), reg(1, ECX)]),
+        insn(0x401006, "mov", 3, [mem_displ(0, ESP, 0), reg(1, ECX)]),
+        insn(0x401009, "sub", 2, [reg(0, ESP), reg(1, EDX)], read=(True, True)),
+        insn(0x40100B, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+        insn(0x40100E, "mov", 3, [reg(0, ESI), mem_displ(1, ESP, 0)]),
+    )
+    assert out.get_register(EAX) == ARG0
+    assert isinstance(out.get_register(ESI), Unknown)
+
+
+# -- the instruction limit ----------------------------------------------------------------------
+def long_function(port, before, after):
+    """`before` instructions up to the target, `after` more behind it."""
+    target = FUNC + before
+    port.add_instructions([insn(FUNC + i, "nop", 1, []) for i in range(before + after)])
+    end = target + after
+    cfg = blocks((FUNC, target, target), (target, target + 1, target + 1), (target + 1, end))
+    port.set_function(FUNC, end, blocks=cfg)
+    return target
+
+
+def test_code_behind_the_target_costs_nothing(port):
+    target = long_function(port, before=10, after=500)
+    result = make_engine(port, max_instructions=50).resolve_at(FUNC, 0, target, initial_reg=ECX)
+    assert result == ARG0
+
+
+def test_default_limit_covers_functions_of_several_thousand_instructions(port):
+    target = long_function(port, before=9000, after=10)
+    assert make_engine(port).resolve_at(FUNC, 0, target, initial_reg=ECX) == ARG0

@@ -73,8 +73,18 @@ decrypt_then_call:
 ; call site whose arguments were prepared by this function, but recorded
 ; in IDA's xref graph as a jump reference (fl_JN), not a call reference
 ; (fl_CN). code_refs_to must not silently drop it.
+;
+; At the `jmp`, [esp] is this function's own return address — the callee
+; will return straight to our caller — so the first argument is [esp+4].
 caller_tail_call:
+    mov dword [esp+4], 0x77
+    jmp target_func
+
+; The hand-written variant: `push <return address>; jmp target` is a call in
+; all but name. 0x77 is the argument; the last push is *not*.
+caller_push_ret_jmp:
     push 0x77
+    push caller_tail_call
     jmp target_func
 
 ; Indexed (SIB) addressing. IDA reports the ModRM "SIB follows" marker in
@@ -133,6 +143,7 @@ _start:
     mov ecx, buffer
     call decrypt_then_call
     call caller_tail_call
+    call caller_push_ret_jmp
     mov eax, 1
     xor ebx, ebx
     int 0x80

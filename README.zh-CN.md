@@ -23,10 +23,10 @@
 ## 核心能力
 
 - **调用点参数提取**，覆盖需求文档中列出的每一种 x86/x86-64 参数传递形式：寄存器直接传递、立即数直接传递、内存间接传递（永远解引用到真实值，而不是仅返回地址）、`push` 序列传参（正确处理从右到左的顺序）、通过 `mov` 写栈传参、寄存器间接寻址/结构体字段访问、全局变量访问，以及"前一次调用的返回值被用作参数"这种跨调用的数据流；`xchg`、`cmov`、`movsx`、`movzx`、`lea`、`add`、`sub` 等形式开箱即支持，其他任何形式都可以在不修改核心代码的前提下自行添加。
-- **三种方式处理调用约定**：内置模板（cdecl、stdcall、fastcall、thiscall、Microsoft x64、System V x64）、从 IDA 已识别的函数原型自动推断,或者用一个链式构建器描述任意自定义/非标准调用约定。
+- **三种方式处理调用约定**：内置模板（cdecl、stdcall、fastcall、thiscall、Microsoft x64、System V x64）、从 IDA 已识别的函数原型自动推断,或者用一个链式构建器描述任意自定义/非标准调用约定。没有原型时，使用该平台惯用的调用约定。
 - **带类型、带后处理的输出**：声明"第 1 个参数是一个 C 字符串"、"第 2 个参数是一个以十六进制显示的整数"，或者绑定你自己写的后处理器（解密例程、结构体字段读取器,或任何其他逻辑）到指定的参数序号。
 - **函数内部的正向值解析（3.3）**：给定一个函数、一个参数序号和函数体内某条目标指令地址，得到该参数**在这一点**的值——典型场景是一个指针参数在经过解密循环后指针本身没有变化，即便它所指向的内容已经被修改。
-- **诚实的"不知道"**：任何无法解析的值都是一个带有具体、可检查原因的 `Unknown` 类型（预算耗尽、控制流路径分叉不一致、指令不受支持、内存读取失败……)——框架不会编造数值,公开 API 也绝不会抛出未处理的异常。
+- **诚实的"不知道"**：任何无法解析的值都是一个带有具体、可检查原因的 `Unknown` 类型（预算耗尽、控制流路径分叉不一致、指令不受支持、内存读取失败……)——框架不会编造数值,公开 API 也绝不会抛出未处理的异常。如果某个局部变量的地址被传给了一次可能修改它的调用，其值同样会被报告为 `Unknown`。仍然保留的少数假设（不做通用别名分析；假定全局变量在调用前后保持不变）列在 [`document/architecture.md`](document/architecture.md#what-is-still-assumed) 中。
 - **可选的 Hex-Rays 交叉验证**：如果本地有已授权的反编译器，可以将其作为原始引擎判定为"未知"时的次要兜底来源——默认关闭、按需开启，且每一个结果都会标注是哪个引擎产出的。
 
 ## 项目结构与模块职责
@@ -52,6 +52,9 @@ src/idanalysister/
 | `core.insn_model` | 由 IDA 解码结果一次性构建出的、与具体架构无关的规范化指令/操作数表示。 |
 | `core.insn_cache` | 在一次会话生命周期内缓存指令解码和交叉引用查询结果（用于满足"单次提取 <100ms"的性能要求）。 |
 | `core.cfg_model` | 供两个解析引擎共用的、可查询的控制流图封装。 |
+| `core.stack_positions` | 函数中每一点上各寄存器指向栈的哪个位置：`[ebp-8]`、`[esp+18h]` 与 `[esi+4]` 是否为同一个单元。 |
+| `core.frame_model` | 描述一个函数的栈帧：一个栈操作数对应哪个单元，以及被调用方能够修改哪些局部变量。 |
+| `core.bitslice` | 取出一个值的一部分（从 `eax` 中取 `al`，从已存储的双字中取一个字节）并做符号扩展。 |
 | `core.engine_backward` | 支撑调用点参数提取的反向定义-使用（def-use）解析器，驱动上面列出的每一种参数形式。 |
 | `core.engine_forward` | 支撑函数内部值解析的、能感知循环的正向符号传播引擎。 |
 | `core.merge` | "绝不猜测"这条规则的具体实现：两条控制流路径的值该如何合并（一致则保留，不一致则归为 `Unknown`）。 |
@@ -67,6 +70,7 @@ src/idanalysister/
 | `config.schema` | 把一个纯 `dict`（例如从 JSON/YAML 加载而来）转换为调用约定 + 参数类型配置。 |
 | `adapters.ida_port` | 描述框架所需全部 IDA 能力的接口——`adapters/` 之外的任何代码都不会直接导入 `ida_*`。 |
 | `adapters.ida_port_impl` | 基于 `ida_ua`、`idautils`、`ida_gdl`、`ida_bytes`、`ida_funcs`、`ida_frame`、`ida_typeinf`、`ida_nalt`、`ida_idp` 的真实实现。 |
+| `adapters.ida_operand_decode` / `.x86_implicit` | 补全 IDA 操作数所缺信息的纯函数：SIB 字节中真正的基址与变址，以及指令在未写明的情况下修改的内容。 |
 | `adapters.fake_port` | 测试套件使用的内存态替身实现，使分析核心可以在没有真实 IDA 实例的情况下被测试。 |
 | `adapters.hexrays_backend` | 可选的、默认关闭的 Hex-Rays 微码交叉验证后端。 |
 
@@ -103,7 +107,7 @@ pytest tests/unit                          # 不需要安装 IDA
 pytest tests/integration -m requires_ida   # 需要本地已安装 IDA Pro 及 idalib
 ```
 
-`tests/unit` 针对一个内存态的伪 IDA 适配器测试整个分析核心。`tests/integration` 则通过一次真实的无界面 IDA 分析会话，针对一个手写的小型 NASM 二进制文件测试真正的适配器实现。
+`tests/unit` 针对一个内存态的伪 IDA 适配器测试整个分析核心。`tests/integration` 则通过真实的无界面 IDA 分析会话，针对若干手写的小型 NASM 二进制文件测试真正的适配器实现；它还需要 `nasm` 和 `ld`，其中少数测试需要 Hex-Rays 授权（可用 `-m "requires_ida and not requires_hexrays"` 排除）。
 
 ## 环境要求
 

@@ -81,8 +81,11 @@ methods:
 | `MutatedRegion(base_expr, via)` | Memory relative to a tracked pointer was written with a non-constant index (e.g. inside a loop) — the pointer may still be exactly known even though its content isn't tracked as scalar state. |
 | `Unknown(reason, detail)` | Could not be statically determined; `reason` is a `core.diagnostics.UnknownReason` — see [§3.11](#311-read-and-diagnose-an-unknown-result). |
 
+A `Symbolic` can also name a *part* of a value: `"(arg0 & 0xff)"` is the low
+byte of the original argument.
+
 Every `ValueLattice` has an `.is_known` property (`False` only for
-`Unknown`). `ArgumentResult` (what you get back per argument) additionally
+`Unknown`, and for a `MemoryRef` whose `value` is `Unknown`). `ArgumentResult` (what you get back per argument) additionally
 carries `.raw_value`, `.processed_value` (after post-processing, identical
 to raw if you didn't declare a type), `.label`, and `.source` (`"raw"` or
 `"hexrays_fallback"`).
@@ -122,6 +125,11 @@ FASTCALL, THISCALL, MS_X64, SYSV_X64`):
 `num_args` is required here — a template alone has no way to know how many
 arguments a specific call actually has.
 
+"Pushed" describes where the argument ends up, not the instruction that put
+it there. `CDECL` also finds arguments stored with `mov [esp+N], ...` (older
+mingw and gcc versions), and those pushed before a nested call, as in
+`g(f(2), 1)`.
+
 ## 3.2 Let IDA infer the calling convention for you
 
 If IDA has already recognized the function's prototype (via signature
@@ -136,9 +144,26 @@ Internally this calls `idanalysister.conventions.inference.infer(func_ea,
 port)`, which reads `ida_typeinf.func_type_data_t`/`argloc_t` directly —
 so it correctly handles mixed register+stack conventions (including x86-64,
 where the ABI isn't encoded in `callcnv_t` itself) with no guessing. If IDA
-has no prototype, extraction falls back to `CDECL`, and you'll need to
-supply `num_args` yourself (a `ConventionError` is raised otherwise, so you
-find out immediately rather than getting silently wrong results).
+has no prototype, the platform's usual convention is used, and you'll need
+to supply `num_args` yourself (a `ConventionError` is raised otherwise, so
+you find out immediately rather than getting silently wrong results):
+
+| Database | Convention without a prototype |
+|---|---|
+| 32-bit | `CDECL` |
+| 64-bit PE | `MS_X64` |
+| 64-bit ELF, Mach-O | `SYSV_X64` |
+| any other 64-bit file (raw binary, shellcode) | none — pass `convention`, or a `ConventionError` is raised |
+
+If IDA's prototype says the function takes no arguments but you pass a
+non-zero `num_args`, yours wins and the same table applies.
+
+If the prototype has *some* arguments and `num_args` asks for more, the
+additional ones are looked up where the prototype's own convention would put
+them, each the size of a pointer. Use this for the variable part of a
+`printf`, or when IDA has guessed too few arguments. If the prototype places
+its arguments in a way none of the built-in conventions would, the
+additional ones are `Unknown`.
 
 You can also call inference explicitly and inspect it:
 
@@ -170,10 +195,10 @@ report = extractor.extract_calls(func_ea, convention=convention, num_args=4)
 ```
 
 `.stack_push(index, position)`: `position` counts from the *top* of the
-non-register push sequence at call time — `0` is the last instruction
-pushed before the `call` (the argument closest to the call, i.e. the
-"leftmost" not-yet-in-a-register argument in a right-to-left push order),
-`1` is the one pushed before that, and so on. This matches how
+stack at call time — `0` is where the last `push` before the `call` leaves
+its value (the "leftmost" not-yet-in-a-register argument in a right-to-left
+push order), `1` is the slot of the one pushed before that, and so on. This
+matches how
 `CDECL`/`FASTCALL`/etc. are themselves defined internally, so mixing a
 custom prefix with a push-based tail behaves exactly like the built-in
 templates do.
@@ -310,6 +335,10 @@ What comes back:
 - If different paths disagree, or a loop's tracked value never
   stabilizes, you get `Unknown(DIVERGENT_PATHS)` /
   `Unknown(LOOP_NON_CONVERGENT)`.
+- If the argument was saved to a local variable, the address of that local
+  was passed to a call, and the value is read back afterwards, you get
+  `Unknown`: the callee may have changed it (see
+  [§3.11](#311-read-and-diagnose-an-unknown-result)).
 
 **Important scope limit**: only *register-passed* arguments can be
 forward-tracked (`Unknown(UNSUPPORTED_OPERAND_SHAPE)` otherwise) — see
@@ -371,6 +400,14 @@ Notes:
   worked example of both). If you skip it, the safe default conservatively
   invalidates whatever register the instruction writes during forward
   walks — correct but imprecise.
+- If your instruction only *moves* a value to or from memory, override
+  `copied_value(self, instr, read)` and return `read(source_operand)`.
+  Without it, forward resolution does not carry the value across, because
+  operand flags cannot tell a move from a computation.
+- Pass the operand's size when you read a register
+  (`ctx.resolve_register(op.reg, instr.ea, op.dtype_size)`): `cx` and `ecx`
+  share a register number. `locators._common.read_operand` does this for
+  any kind of operand.
 - `extractor.registry` is private to that `ParamExtractor` instance;
   registering something on one extractor never affects another, and
   there's no need to touch `locators/base.py`'s `default_registry()`
@@ -445,8 +482,8 @@ forward resolution (3.6/3.3).
 
 ```python
 extractor = ParamExtractor(
-    max_steps=200,     # per-query instruction-step budget for the backward resolver
-    max_blocks=64,      # per-query basic-block budget for the backward resolver
+    max_steps=200,     # per-query instruction-step budget
+    max_blocks=64,      # per-query basic-block budget (extract_calls only)
     cache_size=4096,     # instruction/xref cache size (LRU), shared across all calls on this extractor
 )
 ```
@@ -458,6 +495,11 @@ one `ParamExtractor` across multiple `extract_calls`/`resolve_argument_at`
 calls rather than constructing a new one each time, to benefit from
 `cache_size`.
 
+`resolve_argument_at` simulates the function from its start to the target
+instead of searching backward for one definition. Its limit is 50
+instructions per step of `max_steps`: 10,000 by default, with code in loops
+counted each time it is simulated.
+
 ## 3.11 Read and diagnose an `Unknown` result
 
 ```python
@@ -467,16 +509,34 @@ if not arg.raw_value.is_known:
 
 | `UnknownReason` | What it means | What to do |
 |---|---|---|
-| `NO_DEFINITION_FOUND` | Walked back to the function entry (or forward-analysis start) without a defining write, or the walk crossed a `call` through a caller-saved register, whose value the callee is free to destroy. | Often means the value genuinely comes from further up the call chain, or the function relies on a register the caller already set up — expected in many cases. If `detail` mentions a call, the value was set before that call in a volatile register, so it is not what the callee left behind. |
+| `NO_DEFINITION_FOUND` | Walked back to the function entry (or forward-analysis start) without a defining write, or the walk crossed a `call` through a caller-saved register, whose value the callee is free to destroy; or it is a stack location, and the stack pointer moved by an unknown amount since (`alloca`, `and esp, -16`). | Often means the value genuinely comes from further up the call chain, or the function relies on a register the caller already set up — expected in many cases. If `detail` mentions a call, the value was set before that call in a volatile register, so it is not what the callee left behind. |
 | `DIVERGENT_PATHS` / `DIVERGENT_SYMBOLIC` | Two control-flow paths disagree on the value. | Not a bug — the framework refuses to guess. Consider `resolve_argument_at` with a `target_ea` on the specific path you care about. |
 | `BUDGET_EXCEEDED` | Hit the step/block cap. | Raise `max_steps`/`max_blocks` (§3.10). |
 | `UNSUPPORTED_INSTRUCTION` | No `Locator` recognizes this instruction as a definition. | Add one — §3.7. |
-| `UNSUPPORTED_OPERAND_SHAPE` | A locator matched the mnemonic but not this exact operand combination; an argument slot couldn't be resolved to a register/offset at all; the operand is indexed (`[base+index*scale]`) or `fs:`/`gs:`-relative, so it names no single static address; a write covered only part of the tracked register (`mov al, 5` into `eax`); or an indexed write may have aliased the queried location. | Read `detail` — it names the instruction and the exact reason. A convention mismatch is the most common cause, so check `convention`/`num_args` first; otherwise extend the matching locator. |
+| `UNSUPPORTED_OPERAND_SHAPE` | A locator matched the mnemonic but not this exact operand combination; an argument slot couldn't be resolved to a register/offset at all; the operand is indexed (`[base+index*scale]`) or `fs:`/`gs:`-relative, so it names no single static address; a write covered only part of the tracked register (`mov al, 5` into `eax`) or of the queried memory; or an indexed or `rep` write, or one through a pointer of unknown value, may have aliased the queried location. | Read `detail` — it names the instruction and the exact reason. A convention mismatch is the most common cause, so check `convention`/`num_args` first; otherwise extend the matching locator. |
 | `MEMORY_READ_FAILED` | The computed address has no data in the IDB. | Expected for stack/heap addresses with no local definition, or truly unmapped regions. |
 | `INDIRECT_CONTROL_FLOW` | Reserved for indirect call/jump cases that break static certainty. | Informational. |
-| `LOOP_NON_CONVERGENT` | A forward-tracked value kept changing across loop iterations without stabilizing. | The value genuinely isn't a single constant at that point. |
+| `LOOP_NON_CONVERGENT` | The value changes from one loop iteration to the next (a loop counter, a moving pointer). | The value genuinely isn't a single constant at that point. |
 | `ADAPTER_ERROR` / `INTERNAL_ERROR` | An underlying IDA call or an unexpected internal exception was caught at a safety boundary. | Check IDA's own analysis of that address; file a bug if it looks like a framework defect. |
-| `MUTATED_MEMORY_CONTENT` | Memory relative to a tracked pointer was written through a non-constant index (reserved for future finer-grained forward diagnostics; today surfaced via `MutatedRegion`, not `Unknown`). | See §3.6. |
+| `MUTATED_MEMORY_CONTENT` | The value is in a local variable whose address was taken, and a call made since may have changed it. With the Hex-Rays fallback: the value is the content of a writable global. | If you know the callee only touches the variable it was given, declare that variable's type in IDA's stack view — see below. |
+
+**Locals passed by address.** After `fill(&x)`, the framework no longer
+trusts what it saw written to `x`. How much of the stack frame that covers
+depends on what IDA knows about `x`:
+
+- `x` has a declared type (`int`, `char[16]`, a struct): exactly `x`.
+- `x` has no type, only IDA's automatic `_BYTE`/`_DWORD` placeholder:
+  everything from `x` up to the return address. The binary does not record
+  where an untyped object ends, and IDA shows each field of a struct as a
+  separate variable.
+
+So if `Unknown(MUTATED_MEMORY_CONTENT)` hides values you need, give the
+variable its type in IDA's stack view and create a new
+`ParamExtractor`, or call `extractor.cache.invalidate()`.
+
+**What can still be outdated.** Global and heap memory is assumed to
+survive calls, and two pointers with unknown values are assumed to point to
+different places. See [`architecture.md` §6](architecture.md#what-is-still-assumed).
 
 ---
 
@@ -513,6 +573,12 @@ extending the framework or debugging its behavior.
   `resolve_register`/`resolve_memory`/`resolve_at_instruction`/
   `collect_push_sequence` yourself instead of going through
   `ParamExtractor`).
+- **`core.stack_positions`** — `StackPositions`, where each register points
+  into the stack at every point of a function.
+- **`core.frame_model`** — `FrameModel`, one function's stack frame: which
+  cell a stack operand names, and which locals a callee can reach.
+- **`core.bitslice`** — taking part of a value (`al` out of `eax`) and
+  sign-extending it.
 - **`core.engine_forward`** — `ForwardSymbolicEngine`, the engine behind
   3.3 (see §3.6).
 - **`core.merge`** — `join`/`join_all`, the control-flow-merge rule.
@@ -527,7 +593,8 @@ extending the framework or debugging its behavior.
 - **`locators.register_locators`** — `mov reg,reg`/`mov reg,imm`/
   `lea reg,[global]`/`xchg`/`cmov`.
 - **`locators.arithmetic_locators`** — `lea reg,[base+disp]`/
-  `add`,`sub reg,imm` (constant folding, both backward and forward).
+  `add`,`sub reg,imm` (constant folding, both backward and forward) and
+  zeroing with `xor`/`sub reg,reg`.
 - **`locators.memory_locators`** — `mov reg,[mem]` in every addressing
   shape that names one static cell (global, `[reg+off]`). Indexed
   (`[base+index*scale]`) and `fs:`/`gs:`-relative operands resolve to
@@ -573,6 +640,9 @@ extending the framework or debugging its behavior.
   is what `ParamExtractor()` builds by default inside IDA.
 - **`adapters.fake_port.FakeIdaPort`** — an in-memory implementation for
   tests (§5) — build instructions/memory/functions by hand, no IDA needed.
+- **`adapters.ida_operand_decode`**, **`adapters.x86_implicit`** — pure
+  helpers for what IDA's operands leave out: the real base and index of a
+  SIB byte, and what an instruction changes without naming it.
 - **`adapters.hexrays_backend`** — `HexraysBackend`, `available()` (§3.9).
 
 ---
@@ -615,6 +685,10 @@ complete before/after example (a locator unregistered vs. registered).
 **"`ConventionError: num_args must be specified...`"** — you passed a
 template-based convention (or none, and IDA has no recognized prototype)
 without `num_args`. Supply it explicitly.
+
+**"`ConventionError: no recognized prototype...`"** — a 64-bit raw binary
+does not say whether it follows the Microsoft or the System V convention.
+Pass `convention=MS_X64` or `convention=SYSV_X64`.
 
 **Every argument comes back `Unknown(NO_DEFINITION_FOUND)`** — double
 check `func_ea` is actually the function whose *call sites* you want

@@ -6,39 +6,53 @@ seeds an `AbstractState` with a `Symbolic` placeholder for it and runs a
 bounded worklist fixpoint over the function's control-flow graph, applying
 each instruction's effect. A locator that actually implements
 `apply_forward` gets first refusal; only then does the engine's own central
-handling of stack-relative memory loads/stores run (mirroring how
-`core.engine_backward` normalizes stack/frame-pointer-relative addresses).
-That ordering matters: `lea reg, [ebp-8]` has a source operand shaped
-exactly like a memory read but names an address rather than reading one, so
-dispatching on operand shape alone would load the slot's contents instead
-of computing a pointer to it. The central path additionally requires the
-destination to be written *and not read* (`CF_USE`), so a read-modify-write
-such as `add [ebp-8], eax` is never recorded as a plain store. At CFG merge points,
-per-location values are joined via `core.merge.join`; loop bodies are
-revisited up to a bound and then widened to `Unknown` for any location that
-hasn't converged, guaranteeing termination.
+handling of values moving into or out of memory run. That ordering matters:
+`lea reg, [ebp-8]` has a source operand shaped exactly like a memory read
+but names an address rather than reading one, so dispatching on operand
+shape alone would load the slot's contents instead of computing a pointer
+to it. The central path in turn only carries a value
+across when the locator says the instruction is a plain move
+(`Locator.copied_value`): `bsf ecx, [ebp-8]` has the same operand flags as
+`mov ecx, [ebp-8]` and a completely different result.
+
+Whatever else an instruction writes — other operands, registers it changes
+without naming them (`Instruction.implicit_reg_writes`), stack cells a
+callee holds a pointer to — is dropped from the state, whichever path
+handled it. Stack cells are located through the same `core.frame_model` the
+backward resolver uses, so `[ebp-8]` and `[esp+18h]` are one cell.
+
+Only blocks that can reach the target are walked, and the walk is bounded by
+the number of instructions it simulates. That limit follows the `max_steps`
+of the `ParamExtractor`.
+
+At CFG merge points, per-location values are joined via `core.merge.join`; a
+block whose incoming state keeps changing is widened to `Unknown` for any
+location that hasn't converged, guaranteeing termination.
 
 Scope limitation (documented, not silently guessed around): only
 register-passed arguments can be seeded — an argument passed on the stack
 has no single well-defined "callee-frame-relative" offset this engine can
 derive generically across calling conventions, so forward-tracking a
 stack-passed argument yields `Unknown(UNSUPPORTED_OPERAND_SHAPE)` rather
-than risking an incorrect offset. Similarly, only stack-pointer- and
-frame-pointer-relative memory (spills/reloads of a tracked value) are
-modeled; writes through an arbitrary register (heap/struct pointers) are
-not tracked as scalar state — see `core.values.MutatedRegion` and the
+than risking an incorrect offset. Similarly, only stack memory (spills and
+reloads of a tracked value) is modeled; writes through any other pointer
+(heap/struct pointers) are not tracked as scalar state — see `core.values.MutatedRegion` and the
 architecture notes for why that is a deliberate boundary, not an oversight.
 """
 
 from __future__ import annotations
 
+import heapq
 from typing import TYPE_CHECKING
 
-from idanalysister.core.cfg_model import build_cfg
+from idanalysister.core.bitslice import int_of
+from idanalysister.core.cfg_model import CfgModel, build_cfg
 from idanalysister.core.diagnostics import UnknownReason
+from idanalysister.core.frame_model import FRAME, FrameModel
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.merge import join_all
+from idanalysister.core.stack_positions import StackRange
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import Concrete, Symbolic, ValueKind, ValueLattice, unknown
 from idanalysister.logging_ import get_logger
@@ -49,6 +63,16 @@ if TYPE_CHECKING:
     from idanalysister.locators.base import LocatorRegistry
 
 _logger = get_logger("core.engine_forward")
+
+_UNTRACKED = unknown(UnknownReason.NO_DEFINITION_FOUND)
+
+#: Below any address: the open end of a range.
+_FAR = 1 << 64
+
+#: Instructions a forward walk may simulate per step of `max_steps`. One
+#: walk covers the whole function where a backward one looks for a single
+#: definition.
+STEPS_PER_BACKWARD_STEP = 50
 
 
 def _defines_forward_semantics(locator) -> bool:
@@ -67,7 +91,7 @@ class ForwardSymbolicEngine:
         port: "IdaPort",
         cache: "InstructionCache",
         registry: "LocatorRegistry",
-        max_instructions: int = 4000,
+        max_instructions: int = 200 * STEPS_PER_BACKWARD_STEP,
         max_block_visits: int = 64,
         loop_widen_after: int = 3,
     ):
@@ -77,6 +101,7 @@ class ForwardSymbolicEngine:
         self.max_instructions = max_instructions
         self.max_block_visits = max_block_visits
         self.loop_widen_after = loop_widen_after
+        self._frame: FrameModel | None = None
 
     def resolve_at(self, func_ea: int, arg_index: int, target_ea: int, initial_reg: int | None) -> ValueLattice:
         if initial_reg is None:
@@ -87,60 +112,25 @@ class ForwardSymbolicEngine:
         cfg = build_cfg(self.port, func_ea)
         if cfg.is_empty():
             return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="no CFG for function")
-        by_start = {b.start_ea: b for b in cfg.blocks}
         entry_block = cfg.block_containing(func_ea)
         target_block = cfg.block_containing(target_ea)
         if entry_block is None or target_block is None:
             return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="entry or target not within function")
+        self._frame = FrameModel(self.port, self.cache, self.registry, cfg, func_ea)
 
-        initial_state = AbstractState()
+        initial_state = AbstractState(register_view=self.port.register_view)
         initial_state.set_register(initial_reg, Symbolic(f"arg{arg_index}"))
 
-        # Deliberately NOT pre-seeded with the entry block's state: `prev_in`
-        # below uses "not in in_states yet" to mean "never simulated", and
-        # pre-populating it here would make the first visit look identical
-        # to a (nonexistent) prior visit, short-circuiting before the entry
-        # block's instructions are ever actually simulated.
-        in_states: dict[int, AbstractState] = {}
-        out_states: dict[int, AbstractState] = {}
-        visit_counts: dict[int, int] = {b.start_ea: 0 for b in cfg.blocks}
-        budget = {"instr": 0}
-        budget_exceeded = False
-
-        worklist = [entry_block.start_ea]
-        while worklist and not budget_exceeded:
-            start = worklist.pop(0)
-            block = by_start.get(start)
-            if block is None:
-                continue
-            visit_counts[start] += 1
-            if visit_counts[start] > self.max_block_visits:
-                continue
-            computed_in = self._join_predecessor_states(cfg, block, out_states, entry_block, initial_state)
-            if computed_in is None:
-                continue
-            if visit_counts[start] > self.loop_widen_after and start in in_states:
-                computed_in = self._widen(in_states[start], computed_in)
-            prev_in = in_states.get(start)
-            if prev_in is not None and prev_in.registers == computed_in.registers and prev_in.stack == computed_in.stack:
-                continue
-            in_states[start] = computed_in
-            out_state, exceeded = self._simulate_block(block, computed_in, func_ea, budget)
-            out_states[start] = out_state
-            if exceeded:
-                budget_exceeded = True
-                break
-            for succ in cfg.successors(block):
-                worklist.append(succ.start_ea)
-
-        if budget_exceeded:
-            # The fixpoint never converged, so `in_states` holds a partial,
-            # possibly-too-precise snapshot: loop-carried values may not
-            # have been widened yet. Reporting a value derived from it
-            # would be a guess dressed up as an answer.
+        in_states = self._run_to_fixpoint(cfg, entry_block, target_block, initial_state, func_ea)
+        if in_states is None:
+            # The fixpoint never converged, so any state seen so far is a
+            # partial, possibly-too-precise snapshot: loop-carried values
+            # may not have been widened yet, and some paths may not have
+            # been taken into account at all. Reporting a value derived
+            # from it would be a guess dressed up as an answer.
             return unknown(
                 UnknownReason.BUDGET_EXCEEDED,
-                detail="forward walk exceeded its instruction budget before converging",
+                detail="forward walk exceeded its budget before converging",
             )
         target_in = in_states.get(target_block.start_ea)
         if target_in is None:
@@ -156,38 +146,89 @@ class ForwardSymbolicEngine:
         return final_state.get_register(initial_reg)
 
     # -- fixpoint machinery -------------------------------------------------------------
-    def _join_predecessor_states(self, cfg, block, out_states, entry_block, initial_state) -> AbstractState | None:
-        if block.start_ea == entry_block.start_ea:
-            return initial_state
-        preds = cfg.predecessors(block)
-        available = [out_states[p.start_ea] for p in preds if p.start_ea in out_states]
-        if not available:
-            return None
-        return self._join_states(available)
+    def _run_to_fixpoint(
+        self,
+        cfg: CfgModel,
+        entry_block: BasicBlockInfo,
+        target_block: BasicBlockInfo,
+        initial_state: AbstractState,
+        func_ea: int,
+    ) -> dict[int, AbstractState] | None:
+        """The state on entry to each block on the way to `target_block`, or
+        `None` if a budget ran out first."""
+        by_start = {b.start_ea: b for b in cfg.blocks}
+        order = cfg.reverse_postorder(entry_block)
+        on_the_way = self._blocks_before(cfg, target_block)
+        in_states: dict[int, AbstractState] = {}
+        out_states: dict[int, AbstractState] = {}
+        # How often each block's incoming state has *changed*. Being looked
+        # at again because one more of its ninety predecessors finished
+        # doesn't count.
+        changes: dict[int, int] = dict.fromkeys(by_start, 0)
+        budget = {"instr": 0}
+        pending = [(order[entry_block.start_ea], entry_block.start_ea)]
+        queued = {entry_block.start_ea}
+        while pending:
+            _position, start = heapq.heappop(pending)
+            queued.discard(start)
+            block = by_start[start]
+            incoming = [out_states[p.start_ea] for p in cfg.predecessors(block) if p.start_ea in out_states]
+            if start == entry_block.start_ea:
+                # Also when it is the head of a loop: being called is one
+                # more way in.
+                incoming.append(initial_state)
+            computed_in = self._join_states(incoming)
+            previous = in_states.get(start)
+            if previous is not None:
+                if changes[start] > self.loop_widen_after:
+                    computed_in = self._widen(previous, computed_in)
+                if previous == computed_in:
+                    continue
+            changes[start] += 1
+            if changes[start] > self.max_block_visits:
+                return None
+            in_states[start] = computed_in
+            out_states[start], exceeded = self._simulate_block(block, computed_in, func_ea, budget)
+            if exceeded:
+                return None
+            for successor in cfg.successors(block):
+                if successor.start_ea not in queued and successor.start_ea in on_the_way:
+                    queued.add(successor.start_ea)
+                    heapq.heappush(pending, (order[successor.start_ea], successor.start_ea))
+        return in_states
+
+    @staticmethod
+    def _blocks_before(cfg: CfgModel, target: BasicBlockInfo) -> set[int]:
+        """Start addresses of `target` and the blocks that can reach it."""
+        seen = {target.start_ea}
+        pending = [target]
+        while pending:
+            for predecessor in cfg.predecessors(pending.pop()):
+                if predecessor.start_ea not in seen:
+                    seen.add(predecessor.start_ea)
+                    pending.append(predecessor)
+        return seen
 
     @staticmethod
     def _join_states(states: list[AbstractState]) -> AbstractState:
-        result = AbstractState()
-        reg_keys: set[int] = set()
-        stack_keys: set = set()
-        for s in states:
-            reg_keys.update(s.registers.keys())
-            stack_keys.update(s.stack.keys())
-        for reg in reg_keys:
-            result.set_register(reg, join_all(s.get_register(reg) for s in states))
-        for key in stack_keys:
-            result.set_stack(key, join_all(s.get_stack(key) for s in states))
+        result = AbstractState(register_view=states[0].register_view)
+        for reg in set().union(*(s.registers for s in states)):
+            result.registers[reg] = join_all(s.registers.get(reg, _UNTRACKED) for s in states)
+        for cell in set().union(*(s.stack for s in states)):
+            result.stack[cell] = join_all(s.load_stack(*cell) for s in states)
         return result
 
     @staticmethod
     def _widen(prev_state: AbstractState, new_state: AbstractState) -> AbstractState:
-        result = AbstractState()
-        for reg in set(prev_state.registers) | set(new_state.registers):
-            pv, nv = prev_state.get_register(reg), new_state.get_register(reg)
-            result.set_register(reg, pv if pv == nv else unknown(UnknownReason.LOOP_NON_CONVERGENT))
-        for key in set(prev_state.stack) | set(new_state.stack):
-            pv, nv = prev_state.get_stack(key), new_state.get_stack(key)
-            result.set_stack(key, pv if pv == nv else unknown(UnknownReason.LOOP_NON_CONVERGENT))
+        result = AbstractState(register_view=new_state.register_view)
+        widened = unknown(UnknownReason.LOOP_NON_CONVERGENT)
+        for into, prev, new in (
+            (result.registers, prev_state.registers, new_state.registers),
+            (result.stack, prev_state.stack, new_state.stack),
+        ):
+            for key in set(prev) | set(new):
+                value = prev.get(key, _UNTRACKED)
+                into[key] = value if value == new.get(key, _UNTRACKED) else widened
         return result
 
     def _simulate_block(
@@ -199,6 +240,8 @@ class ForwardSymbolicEngine:
         stop_before_ea: int | None = None,
     ) -> tuple[AbstractState, bool]:
         state = in_state.copy()
+        state.register_view = self.port.register_view
+        self._forget_space(self._frame_for(func_ea).positions.space_started_by_block(block.start_ea), state)
         ea = block.start_ea
         while ea < block.end_ea:
             if stop_before_ea is not None and ea >= stop_before_ea:
@@ -214,34 +257,16 @@ class ForwardSymbolicEngine:
             ea = instr.next_ea
         return state, False
 
+    def _frame_for(self, func_ea: int) -> FrameModel:
+        if self._frame is None or self._frame.func_ea != func_ea:
+            cfg = build_cfg(self.port, func_ea)
+            self._frame = FrameModel(self.port, self.cache, self.registry, cfg, func_ea)
+        return self._frame
+
     # -- per-instruction transfer function -----------------------------------------------
     def _step(self, instr: Instruction, state: AbstractState, func_ea: int) -> AbstractState:
-        state = self._step_transfer(instr, state, func_ea)
-        return self._invalidate_partial_register_writes(instr, state)
-
-    def _invalidate_partial_register_writes(self, instr: Instruction, state: AbstractState) -> AbstractState:
-        """Undo any assignment made for a write that only covers part of a
-        register (`mov al, 5`, `mov ax, 5`).
-
-        Locators legitimately key state by the operand's own register
-        number, which for `ax`/`eax`/`rax` is the *same* number — so a
-        16-bit write would otherwise be recorded as a full-width one, and
-        an 8-bit write (its own number on x86) would leave a stale value
-        under the parent's number."""
-        for op in instr.operands:
-            if op.kind is not OperandKind.REG or not instr.is_written(op.number):
-                continue
-            view = self.port.register_view(op.reg, op.dtype_size)
-            if view is None or view.write_defines_parent:
-                continue
-            state.invalidate_register(view.parent, UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
-            if op.reg != view.parent:
-                state.invalidate_register(op.reg, UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
-        return state
-
-    def _step_transfer(self, instr: Instruction, state: AbstractState, func_ea: int) -> AbstractState:
-        if instr.mnem.startswith("call"):
-            return self._apply_call(instr, state)
+        if instr.is_call:
+            return self._apply_call(instr, state, func_ea)
 
         # A locator that defines real forward semantics gets first refusal,
         # *before* the central memory handling below looks at operand
@@ -250,30 +275,73 @@ class ForwardSymbolicEngine:
         # reading one, so classifying by shape alone would load the stack
         # slot's contents instead of computing a pointer to it.
         locator = self.registry.match(instr)
+        moved = None
         if locator is not None and _defines_forward_semantics(locator):
-            return self._apply_locator(locator, instr, state)
-
-        dst_mem_op = None
-        src_mem_op = None
+            state = self._apply_locator(locator, instr, state)
+            state = self._invalidate_partial_register_writes(instr, state)
+        else:
+            if locator is not None:
+                moved = self._moved_value(locator, instr, state, func_ea)
+            for op in instr.operands:
+                if op.kind is OperandKind.REG and instr.is_written(op.number):
+                    if moved is not None and instr.is_pure_definition_of(op.number):
+                        state.set_register(op.reg, moved, op.dtype_size)
+                    else:
+                        state.invalidate_register(op.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
         for op in instr.operands:
-            if not op.is_memory:
+            if op.is_memory and instr.is_written(op.number):
+                # A read-modify-write (`add [ebp-8], eax`) leaves a function
+                # of the old contents behind, not the source operand.
+                stored = moved if instr.is_pure_definition_of(op.number) else None
+                self._store(instr, op, stored, state, func_ea)
+        self._apply_stack_growth(instr, moved, state, func_ea)
+        for reg in instr.implicit_reg_writes:
+            state.invalidate_register(reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
+        self._forget_old_frame(instr, state)
+        self._forget_space(self._frame_for(func_ea).positions.space_started_by(instr.ea), state)
+        return state
+
+    def _moved_value(
+        self, locator, instr: Instruction, state: AbstractState, func_ea: int
+    ) -> ValueLattice | None:
+        """The value a plain move puts in its destination; `None` if this
+        instruction isn't one."""
+        try:
+            return locator.copied_value(instr, lambda op: self._read(instr, op, state, func_ea))
+        except Exception:
+            _logger.exception("Locator %s raised in copied_value on %s at %#x", locator.name, instr.mnem, instr.ea)
+            return None
+
+    def _read(self, instr: Instruction, op: Operand, state: AbstractState, func_ea: int) -> ValueLattice:
+        if op.kind is OperandKind.REG:
+            return state.get_register(op.reg, op.dtype_size)
+        if op.kind is OperandKind.IMMEDIATE:
+            return Concrete(op.imm_value, ValueKind.INT)
+        # `[esp+eax*4]` / `gs:[...]` — a runtime index or an unknown segment
+        # base, so this names no single cell (see
+        # `locators._common.unsupported_address_shape`).
+        if op.is_memory and not op.has_index and not op.segment_name:
+            location = self._frame_for(func_ea).locate(op.reg, op.disp, instr.ea)
+            if location is not None:
+                return state.load_stack(*location, op.dtype_size or self.port.pointer_size())
+        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
+
+    def _invalidate_partial_register_writes(self, instr: Instruction, state: AbstractState) -> AbstractState:
+        """Undo any assignment made for a write that only covers part of a
+        register (`mov al, 5`, `mov ax, 5`).
+
+        `AbstractState.set_register` already does this when told the
+        operand's size, but a locator may leave the size out, and `ax` and
+        `eax` are the same register number."""
+        for op in instr.operands:
+            if op.kind is not OperandKind.REG or not instr.is_written(op.number):
                 continue
-            if instr.is_written(op.number):
-                dst_mem_op = op
-            else:
-                src_mem_op = op
+            view = self.port.register_view(op.reg, op.dtype_size)
+            if view is not None and not view.write_defines_parent:
+                state.invalidate_register(op.reg, UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
+        return state
 
-        if dst_mem_op is not None:
-            return self._apply_memory_store(instr, dst_mem_op, state, func_ea)
-
-        if src_mem_op is not None:
-            return self._apply_memory_load(instr, src_mem_op, state, func_ea)
-
-        if locator is not None:
-            return self._apply_locator(locator, instr, state)
-        return self._invalidate_written_registers(instr, state)
-
-    def _apply_call(self, instr: Instruction, state: AbstractState) -> AbstractState:
+    def _apply_call(self, instr: Instruction, state: AbstractState, func_ea: int) -> AbstractState:
         """A call leaves the return register holding the callee's result
         and every other caller-saved register holding nothing knowable.
 
@@ -287,119 +355,124 @@ class ForwardSymbolicEngine:
         return_reg = self.port.return_value_reg()
         if return_reg is not None:
             state.set_register(return_reg, Symbolic(f"ret({instr.ea:#x})"))
+        # The callee runs on the stack below this point, and may write to
+        # any local it was given the address of.
+        top = self._stack_top(instr, func_ea)
+        if top is not None:
+            self._forget_overlapping(StackRange(top[0], top[1] - _FAR, top[1]), state, func_ea)
+        self._forget_exposed_cells(instr, state, func_ea)
         return state
+
+    def _forget_exposed_cells(self, instr: Instruction, state: AbstractState, func_ea: int, below: int = 0) -> None:
+        frame = self._frame_for(func_ea)
+        for space, offset, size in list(state.stack):
+            if frame.may_be_written_through_pointer(space, offset, offset + size, instr.ea, below):
+                state.store_stack(space, offset, size, unknown(UnknownReason.MUTATED_MEMORY_CONTENT))
+
+    def _forget_overlapping(self, written: StackRange, state: AbstractState, func_ea: int) -> None:
+        """Drop every cell that a write to `written` may have changed."""
+        frame = self._frame_for(func_ea)
+        for cell in list(state.stack):
+            space, offset, size = cell
+            if space != FRAME and frame.may_overlap(written, StackRange(space, offset, offset + size)):
+                del state.stack[cell]
+
+    @staticmethod
+    def _forget_space(space: str | None, state: AbstractState) -> None:
+        """Where a stack space begins, cells of the same name are from the
+        last time round a loop."""
+        for cell in [c for c in state.stack if space is not None and c[0] == space]:
+            del state.stack[cell]
+
+    def _stack_top(self, instr: Instruction, func_ea: int) -> tuple[str, int] | None:
+        return self._frame_for(func_ea).locate(self.port.stack_pointer_reg(), 0, instr.ea)
 
     def _apply_locator(self, locator, instr: Instruction, state: AbstractState) -> AbstractState:
         try:
             return locator.apply_forward(instr, state)
         except Exception:
             _logger.exception("Locator %s raised in apply_forward on %s at %#x", locator.name, instr.mnem, instr.ea)
-            return self._invalidate_written_registers(instr, state)
-
-    @staticmethod
-    def _invalidate_written_registers(instr: Instruction, state: AbstractState) -> AbstractState:
-        for op in instr.operands:
-            if op.kind is OperandKind.REG and instr.is_written(op.number):
-                state.invalidate_register(op.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
-        return state
-
-    def _apply_memory_store(
-        self, instr: Instruction, op: Operand, state: AbstractState, func_ea: int
-    ) -> AbstractState:
-        key = self._stack_key(op, instr.ea, func_ea)
-        if not instr.is_pure_definition_of(op.number):
-            # Read-modify-write (`add [ebp-8], eax`, `xor [ebp-8], ecx`):
-            # the new contents are a function of the old ones, so the
-            # source operand is *not* the new value of the cell.
-            if key is not None:
-                state.set_stack(key, unknown(UnknownReason.UNSUPPORTED_INSTRUCTION))
-                return state
-            return self._invalidate_possibly_aliased_stack(op, state)
-        if key is None:
-            return self._invalidate_possibly_aliased_stack(op, state)
-        state.set_stack(key, self._value_of_source(self._other_operand(instr, op), state))
-        return state
-
-    def _apply_memory_load(
-        self, instr: Instruction, op: Operand, state: AbstractState, func_ea: int
-    ) -> AbstractState:
-        dst_reg = self._register_destination(instr)
-        if dst_reg is None:
+            for op in instr.operands:
+                if op.kind is OperandKind.REG and instr.is_written(op.number):
+                    state.invalidate_register(op.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
             return state
-        if not instr.is_pure_definition_of(dst_reg.number):
-            # `add eax, [ebp-8]` updates eax from both operands; it is not
-            # a load of the cell into eax.
-            state.invalidate_register(dst_reg.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
-            return state
-        key = self._stack_key(op, instr.ea, func_ea)
-        if key is None:
-            state.invalidate_register(dst_reg.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
-        else:
-            state.set_register(dst_reg.reg, state.get_stack(key))
-        return state
 
-    def _invalidate_possibly_aliased_stack(self, op: Operand, state: AbstractState) -> AbstractState:
-        """Handle a write whose target cell could not be pinned down.
+    def _store(
+        self, instr: Instruction, op: Operand, value: ValueLattice | None, state: AbstractState, func_ea: int
+    ) -> None:
+        """Record a write to memory operand `op`; `value` is `None` when
+        what was written is not known."""
+        if op.segment_name:
+            return
+        frame = self._frame_for(func_ea)
+        location = frame.locate(op.reg, op.disp, instr.ea)
+        if location is not None and not op.has_index and not instr.is_repeated:
+            self._store_at(instr, location, op.dtype_size or self.port.pointer_size(), value, state, func_ea)
+            return
+        if op.reg is not None and op.reg in (frame.sp_reg, frame.fp_reg):
+            # `mov [esp+eax*4], edx` lands on *some* tracked slot and there
+            # is no way to say which, so every tracked slot becomes
+            # `Unknown`.
+            for cell in list(state.stack):
+                state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
+            return
+        # Through any other register this falls under the same no-aliasing
+        # approximation the backward resolver documents — notably the
+        # canonical `[ptr_reg+counter]` decryption loop, whose writes must
+        # not be allowed to wipe the caller's stack model. The exception is
+        # a local whose own address was taken before, unless the pointer is
+        # known to be something else.
+        if op.reg is not None and int_of(state.get_register(op.reg)) is None:
+            self._forget_exposed_cells(instr, state, func_ea, _FAR if op.has_index else max(0, -op.disp))
 
-        If it is relative to the stack or frame pointer (`mov [esp+eax*4],
-        edx`), it lands on *some* tracked slot and there is no way to say
-        which, so every tracked slot becomes `Unknown`. If it goes through
-        any other register it falls under the same no-aliasing
-        approximation the backward resolver documents — notably the
-        canonical `[ptr_reg+counter]` decryption loop, whose writes must
-        not be allowed to wipe the caller's stack model."""
-        if not self._is_stack_relative(op):
-            return state
-        for key in list(state.stack):
-            state.set_stack(key, unknown(UnknownReason.MUTATED_MEMORY_CONTENT))
-        return state
+    def _store_at(
+        self,
+        instr: Instruction,
+        location: tuple[str, int],
+        width: int,
+        value: ValueLattice | None,
+        state: AbstractState,
+        func_ea: int,
+    ) -> None:
+        space, offset = location
+        frame = self._frame_for(func_ea)
+        if space != FRAME:
+            self._forget_overlapping(StackRange(space, offset, offset + width), state, func_ea)
+        if frame.frame_pointer_may_point_into_stack(instr.ea):
+            # `FRAME` cells may be ordinary stack cells after all.
+            for cell in [c for c in state.stack if (c[0] == FRAME) != (space == FRAME)]:
+                del state.stack[cell]
+        state.store_stack(space, offset, width, unknown(UnknownReason.UNSUPPORTED_INSTRUCTION) if value is None else value)
 
-    def _is_stack_relative(self, op: Operand) -> bool:
-        if op.reg is None:
-            return False
-        return op.reg in (self.port.stack_pointer_reg(), self.port.frame_pointer_reg())
+    def _apply_stack_growth(
+        self, instr: Instruction, pushed: ValueLattice | None, state: AbstractState, func_ea: int
+    ) -> None:
+        """Stack writes of `push`, and of `pushf`/`pusha`/`enter`, whose
+        contents are not modeled."""
+        if not instr.is_push and self.port.stack_pointer_reg() not in instr.implicit_reg_writes:
+            return
+        top = self._stack_top(instr, func_ea)
+        if top is None:
+            return
+        before = self.port.get_sp_delta(func_ea, instr.ea)
+        after = self.port.get_sp_delta(func_ea, instr.next_ea)
+        grown = None if before is None or after is None else before - after
+        if instr.is_push:
+            width = self.port.pointer_size()
+            if grown is not None and 0 < grown <= width:
+                width = grown
+            self._store_at(instr, (top[0], top[1] - width), width, pushed, state, func_ea)
+        elif grown is not None and grown > 0:
+            self._forget_overlapping(StackRange(top[0], top[1] - grown, top[1]), state, func_ea)
 
-    def _stack_key(self, op: Operand, ea: int, func_ea: int) -> tuple | None:
-        """The tracked-state key for a memory operand, or `None` when the
-        operand does not name one fixed stack cell."""
-        if op.kind not in (OperandKind.MEM_DISPL, OperandKind.MEM_PHRASE) or op.reg is None:
-            return None
-        if op.has_index or op.segment_name:
-            # `[esp+eax*4]` / `gs:[...]` — a runtime index or an unknown
-            # segment base, so this names no single cell (see
-            # `locators._common.unsupported_address_shape`).
-            return None
-        sp_reg = self.port.stack_pointer_reg()
-        if sp_reg is not None and op.reg == sp_reg:
-            delta = self.port.get_sp_delta(func_ea, ea)
-            if delta is None:
-                return None
-            return ("sp", delta + op.disp)
+    def _forget_old_frame(self, instr: Instruction, state: AbstractState) -> None:
+        """Offsets from the frame pointer name different cells once it is
+        assigned. (Those converted to stack offsets are unaffected.)"""
         fp_reg = self.port.frame_pointer_reg()
-        if fp_reg is not None and op.reg == fp_reg:
-            return ("fp", op.disp)
-        return None
-
-    @staticmethod
-    def _other_operand(instr: Instruction, exclude: Operand) -> Operand | None:
-        for candidate in instr.operands:
-            if candidate.number != exclude.number:
-                return candidate
-        return None
-
-    @staticmethod
-    def _value_of_source(op: Operand | None, state: AbstractState) -> ValueLattice:
-        if op is None:
-            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
-        if op.kind is OperandKind.REG:
-            return state.get_register(op.reg)
-        if op.kind is OperandKind.IMMEDIATE:
-            return Concrete(op.imm_value, ValueKind.INT)
-        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
-
-    @staticmethod
-    def _register_destination(instr: Instruction) -> Operand | None:
-        for op in instr.operands:
-            if op.kind is OperandKind.REG and instr.is_written(op.number):
-                return op
-        return None
+        if fp_reg is None:
+            return
+        if fp_reg in instr.implicit_reg_writes or any(
+            op.kind is OperandKind.REG and op.reg == fp_reg and instr.is_written(op.number) for op in instr.operands
+        ):
+            for cell in [c for c in state.stack if c[0] == FRAME]:
+                del state.stack[cell]

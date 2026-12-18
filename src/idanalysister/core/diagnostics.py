@@ -30,14 +30,15 @@ class UnknownReason(Enum):
     INDIRECT_CONTROL_FLOW = auto()
     #: A memory dereference targeted an address with no data in the IDB.
     MEMORY_READ_FAILED = auto()
-    #: A loop's tracked state did not converge within the iteration budget.
+    #: The value changes from one loop iteration to the next: it is computed
+    #: from itself (backward), or its tracked state did not converge (forward).
     LOOP_NON_CONVERGENT = auto()
     #: The underlying `IdaPort` call failed or raised.
     ADAPTER_ERROR = auto()
     #: An unexpected internal exception was caught at an engine boundary;
     #: this is the last-resort safety net for the "never crash" requirement.
     INTERNAL_ERROR = auto()
-    #: Memory relative to a tracked pointer was mutated with a
-    #: non-constant offset (e.g. inside a loop); the pointer identity may
-    #: still be known even though its pointee content is not.
+    #: The location was written before this point, but something that holds a
+    #: pointer to it ran since and may have changed it: a local whose address
+    #: was taken, followed by a call.
     MUTATED_MEMORY_CONTENT = auto()

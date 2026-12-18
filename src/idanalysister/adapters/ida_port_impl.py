@@ -12,15 +12,26 @@ this is the concrete mechanism behind the framework's "never crash" and
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from typing import Callable, TypeVar
 
 from idanalysister.adapters.ida_operand_decode import (
+    direct_operand_index,
     memory_operand_addressing,
     rex_bits,
     sign_extend,
     unsigned_of_width,
 )
 from idanalysister.adapters.ida_port import IdaPort
+from idanalysister.adapters.x86_implicit import (
+    has_unsized_store,
+    implicit_register_writes,
+    is_repeated,
+    lowers_first_operand,
+    popped_before_addressing,
+    store_size,
+    writes_unflagged_operand,
+)
 from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.logging_ import get_logger
@@ -32,7 +43,11 @@ _T = TypeVar("_T")
 #: Segment-override register names relevant to argument passing (TLS access).
 #: Anything else (cs/ds/ss/es) is the processor's default and not surfaced as
 #: an explicit `segment_name` on the operand.
-_TLS_SEGMENT_NAMES = {"fs", "gs"}
+_TLS_SEGMENT_NAMES = ("fs", "gs")
+
+#: 32- and 64-bit names of the registers `adapters.x86_implicit` refers to by
+#: their width-independent ones.
+_REGISTER_PREFIX = {4: "e", 8: "r"}
 
 _CC_NAME_BY_CONST: dict[int, str] | None = None
 
@@ -70,6 +85,8 @@ class IdaPortImpl(IdaPort):
         # every operand of every decoded instruction.
         self._register_views: dict[tuple[int, int], RegisterView | None] = {}
         self._call_clobbered: frozenset[int] | None = None
+        self._implicit_writes: dict[tuple, tuple[int, ...]] = {}
+        self._segment_names: dict[int, str] | None = None
 
     # -- instruction decoding -------------------------------------------------
     @_safe(default=None)
@@ -80,7 +97,7 @@ class IdaPortImpl(IdaPort):
         length = ida_ua.decode_insn(insn, ea)
         if length <= 0:
             return None
-        return _convert_instruction(insn)
+        return self._convert_instruction(insn)
 
     @_safe(default=None)
     def prev_head(self, ea: int, min_ea: int) -> int | None:
@@ -107,9 +124,13 @@ class IdaPortImpl(IdaPort):
         # the arguments identically either way, so omitting jump-type
         # xrefs here would silently under-report call sites relative to
         # what IDA's own xref graph (and UI) already knows about.
+        # A jump from *inside* the function back to its own start is the
+        # exception: that is a loop whose head is the entry point.
         refs = []
         for xref in idautils.XrefsTo(ea, 0):
-            if xref.type in (ida_xref.fl_CN, ida_xref.fl_CF, ida_xref.fl_JN, ida_xref.fl_JF):
+            if xref.type in (ida_xref.fl_CN, ida_xref.fl_CF):
+                refs.append(xref.frm)
+            elif xref.type in (ida_xref.fl_JN, ida_xref.fl_JF) and self.get_func_start(xref.frm) != ea:
                 refs.append(xref.frm)
         return tuple(sorted(set(refs)))
 
@@ -215,14 +236,19 @@ class IdaPortImpl(IdaPort):
         import ida_typeinf
 
         tif = ida_typeinf.tinfo_t()
-        if not ida_nalt.get_tinfo(tif, func_ea):
-            if not ida_typeinf.guess_tinfo(tif, func_ea):
-                return None
+        guessed = not ida_nalt.get_tinfo(tif, func_ea)
+        if guessed and not ida_typeinf.guess_tinfo(tif, func_ea):
+            return None
         if not tif.is_func():
             return None
 
         details = ida_typeinf.func_type_data_t()
         if not tif.get_func_details(details):
+            return None
+
+        if guessed and not len(details):
+            # A guess that found no arguments found nothing: it is not
+            # evidence that the function takes none.
             return None
 
         cc_name = _calling_convention_name(details.get_cc())
@@ -236,7 +262,10 @@ class IdaPortImpl(IdaPort):
         for index in range(len(details)):
             arg = details[index]
             loc = arg.argloc
-            if loc.is_reg1() or loc.is_reg2():
+            size = arg.type.get_size()
+            if size == ida_typeinf.BADSIZE:
+                size = None
+            if loc.is_reg1():
                 reg = loc.reg1()
                 locations.append(
                     ArgLocation(
@@ -244,6 +273,7 @@ class IdaPortImpl(IdaPort):
                         is_register=True,
                         reg=reg,
                         reg_name=_reg_name(reg),
+                        size=size,
                     )
                 )
             elif loc.is_stkoff():
@@ -252,11 +282,14 @@ class IdaPortImpl(IdaPort):
                         index=index,
                         is_register=False,
                         stack_offset=loc.stkoff(),
+                        size=size,
                     )
                 )
             else:
-                # Scattered / register-relative / custom argloc kinds are not
-                # representable as a single ArgSlot yet — omit rather than guess.
+                # Register pairs (`__int64@<edx:eax>`) and scattered /
+                # register-relative / custom argloc kinds are not
+                # representable as a single ArgSlot yet — omit rather than
+                # guess. `arg_count` still counts them.
                 _logger.debug(
                     "Unsupported argloc kind for %s arg %d; omitting from prototype",
                     hex(func_ea),
@@ -267,7 +300,20 @@ class IdaPortImpl(IdaPort):
             calling_convention=cc_name,
             arg_locations=tuple(locations),
             is_variadic=is_variadic,
+            arg_count=len(details),
         )
+
+    @_safe(default=None)
+    def default_convention(self) -> str | None:
+        import ida_ida
+
+        if self.pointer_size() != 8:
+            return "cdecl"
+        return {
+            ida_ida.f_PE: "ms_x64",
+            ida_ida.f_ELF: "sysv_x64",
+            ida_ida.f_MACHO: "sysv_x64",
+        }.get(ida_ida.inf_get_filetype())
 
     # -- stack frame ----------------------------------------------------------------
     @_safe(default=None)
@@ -279,6 +325,32 @@ class IdaPortImpl(IdaPort):
         if pfn is None:
             return None
         return ida_frame.get_spd(pfn, ea)
+
+    @_safe(default=None)
+    def declared_stack_variable(self, func_ea: int, offset: int) -> tuple[int, int] | None:
+        import ida_frame
+        import ida_funcs
+        import ida_typeinf
+
+        pfn = ida_funcs.get_func(func_ea)
+        frame = ida_typeinf.tinfo_t()
+        if pfn is None or not frame.get_func_frame(pfn):
+            return None
+        members = ida_typeinf.udt_type_data_t()
+        if not frame.get_udt_details(members):
+            return None
+        # IDA measures frame members from the lowest local; the stack
+        # pointer at entry points at the return address.
+        return_address = ida_frame.frame_off_retaddr(pfn)
+        for member in members:
+            low = member.offset // 8 - return_address
+            high = low + member.size // 8
+            if low <= offset < high:
+                # A "partial" type (`_BYTE`, `_DWORD`) is only a size, which
+                # IDA took from the instruction that accesses the variable.
+                declared = member.type.is_array() or not member.type.is_partial()
+                return (low, high) if declared and not member.is_special_member() else None
+        return None
 
     # -- address bitness / pointer size ------------------------------------------------
     @_safe(default=8)
@@ -318,10 +390,11 @@ class IdaPortImpl(IdaPort):
         if self._call_clobbered is None:
             if self.pointer_size() == 8:
                 # Volatile under both the Microsoft x64 and System V AMD64
-                # ABIs. rsi/rdi are deliberately absent: volatile on System
-                # V but callee-saved on Windows, and the database does not
-                # reliably say which applies.
+                # ABIs. rsi/rdi are volatile on System V only, so they need
+                # a file type that says it applies; a raw binary doesn't.
                 names = ("rax", "rcx", "rdx", "r8", "r9", "r10", "r11")
+                if self.default_convention() == "sysv_x64":
+                    names += ("rsi", "rdi")
             else:
                 # Volatile under cdecl, stdcall, fastcall and thiscall
                 # alike; ebx/esi/edi/ebp are callee-saved in all four.
@@ -400,6 +473,192 @@ class IdaPortImpl(IdaPort):
     def return_value_reg(self) -> int | None:
         return self.register_by_name("rax" if self.pointer_size() == 8 else "eax")
 
+    # -- instruction conversion ------------------------------------------------------
+    def _convert_instruction(self, insn) -> Instruction:
+        import ida_idp
+        import ida_ua
+
+        chg_bits = (
+            ida_idp.CF_CHG1,
+            ida_idp.CF_CHG2,
+            ida_idp.CF_CHG3,
+            ida_idp.CF_CHG4,
+            ida_idp.CF_CHG5,
+            ida_idp.CF_CHG6,
+            ida_idp.CF_CHG7,
+            ida_idp.CF_CHG8,
+        )
+        use_bits = (
+            ida_idp.CF_USE1,
+            ida_idp.CF_USE2,
+            ida_idp.CF_USE3,
+            ida_idp.CF_USE4,
+            ida_idp.CF_USE5,
+            ida_idp.CF_USE6,
+            ida_idp.CF_USE7,
+            ida_idp.CF_USE8,
+        )
+        feature = insn.get_canon_feature()
+
+        mnem = (insn.get_canon_mnem() or "").lower()
+        is_x86 = ida_idp.ph_get_id() == ida_idp.PLFM_386
+        operands = []
+        written = []
+        read = []
+        for number in range(8):
+            op = insn.ops[number]
+            if op.type == ida_ua.o_void:
+                continue
+            operand = self._convert_operand(insn, op, number)
+            changed = bool(feature & chg_bits[number])
+            if is_x86:
+                changed = changed or writes_unflagged_operand(mnem, number)
+                operand = self._correct_memory_operand(operand, mnem)
+            operands.append(operand)
+            written.append(changed)
+            read.append(bool(feature & use_bits[number]))
+
+        # x86 conditional jumps and `loop` have none of the feature bits, but
+        # do have a code address as operand.
+        is_control_transfer = bool(feature & (ida_idp.CF_CALL | ida_idp.CF_JUMP | ida_idp.CF_STOP)) or any(
+            op.kind in (OperandKind.NEAR, OperandKind.FAR) for op in operands
+        )
+        repeated = is_x86 and is_repeated(mnem, insn.auxpref)
+        return Instruction(
+            ea=insn.ea,
+            mnem=mnem,
+            itype=insn.itype,
+            size=insn.size,
+            operands=tuple(operands),
+            operand_written=tuple(written),
+            operand_read=tuple(read),
+            is_control_transfer=is_control_transfer,
+            implicit_reg_writes=self._implicit_register_writes(insn, mnem, repeated, operands) if is_x86 else (),
+            is_repeated=repeated or (is_x86 and has_unsized_store(mnem)),
+            takes_address=is_x86 and mnem == "lea",
+            lowers_destination=is_x86
+            and bool(operands)
+            and operands[0].kind is OperandKind.REG
+            and lowers_first_operand(mnem, operands[-1].kind is OperandKind.IMMEDIATE),
+        )
+
+    def _correct_memory_operand(self, op: Operand, mnem: str) -> Operand:
+        """Undo what would mislead the analysis: sizes that are too small, a
+        displacement that counts from the stack pointer's new value rather
+        than its old one, and a frame pointer in the index's place
+        (`[ecx+ebp-8]` is an element of a local)."""
+        if not op.is_memory:
+            return op
+        size = store_size(mnem, op.dtype_size, self.pointer_size())
+        if size != op.dtype_size:
+            op = replace(op, dtype_size=size)
+        if op.reg is not None and op.reg == self.stack_pointer_reg() and popped_before_addressing(mnem):
+            op = replace(op, disp=op.disp + (op.dtype_size or self.pointer_size()))
+        fp_reg = self.frame_pointer_reg()
+        if op.index_reg is not None and op.index_reg == fp_reg and op.scale == 1:
+            if op.reg is not None and op.reg not in (fp_reg, self.stack_pointer_reg()):
+                op = replace(op, reg=fp_reg, index_reg=op.reg)
+        return op
+
+    def _implicit_register_writes(self, insn, mnem: str, repeated: bool, operands: list[Operand]) -> tuple[int, ...]:
+        import ida_ua
+
+        first = insn.ops[0]
+        key = (
+            mnem,
+            repeated,
+            first.type == ida_ua.o_reg and not first.flags & ida_ua.OF_SHOW,
+            operands[1].dtype_size if len(operands) > 1 else 0,
+        )
+        if key not in self._implicit_writes:
+            prefix = _REGISTER_PREFIX[self.pointer_size()]
+            names = (name if name.startswith("r") else prefix + name for name in implicit_register_writes(*key))
+            registers = (self.register_by_name(name) for name in names)
+            self._implicit_writes[key] = tuple(reg for reg in registers if reg is not None)
+        return self._implicit_writes[key]
+
+    def _convert_operand(self, insn, op, number: int) -> Operand:
+        import ida_ua
+
+        dtype_size = ida_ua.get_dtype_size(op.dtype)
+        segment_reg, segment_name = self._segment_override(insn)
+
+        if op.type == ida_ua.o_reg:
+            return Operand(kind=OperandKind.REG, number=number, reg=op.reg, dtype_size=dtype_size)
+
+        if op.type == ida_ua.o_imm:
+            return Operand(
+                kind=OperandKind.IMMEDIATE,
+                number=number,
+                # IDA widens every immediate to a sign-extended 64-bit uval_t;
+                # narrow it back to what the operand actually holds, so a 32-bit
+                # `push -4` reads as 0xFFFFFFFC rather than 0xFFFFFFFFFFFFFFFC.
+                imm_value=unsigned_of_width(op.value, dtype_size),
+                dtype_size=dtype_size,
+            )
+
+        if op.type == ida_ua.o_mem:
+            # `table[ecx*4]` is `o_mem` too, with the index only in the SIB byte.
+            index_reg, scale = direct_operand_index(
+                bool(op.specflag1), op.specflag2, rex_bits(getattr(insn, "insnpref", 0))
+            )
+            return Operand(
+                kind=OperandKind.MEM_DIRECT,
+                number=number,
+                addr=op.addr,
+                index_reg=index_reg,
+                scale=scale,
+                dtype_size=dtype_size,
+                segment_reg=segment_reg,
+                segment_name=segment_name,
+            )
+
+        if op.type in (ida_ua.o_phrase, ida_ua.o_displ):
+            # `op.reg`/`op.phrase` is NOT the base register when a SIB byte is
+            # present — see `adapters.ida_operand_decode` for what it actually
+            # holds and why taking it at face value silently turns
+            # `[ebx+ecx*4]` into a stack-pointer-relative access.
+            base_reg, index_reg, scale = memory_operand_addressing(
+                op.reg,
+                bool(op.specflag1),
+                op.specflag2,
+                rex_bits(getattr(insn, "insnpref", 0)),
+            )
+            is_displ = op.type == ida_ua.o_displ
+            return Operand(
+                kind=OperandKind.MEM_DISPL if is_displ else OperandKind.MEM_PHRASE,
+                number=number,
+                reg=base_reg,
+                index_reg=index_reg,
+                scale=scale,
+                disp=sign_extend(op.addr) if is_displ else 0,
+                dtype_size=dtype_size,
+                segment_reg=segment_reg,
+                segment_name=segment_name,
+            )
+
+        if op.type == ida_ua.o_far:
+            return Operand(kind=OperandKind.FAR, number=number, addr=op.addr, dtype_size=dtype_size)
+
+        if op.type == ida_ua.o_near:
+            return Operand(kind=OperandKind.NEAR, number=number, addr=op.addr, dtype_size=dtype_size)
+
+        return Operand(kind=OperandKind.SPECIAL, number=number, dtype_size=dtype_size)
+
+    def _segment_override(self, insn) -> tuple[int | None, str | None]:
+        """The segment register an `fs:`/`gs:` prefix names (TLS access), as
+        `(register number, name)`. `insn.segpref` holds the register's number
+        in the same numbering `str2reg` uses, or 0 without a prefix. Other
+        overrides are not surfaced: cs/ds/ss/es have a base of 0 in any flat
+        memory model."""
+        import ida_idp
+
+        if self._segment_names is None:
+            numbers = {name: ida_idp.str2reg(name) for name in _TLS_SEGMENT_NAMES}
+            self._segment_names = {number: name for name, number in numbers.items() if number > 0}
+        name = self._segment_names.get(getattr(insn, "segpref", 0))
+        return (None, None) if name is None else (insn.segpref, name)
+
 
 def _reg_name(reg: int) -> str | None:
     try:
@@ -434,133 +693,3 @@ def _calling_convention_name(cc: int) -> str:
 
     masked = cc & ida_typeinf.CM_CC_MASK
     return _CC_NAME_BY_CONST.get(masked, "unknown")
-
-
-def _convert_instruction(insn) -> Instruction:
-    import ida_idp
-    import ida_ua
-
-    chg_bits = (
-        ida_idp.CF_CHG1,
-        ida_idp.CF_CHG2,
-        ida_idp.CF_CHG3,
-        ida_idp.CF_CHG4,
-        ida_idp.CF_CHG5,
-        ida_idp.CF_CHG6,
-        ida_idp.CF_CHG7,
-        ida_idp.CF_CHG8,
-    )
-    use_bits = (
-        ida_idp.CF_USE1,
-        ida_idp.CF_USE2,
-        ida_idp.CF_USE3,
-        ida_idp.CF_USE4,
-        ida_idp.CF_USE5,
-        ida_idp.CF_USE6,
-        ida_idp.CF_USE7,
-        ida_idp.CF_USE8,
-    )
-    feature = insn.get_canon_feature()
-
-    operands = []
-    written = []
-    read = []
-    for number in range(8):
-        op = insn.ops[number]
-        if op.type == ida_ua.o_void:
-            continue
-        operands.append(_convert_operand(insn, op, number))
-        written.append(bool(feature & chg_bits[number]))
-        read.append(bool(feature & use_bits[number]))
-
-    mnem = insn.get_canon_mnem() or ""
-    is_control_transfer = bool(feature & (ida_idp.CF_CALL | ida_idp.CF_JUMP | ida_idp.CF_STOP))
-    return Instruction(
-        ea=insn.ea,
-        mnem=mnem.lower(),
-        itype=insn.itype,
-        size=insn.size,
-        operands=tuple(operands),
-        operand_written=tuple(written),
-        operand_read=tuple(read),
-        is_control_transfer=is_control_transfer,
-    )
-
-
-def _convert_operand(insn, op, number: int) -> Operand:
-    import ida_ua
-
-    dtype_size = ida_ua.get_dtype_size(op.dtype)
-    segment_reg, segment_name = _segment_override(insn)
-
-    if op.type == ida_ua.o_reg:
-        return Operand(kind=OperandKind.REG, number=number, reg=op.reg, dtype_size=dtype_size)
-
-    if op.type == ida_ua.o_imm:
-        return Operand(
-            kind=OperandKind.IMMEDIATE,
-            number=number,
-            # IDA widens every immediate to a sign-extended 64-bit uval_t;
-            # narrow it back to what the operand actually holds, so a 32-bit
-            # `push -4` reads as 0xFFFFFFFC rather than 0xFFFFFFFFFFFFFFFC.
-            imm_value=unsigned_of_width(op.value, dtype_size),
-            dtype_size=dtype_size,
-        )
-
-    if op.type == ida_ua.o_mem:
-        return Operand(
-            kind=OperandKind.MEM_DIRECT,
-            number=number,
-            addr=op.addr,
-            dtype_size=dtype_size,
-            segment_reg=segment_reg,
-            segment_name=segment_name,
-        )
-
-    if op.type in (ida_ua.o_phrase, ida_ua.o_displ):
-        # `op.reg`/`op.phrase` is NOT the base register when a SIB byte is
-        # present — see `adapters.ida_operand_decode` for what it actually
-        # holds and why taking it at face value silently turns
-        # `[ebx+ecx*4]` into a stack-pointer-relative access.
-        base_reg, index_reg, scale = memory_operand_addressing(
-            op.reg,
-            bool(op.specflag1),
-            op.specflag2,
-            rex_bits(getattr(insn, "insnpref", 0)),
-        )
-        is_displ = op.type == ida_ua.o_displ
-        return Operand(
-            kind=OperandKind.MEM_DISPL if is_displ else OperandKind.MEM_PHRASE,
-            number=number,
-            reg=base_reg,
-            index_reg=index_reg,
-            scale=scale,
-            disp=sign_extend(op.addr) if is_displ else 0,
-            dtype_size=dtype_size,
-            segment_reg=segment_reg,
-            segment_name=segment_name,
-        )
-
-    if op.type == ida_ua.o_far:
-        return Operand(kind=OperandKind.FAR, number=number, addr=op.addr, dtype_size=dtype_size)
-
-    if op.type == ida_ua.o_near:
-        return Operand(kind=OperandKind.NEAR, number=number, addr=op.addr, dtype_size=dtype_size)
-
-    return Operand(kind=OperandKind.SPECIAL, number=number, dtype_size=dtype_size)
-
-
-def _segment_override(insn) -> tuple[int | None, str | None]:
-    """Best-effort detection of an explicit segment-override prefix (e.g.
-    `gs:`/`fs:` for TLS access). `insn.segpref` is a processor-dependent
-    field; only names that are actually meaningful overrides for argument
-    passing (fs/gs) are surfaced, to avoid false positives from the default
-    cs/ds/ss segment on every ordinary memory operand."""
-
-    segpref = getattr(insn, "segpref", None)
-    if segpref is None or segpref < 0 or segpref > 15:
-        return None, None
-    name = _reg_name(segpref)
-    if name and name.lower() in _TLS_SEGMENT_NAMES:
-        return segpref, name.lower()
-    return None, None

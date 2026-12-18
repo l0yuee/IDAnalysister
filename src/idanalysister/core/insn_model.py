@@ -17,7 +17,7 @@ class OperandKind(Enum):
     VOID = auto()
     REG = auto()
     IMMEDIATE = auto()
-    MEM_DIRECT = auto()  # absolute address, e.g. `dword_403000`
+    MEM_DIRECT = auto()  # absolute address, e.g. `dword_403000` / `table[ecx*4]`
     MEM_PHRASE = auto()  # `[reg]` / `[reg+reg*scale]`, no displacement
     MEM_DISPL = auto()  # `[reg+disp]` / `[reg+reg*scale+disp]`
     FAR = auto()
@@ -40,9 +40,12 @@ class Operand:
     #: pair must check this first: dropping a non-`None` index silently
     #: turns an array/table access into a fixed-slot access, which is how a
     #: `[ebx+ecx*4]` write used to be mistaken for a write to `[esp+0]`.
+    #: Set for MEM_DIRECT too: `table[ecx*4]` has no base register, but
+    #: `addr` is still only element zero of what it may access.
     index_reg: int | None = None
     scale: int = 1  # index scale factor (1/2/4/8); meaningless if index_reg is None
-    #: Displacement for MEM_DISPL / MEM_PHRASE, as a *signed* offset.
+    #: Displacement for MEM_DISPL / MEM_PHRASE, as a *signed* offset from
+    #: the value the base register has *before* the instruction.
     disp: int = 0
     addr: int | None = None  # absolute address for MEM_DIRECT / FAR / NEAR
     #: `o_imm` value, as the unsigned bit pattern of `dtype_size` bytes
@@ -87,11 +90,11 @@ class Instruction:
     #: from a read-modify-write (`add eax, X` / `add [ebp-8], eax` — both),
     #: which a transfer function must not treat as a plain assignment.
     operand_read: tuple[bool, ...] = field(default_factory=tuple)
-    #: Whether IDA's processor module flags this instruction as altering
-    #: control flow (`ida_idp`'s `CF_CALL | CF_JUMP | CF_STOP` feature
-    #: bits) — covers `call`, every jump variant (conditional or not),
-    #: `ret`/`iret`, and processor-specific equivalents generically,
-    #: without a hardcoded mnemonic list. Used to recognize where a
+    #: Whether this instruction may transfer control: IDA's processor
+    #: module flags it so (`ida_idp`'s `CF_CALL | CF_JUMP | CF_STOP`
+    #: feature bits), or it has a code-address operand — which is what
+    #: covers conditional jumps and `loop`, as x86's processor module sets
+    #: none of those bits for them. Used to recognize where a
     #: backward walk must stop treating intervening instructions as
     #: transparent (e.g. `core.engine_backward.collect_push_sequence`
     #: skipping over non-stack-touching instructions interleaved between
@@ -99,10 +102,36 @@ class Instruction:
     #: still never walking through a real control-flow boundary).
     is_control_transfer: bool = False
     func_ea: int | None = None  # owning function entry, if known
+    #: Registers (canonical parent numbers, see `RegisterView.parent`) this
+    #: instruction changes without naming them in a written operand:
+    #: `mul` -> edx, `cpuid` -> ebx, `rep stosd` -> edi/ecx, `push` -> esp.
+    #: IDA reports none of these through `CF_CHG*`, so without this list a
+    #: walk steps over the instruction and reports an older value.
+    implicit_reg_writes: tuple[int, ...] = ()
+    #: Whether a memory write of this instruction starts at its operand but
+    #: has no fixed length: one repeated by a `rep` prefix, or `xsave`.
+    is_repeated: bool = False
+    #: Whether the memory operand only names an address and is not accessed
+    #: (`lea`). Its operand flags are the same as a load's.
+    takes_address: bool = False
+    #: Whether operand 0 ends up at or below its old value by an amount
+    #: that depends on that value or on another register: `and esp, -16`,
+    #: `sub esp, eax`. The subtracted register is taken to hold a size, not
+    #: a negative number in disguise.
+    lowers_destination: bool = False
 
     @property
     def next_ea(self) -> int:
         return self.ea + self.size
+
+    @property
+    def is_call(self) -> bool:
+        return self.mnem.startswith("call")
+
+    @property
+    def is_push(self) -> bool:
+        """A single-value `push`: operand 0 is written to a new stack slot."""
+        return self.mnem == "push"
 
     def operand(self, number: int) -> Operand | None:
         for op in self.operands:
@@ -141,7 +170,8 @@ def _operand_repr(op: Operand) -> str:  # pragma: no cover - cosmetic
     if op.kind is OperandKind.IMMEDIATE:
         return f"{op.imm_value:#x}"
     if op.kind is OperandKind.MEM_DIRECT:
-        return f"[{op.addr:#x}]"
+        index = f"+reg{op.index_reg}*{op.scale}" if op.index_reg is not None else ""
+        return f"[{op.addr:#x}{index}]"
     if op.kind in (OperandKind.MEM_PHRASE, OperandKind.MEM_DISPL):
         seg = f"{op.segment_name}:" if op.segment_name else ""
         index = f"+reg{op.index_reg}*{op.scale}" if op.index_reg is not None else ""

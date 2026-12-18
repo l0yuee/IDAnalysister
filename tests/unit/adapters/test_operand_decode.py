@@ -11,6 +11,7 @@ in `tests/unit` because the module under test is deliberately free of any
 import pytest
 
 from idanalysister.adapters.ida_operand_decode import (
+    direct_operand_index,
     decode_sib,
     memory_operand_addressing,
     rex_bits,
@@ -88,3 +89,20 @@ def test_immediates_are_narrowed_to_the_operand_width():
 def test_unknown_operand_width_leaves_the_value_alone():
     # Better an unnarrowed value than one truncated to a guessed width.
     assert unsigned_of_width(0xFFFFFFFFFFFFFFFC, 0) == 0xFFFFFFFFFFFFFFFC
+
+
+# -- direct operands --------------------------------------------------------------------
+def test_direct_operand_with_a_sib_byte_keeps_its_index():
+    # `mov eax, table[ecx*4]`: ModRM says "SIB follows", base = 5 (none),
+    # index = ecx, scale = 4. IDA types it like a plain global.
+    assert direct_operand_index(True, 0x8D, 0) == (1, 4)
+
+
+def test_direct_operand_without_an_index():
+    assert direct_operand_index(False, 0, 0) == (None, 1)
+    # x86-64's encoding of an absolute address goes through a SIB byte too.
+    assert direct_operand_index(True, 0x25, 0) == (None, 1)
+
+
+def test_direct_operand_with_an_extended_index_register():
+    assert direct_operand_index(True, 0xE5, 0x42) == (12, 8)  # table[r12*8]

@@ -18,6 +18,7 @@ from idanalysister.core.values import (
     MutatedRegion,
     Symbolic,
     Unknown,
+    ValueKind,
     ValueLattice,
     unknown,
 )
@@ -29,8 +30,10 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
     if isinstance(b, Unknown):
         return b
     if isinstance(a, Concrete) and isinstance(b, Concrete):
-        if a.value == b.value and a.kind == b.kind:
-            return a
+        if a.value == b.value:
+            # `kind` is a formatting hint, not part of the value: `mov eax,
+            # offset x` and `lea eax, x` agree. Keep the more telling one.
+            return b if b.kind is ValueKind.POINTER else a
         return unknown(UnknownReason.DIVERGENT_PATHS, detail=f"{a.value!r} vs {b.value!r}")
     if isinstance(a, Symbolic) and isinstance(b, Symbolic):
         if a.expr == b.expr:

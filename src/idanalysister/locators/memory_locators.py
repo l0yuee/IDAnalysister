@@ -14,24 +14,24 @@ instruction shape and hand the source operand off.
 from __future__ import annotations
 
 from idanalysister.core.insn_model import Instruction, OperandKind
-from idanalysister.locators._common import load_memory_operand
+from idanalysister.locators._common import MOVE_MNEMONICS, moved_value, read_operand
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
-
-_MOVE_MNEMONICS = ("mov", "movzx", "movsx", "movsxd")
 
 
 class MovRegMemLocator(Locator):
     name = "mov_reg_mem"
 
     def matches(self, instr: Instruction) -> bool:
-        if instr.mnem not in _MOVE_MNEMONICS:
+        if instr.mnem not in MOVE_MNEMONICS:
             return False
         dst, src = instr.operand(0), instr.operand(1)
         return dst is not None and src is not None and dst.kind is OperandKind.REG and src.is_memory
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        src = instr.operand(1)
-        return LocatorOutcome.resolved(load_memory_operand(src, ctx, instr.ea))
+        return LocatorOutcome.resolved(self.copied_value(instr, lambda op: read_operand(op, ctx, instr.ea)))
+
+    def copied_value(self, instr: Instruction, read):
+        return moved_value(instr, read(instr.operand(1)))
 
 
 def register_builtins(registry: LocatorRegistry) -> None:

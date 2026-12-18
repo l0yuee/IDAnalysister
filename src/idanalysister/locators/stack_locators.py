@@ -16,8 +16,7 @@ register-indirect struct/array field (requirement form #6).
 from __future__ import annotations
 
 from idanalysister.core.insn_model import Instruction, OperandKind
-from idanalysister.core.values import Concrete, ValueKind
-from idanalysister.locators._common import load_memory_operand
+from idanalysister.locators._common import read_operand
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
 
@@ -31,13 +30,12 @@ class PushLocator(Locator):
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
         op = instr.operand(0)
-        if op.kind is OperandKind.REG:
-            return LocatorOutcome.resolved(ctx.resolve_register(op.reg, instr.ea))
-        if op.kind is OperandKind.IMMEDIATE:
-            return LocatorOutcome.resolved(Concrete(op.imm_value, ValueKind.INT))
-        if op.is_memory:
-            return LocatorOutcome.resolved(load_memory_operand(op, ctx, instr.ea))
+        if op.kind is OperandKind.REG or op.kind is OperandKind.IMMEDIATE or op.is_memory:
+            return LocatorOutcome.resolved(read_operand(op, ctx, instr.ea))
         return LocatorOutcome.not_applicable()
+
+    def copied_value(self, instr: Instruction, read):
+        return read(instr.operand(0))
 
 
 class MovMemRegLocator(Locator):
@@ -53,8 +51,10 @@ class MovMemRegLocator(Locator):
         return dst is not None and src is not None and dst.is_memory and src.kind is OperandKind.REG
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        src = instr.operand(1)
-        return LocatorOutcome.resolved(ctx.resolve_register(src.reg, instr.ea))
+        return LocatorOutcome.resolved(read_operand(instr.operand(1), ctx, instr.ea))
+
+    def copied_value(self, instr: Instruction, read):
+        return read(instr.operand(1))
 
 
 def register_builtins(registry: LocatorRegistry) -> None:

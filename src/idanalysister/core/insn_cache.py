@@ -27,6 +27,10 @@ class InstructionCache:
         self._max_entries = max_entries
         self._insn_cache: OrderedDict[int, Instruction | None] = OrderedDict()
         self._xref_cache: OrderedDict[int, tuple[int, ...]] = OrderedDict()
+        #: Bumped by every `invalidate`. Whoever caches something derived
+        #: from instructions (a resolver's control-flow graphs, say)
+        #: compares this to know its copy is stale.
+        self.generation = 0
 
     def get(self, ea: int) -> Instruction | None:
         cached = self._lookup(self._insn_cache, ea)
@@ -47,6 +51,7 @@ class InstructionCache:
     def invalidate(self, ea: int | None = None) -> None:
         """Drop cached entries. `None` flushes everything; call this if the
         underlying IDB changes during a long-lived session."""
+        self.generation += 1
         if ea is None:
             self._insn_cache.clear()
             self._xref_cache.clear()

@@ -69,10 +69,17 @@ class MemoryRef(ValueLattice):
     from; `value` is what was found there (usually `Concrete`, but `Unknown`
     if the read failed). Both are retained — if `value` is itself a pointer
     (e.g. to a string), post-processors can dereference it further without
-    the original address having been discarded."""
+    the original address having been discarded.
+
+    `is_known` follows `value`: knowing where an argument was read from is
+    not the same as knowing the argument."""
 
     addr: int
     value: ValueLattice
+
+    @property
+    def is_known(self) -> bool:
+        return self.value.is_known
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return f"MemoryRef(addr={self.addr:#x}, value={self.value!r})"

@@ -20,8 +20,8 @@ from typing import TYPE_CHECKING
 
 from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
 from idanalysister.conventions import inference
-from idanalysister.conventions.base import CallingConvention, SlotKind
-from idanalysister.conventions.templates import CDECL
+from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.templates import by_name
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_backward import BackwardResolver
 from idanalysister.core.insn_cache import InstructionCache
@@ -49,6 +49,7 @@ class ParamExtractor:
     ):
         self.port = port if port is not None else _default_port()
         self.registry = registry if registry is not None else default_registry()
+        self.max_steps = max_steps
         self.cache = InstructionCache(self.port, max_entries=cache_size)
         self.resolver = BackwardResolver(self.port, self.cache, self.registry, max_steps, max_blocks)
         self.use_hexrays_fallback = use_hexrays_fallback
@@ -85,7 +86,7 @@ class ParamExtractor:
         convention: CallingConvention | None = None,
         num_args: int | None = None,
     ) -> ValueLattice:
-        from idanalysister.core.engine_forward import ForwardSymbolicEngine
+        from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP, ForwardSymbolicEngine
 
         resolved_convention, resolved_num_args = self._resolve_convention(func_ea, convention, num_args)
         if arg_index < 0 or arg_index >= resolved_num_args:
@@ -93,7 +94,9 @@ class ParamExtractor:
         slots = resolved_convention.slots(resolved_num_args, self.port)
         slot = slots[arg_index]
         initial_reg = slot.reg if slot.kind is SlotKind.REGISTER else None
-        engine = ForwardSymbolicEngine(self.port, self.cache, self.registry)
+        engine = ForwardSymbolicEngine(
+            self.port, self.cache, self.registry, max_instructions=self.max_steps * STEPS_PER_BACKWARD_STEP
+        )
         try:
             return engine.resolve_at(func_ea, arg_index, target_ea, initial_reg)
         except Exception:
@@ -107,11 +110,13 @@ class ParamExtractor:
         inferred = None
         if convention is None:
             inferred = inference.infer(func_ea, self.port)
-            convention = inferred or CDECL
+            if inferred is not None and num_args and not inferred.arg_count:
+                # The caller knows of arguments the prototype doesn't have
+                # (`int f()`), so the prototype can't say where they are.
+                inferred = None
+            convention = inferred or self._default_convention(func_ea, num_args)
         if num_args is None:
-            if inferred is not None:
-                num_args = inferred.arg_count
-            elif isinstance(convention, inference.PrototypeConvention):
+            if isinstance(convention, inference.PrototypeConvention):
                 num_args = convention.arg_count
             else:
                 raise ConventionError(
@@ -119,6 +124,16 @@ class ParamExtractor:
                     f"(no recognized prototype for function {func_ea:#x})"
                 )
         return convention, num_args
+
+    def _default_convention(self, func_ea: int, num_args: int | None) -> CallingConvention:
+        name = self.port.default_convention()
+        if name is None:
+            raise ConventionError(
+                f"no recognized prototype for function {func_ea:#x}, and this database does not say which "
+                f"calling convention applies; pass `convention` explicitly (e.g. MS_X64 or SYSV_X64)"
+                + ("" if num_args is not None else " together with `num_args`")
+            )
+        return by_name(name)
 
     def _extract_one_call_safe(
         self,
@@ -151,15 +166,15 @@ class ParamExtractor:
         arg_types: "dict[int, ArgTypeSpec] | None",
     ) -> CallSiteResult:
         slots = convention.slots(num_args, self.port)
-        needs_pushes = any(slot.kind is SlotKind.STACK_PUSH for slot in slots)
-        pushes = self.resolver.collect_push_sequence(call_ea) if needs_pushes else []
+        call = self.cache.get(call_ea)
+        is_tail_call = call is not None and not call.is_call
         # Resolved lazily: decompiling a function is expensive, so it only
         # happens if the raw walk actually left an argument unresolved.
         hexrays_args: dict | None = None
         hexrays_tried = False
         arguments = []
         for slot in slots:
-            raw = self._resolve_slot(call_ea, slot, pushes)
+            raw = self._resolve_slot(call_ea, slot, is_tail_call)
             source = "raw"
             if not raw.is_known and self._hexrays is not None:
                 if not hexrays_tried:
@@ -182,22 +197,24 @@ class ParamExtractor:
             )
         return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=tuple(arguments))
 
-    def _resolve_slot(self, call_ea: int, slot, pushes: list[int]) -> ValueLattice:
+    def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool) -> ValueLattice:
+        # A slot describes the stack as `call` finds it. `jmp target` runs
+        # with the return address already in place — on top, below the
+        # first stack argument — so everything is one slot further up.
+        size = self.port.pointer_size()
         if slot.kind is SlotKind.REGISTER:
             if slot.reg is None:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved register name")
             return self.resolver.resolve_register(slot.reg, call_ea)
         if slot.kind is SlotKind.STACK_PUSH:
-            idx = len(pushes) - 1 - slot.stack_push_position
-            if idx < 0 or idx >= len(pushes):
-                return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="push sequence too short")
-            return self.resolver.resolve_at_instruction(pushes[idx])
+            if slot.stack_push_position is None or slot.stack_push_position < 0:
+                return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved push position")
+            return self.resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea)
         if slot.kind is SlotKind.STACK_OFFSET:
             if slot.stack_offset is None:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved stack offset")
-            sp_reg = self.port.stack_pointer_reg()
-            size = self.port.pointer_size()
-            return self.resolver.resolve_memory(sp_reg, slot.stack_offset, call_ea, size)
+            offset = slot.stack_offset + (size if is_tail_call else 0)
+            return self.resolver.resolve_argument_slot(offset, call_ea, max(size, slot.size or 0))
         return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
 
 

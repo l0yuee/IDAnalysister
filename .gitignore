@@ -50,6 +50,10 @@ env/
 # tests/integration/fixtures/*.asm sources ARE part of this project and stay
 # tracked; only their compiled output is ignored.
 tests/integration/fixtures/probe
+tests/integration/fixtures/callsites32
+tests/integration/fixtures/callsites64
+tests/integration/fixtures/forward32
+tests/integration/fixtures/shellcode32
 tests/integration/fixtures/*.o
 
 # Test / tooling caches

@@ -71,9 +71,11 @@ def build_from_config(config: dict):
     """Returns `(convention, num_args, arg_types)`, each ready to pass to
     `api.facade.ParamExtractor.extract_calls`. `convention` is `None` if
     `config` doesn't specify one (letting the extractor fall back to
-    prototype inference / cdecl); `num_args` is `None` if unspecified."""
-    convention = _build_convention(config["convention"]) if "convention" in config else None
+    prototype inference / the platform's default); `num_args` is `None` if
+    unspecified. An explicit `None` (YAML/JSON `null`) counts as unspecified."""
+    spec = config.get("convention")
+    convention = None if spec is None else _build_convention(spec)
     num_args = config.get("num_args")
-    arg_types_cfg = config.get("arg_types", {})
+    arg_types_cfg = config.get("arg_types") or {}
     arg_types = {int(index): _build_arg_type(int(index), spec) for index, spec in arg_types_cfg.items()}
     return convention, num_args, arg_types

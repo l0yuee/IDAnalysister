@@ -64,7 +64,9 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 | `MutatedRegion(base_expr, via)` | 相对于某个被跟踪指针的内存被以非常量下标写入过（例如在循环内部）——指针本身可能依然被精确掌握，即便其指向的内容没有被当作标量状态跟踪。 |
 | `Unknown(reason, detail)` | 无法被静态确定；`reason` 是一个 `core.diagnostics.UnknownReason` 枚举值——见 [§3.11](#311-读懂并诊断一个-unknown-结果)。 |
 
-每一个 `ValueLattice` 都有一个 `.is_known` 属性（只有 `Unknown` 为 `False`）。`ArgumentResult`（你为每个参数拿到的结果对象）还额外携带 `.raw_value`、`.processed_value`（经过后处理之后的值，如果没有声明类型则与原始值相同）、`.label`，以及 `.source`（`"raw"` 或 `"hexrays_fallback"`）。
+`Symbolic` 也可以表示某个值的**一部分**：`"(arg0 & 0xff)"` 就是原始参数的最低字节。
+
+每一个 `ValueLattice` 都有一个 `.is_known` 属性（只有 `Unknown`，以及 `value` 为 `Unknown` 的 `MemoryRef`，才为 `False`）。`ArgumentResult`（你为每个参数拿到的结果对象）还额外携带 `.raw_value`、`.processed_value`（经过后处理之后的值，如果没有声明类型则与原始值相同）、`.label`，以及 `.source`（`"raw"` 或 `"hexrays_fallback"`）。
 
 ---
 
@@ -98,6 +100,8 @@ for site in report.call_sites:
 
 这里必须提供 `num_args`——仅凭一个模板本身无法知道某次具体调用到底有多少个参数。
 
+这里的"`push` 入栈"描述的是参数最终所在的位置，而不是写入它的指令。`CDECL` 同样能找到用 `mov [esp+N], ...` 写入的参数（较旧版本的 mingw 和 gcc），以及在嵌套调用之前压入的参数，例如 `g(f(2), 1)`。
+
 ## 3.2 让 IDA 自动推断调用约定
 
 如果 IDA 已经识别出了该函数的原型（通过签名匹配、用户手动设置的类型，或 IDA 自身的分析），你可以两个参数都不传：
@@ -106,7 +110,18 @@ for site in report.call_sites:
 report = extractor.extract_calls(func_ea)  # 调用约定和参数个数都从 IDA 的原型中读取
 ```
 
-这在内部会调用 `idanalysister.conventions.inference.infer(func_ea, port)`，它直接读取 `ida_typeinf.func_type_data_t`/`argloc_t`——因此能够正确处理寄存器与栈混合的调用约定（包括 x86-64，因为其 ABI 本身并没有编码在 `callcnv_t` 里），完全不需要猜测。如果 IDA 没有原型信息，提取过程会退回到 `CDECL`，此时你需要自行提供 `num_args`（否则会抛出 `ConventionError`，让你立刻发现问题，而不是悄悄得到错误结果）。
+这在内部会调用 `idanalysister.conventions.inference.infer(func_ea, port)`，它直接读取 `ida_typeinf.func_type_data_t`/`argloc_t`——因此能够正确处理寄存器与栈混合的调用约定（包括 x86-64，因为其 ABI 本身并没有编码在 `callcnv_t` 里），完全不需要猜测。如果 IDA 没有原型信息，则使用该平台惯用的调用约定，此时你需要自行提供 `num_args`（否则会抛出 `ConventionError`，让你立刻发现问题，而不是悄悄得到错误结果）：
+
+| 数据库 | 没有原型时使用的调用约定 |
+|---|---|
+| 32 位 | `CDECL` |
+| 64 位 PE | `MS_X64` |
+| 64 位 ELF、Mach-O | `SYSV_X64` |
+| 其他 64 位文件（裸二进制、shellcode） | 无——必须传入 `convention`，否则抛出 `ConventionError` |
+
+如果 IDA 的原型显示该函数没有参数，而你传入了非零的 `num_args`，则以你的为准，同样按上表选择调用约定。
+
+如果原型中**已有**一些参数，而 `num_args` 要求得更多，则多出的参数会按该原型自身的调用约定所规定的位置去查找，每个参数按一个指针的大小计算。这适用于 `printf` 的可变参数部分，或者 IDA 猜出的参数个数偏少的情况。如果原型中参数的存放方式不符合任何内置调用约定，则多出的参数为 `Unknown`。
 
 你也可以显式调用推断逻辑并检查结果：
 
@@ -136,7 +151,7 @@ convention = (
 report = extractor.extract_calls(func_ea, convention=convention, num_args=4)
 ```
 
-`.stack_push(index, position)`：`position` 是从调用时非寄存器 `push` 序列的**栈顶**开始计数的——`0` 表示 `call` 之前最后压入的那条指令（也就是离调用指令最近的参数，即按从右到左压栈顺序中"最靠左"、尚未占用寄存器的那个参数），`1` 表示再往前压入的那一条，依此类推。这与 `CDECL`/`FASTCALL` 等内置模板内部的定义方式完全一致，因此将一个自定义的寄存器前缀与基于 push 的尾部参数混合使用时，行为会与内置模板完全一致。
+`.stack_push(index, position)`：`position` 是从调用时的**栈顶**开始计数的——`0` 表示 `call` 之前最后一次 `push` 存放其值的位置（即按从右到左压栈顺序中"最靠左"、尚未占用寄存器的那个参数），`1` 表示再往前一次 `push` 所对应的槽位，依此类推。这与 `CDECL`/`FASTCALL` 等内置模板内部的定义方式完全一致，因此将一个自定义的寄存器前缀与基于 push 的尾部参数混合使用时，行为会与内置模板完全一致。
 
 如果某个参数序号既没有声明 `.reg()`，也没有声明 `.stack_offset()` 或 `.stack_push()`，那么一旦 `slots()` 被求值就会抛出 `idanalysister.errors.ConventionError`——配置错误会被立刻捕获，而不是悄悄产生一个错误的结果。
 
@@ -244,6 +259,7 @@ value = extractor.resolve_argument_at(
 - 如果在所有到达 `target_ea` 的路径上，该参数所在的寄存器都从未被重新赋值（这是最常见的情形——一个缓冲区指针在解密循环中存活了下来，因为循环是通过一个可变下标去修改缓冲区内容，而不是修改指针本身），你会得到 `Symbolic("arg0")`，也就是"仍然完全是最初传入的那个参数"。
 - 如果在所有到达该点的路径上，它都被重新赋值为同一个编译期常量，你会得到 `Concrete(...)`。
 - 如果不同路径上的结果互相矛盾，或者某个循环内被跟踪的值始终无法收敛，你会得到 `Unknown(DIVERGENT_PATHS)` 或 `Unknown(LOOP_NON_CONVERGENT)`。
+- 如果参数先被保存到某个局部变量，该局部变量的地址随后被传给了某次调用，之后又从中读回，你会得到 `Unknown`：被调用方可能已经修改了它（见 [§3.11](#311-读懂并诊断一个-unknown-结果)）。
 
 **重要的适用范围限制**：目前只有**通过寄存器传递**的参数才能被正向跟踪（否则会得到 `Unknown(UNSUPPORTED_OPERAND_SHAPE)`）——具体原因见
 [`architecture.md` 第 7 节](architecture.md#7-forward-resolution--intra-function-value-tracking-33)：一个通过栈传递的参数，在不同调用约定下并不存在一个能够被通用地推导出来的、单一确定的"被调用者帧内偏移量"可以作为种子值。请选择一个能把你关心的参数放进寄存器的调用约定/参数序号（对于"使用前先解密一个缓冲区"这种模式，这几乎总是成立的——传入的是指针，而不是缓冲区内容本身）。
@@ -281,6 +297,8 @@ extractor.registry.register(MyLocator())
 - `matches()` 只需要识别指令的**形态**——解析器在调用 `extract()` 之前，已经通过 IDA 自身的 `CF_CHG*` 操作数写标志确认了这条指令确实写入了被查询的寄存器/内存位置。你完全不需要判断"这是不是正确的定义点"，只需要判断"这条指令产生了什么值"。
 - 对于你不处理的操作数形态,应返回 `LocatorOutcome.not_applicable()`——绝不要对不确定的形态猜一个值出来。
 - 如果你还希望这条指令在**正向**解析（§3.6）过程中也被正确建模，请同时重写 `apply_forward(self, instr, state)`（可参考 `arithmetic_locators.py` 中 `AddSubRegImmLocator` 的完整示例）。如果不重写，安全的默认行为会在正向遍历时保守地把该指令写入的寄存器置为未知——正确但不够精确。
+- 如果你的指令只是在寄存器与内存之间**搬运**一个值，请重写 `copied_value(self, instr, read)` 并返回 `read(源操作数)`。否则正向解析不会把这个值带过去，因为仅凭操作数标志无法区分"搬运"和"计算"。
+- 读取寄存器时请传入操作数的大小（`ctx.resolve_register(op.reg, instr.ea, op.dtype_size)`）：`cx` 与 `ecx` 共用同一个寄存器编号。`locators._common.read_operand` 对任意类型的操作数都会这样处理。
 - `extractor.registry` 是该 `ParamExtractor` 实例私有的；在一个 extractor 上注册的东西不会影响另一个,也完全不需要修改 `locators/base.py` 中的 `default_registry()`，除非你希望把自己的定位器作为内置组件提供给所有用户使用。
 
 ## 3.8 用声明式方式（dict / JSON / YAML）配置一切
@@ -338,13 +356,15 @@ for arg in report.call_sites[0].arguments:
 
 ```python
 extractor = ParamExtractor(
-    max_steps=200,     # 反向解析器每次查询的指令步数预算
-    max_blocks=64,      # 反向解析器每次查询的基本块数量预算
+    max_steps=200,     # 每次查询的指令步数预算
+    max_blocks=64,      # 每次查询的基本块数量预算（仅用于 extract_calls）
     cache_size=4096,     # 指令/交叉引用缓存大小（LRU），在同一个 extractor 的所有调用间共享
 )
 ```
 
 如果在一些规模合理但偏大的函数上遇到了 `Unknown(BUDGET_EXCEEDED)`，可以调高 `max_steps`/`max_blocks`；如果需要在超大二进制文件上获得更紧的最坏情况延迟，则可以调低它们。建议在多次 `extract_calls`/`resolve_argument_at` 调用之间复用同一个 `ParamExtractor`，而不是每次都重新构造一个,这样才能从 `cache_size` 中获益。
+
+`resolve_argument_at` 会从函数开头一直模拟执行到目标位置，而不是反向寻找某一个定义。它的上限是 `max_steps` 的每一步对应 50 条指令：默认为 10,000 条，循环中的代码每模拟一次就计数一次。
 
 ## 3.11 读懂并诊断一个 `Unknown` 结果
 
@@ -355,16 +375,25 @@ if not arg.raw_value.is_known:
 
 | `UnknownReason` | 含义 | 该怎么办 |
 |---|---|---|
-| `NO_DEFINITION_FOUND` | 一直回溯到函数入口（或正向分析的起点）都没有找到写入该位置的指令；或者回溯过程中跨越了一条 `call`，而被追踪的是调用者保存（volatile）寄存器，被调用方可以随意破坏它。 | 通常意味着这个值确实来自更上层的调用链，或者函数依赖调用者已经预先设置好的寄存器——在很多情况下这是符合预期的。若 `detail` 中提到了某条 call，说明该值是在这条调用之前写入某个 volatile 寄存器的，并不是被调用方返回后的实际内容。 |
+| `NO_DEFINITION_FOUND` | 一直回溯到函数入口（或正向分析的起点）都没有找到写入该位置的指令；或者回溯过程中跨越了一条 `call`，而被追踪的是调用者保存（volatile）寄存器，被调用方可以随意破坏它；或者被查询的是栈上的位置，而此后栈指针移动了未知的距离（`alloca`、`and esp, -16`）。 | 通常意味着这个值确实来自更上层的调用链，或者函数依赖调用者已经预先设置好的寄存器——在很多情况下这是符合预期的。若 `detail` 中提到了某条 call，说明该值是在这条调用之前写入某个 volatile 寄存器的，并不是被调用方返回后的实际内容。 |
 | `DIVERGENT_PATHS` / `DIVERGENT_SYMBOLIC` | 两条控制流路径上的值互相矛盾。 | 这不是 bug——框架拒绝猜测。可以考虑改用 `resolve_argument_at`，把 `target_ea` 定在你关心的那一条具体路径上。 |
 | `BUDGET_EXCEEDED` | 触发了步数/基本块数量上限。 | 调高 `max_steps`/`max_blocks`（见 §3.10）。 |
 | `UNSUPPORTED_INSTRUCTION` | 没有任何 `Locator` 认得这条指令是一个"定义点"。 | 添加一个——见 §3.7。 |
-| `UNSUPPORTED_OPERAND_SHAPE` | 某个定位器匹配上了助记符，但操作数的具体组合不匹配；某个参数槽位根本无法被解析为寄存器/偏移量；操作数带变址（`[base+index*scale]`）或是 `fs:`/`gs:` 段相对寻址，因而不对应唯一的静态地址；某次写入只覆盖了被追踪寄存器的一部分（对 `eax` 追踪时遇到 `mov al, 5`）；或者某个带变址的写入可能与被查询的位置重叠。 | 先看 `detail`，它会给出具体指令与具体原因。最常见的仍是调用约定不匹配，先检查 `convention`/`num_args`；否则需要扩展相应的定位器。 |
+| `UNSUPPORTED_OPERAND_SHAPE` | 某个定位器匹配上了助记符，但操作数的具体组合不匹配；某个参数槽位根本无法被解析为寄存器/偏移量；操作数带变址（`[base+index*scale]`）或是 `fs:`/`gs:` 段相对寻址，因而不对应唯一的静态地址；某次写入只覆盖了被追踪寄存器的一部分（对 `eax` 追踪时遇到 `mov al, 5`）或被查询内存的一部分；或者某个带变址、带 `rep` 前缀或经由未知指针的写入可能与被查询的位置重叠。 | 先看 `detail`，它会给出具体指令与具体原因。最常见的仍是调用约定不匹配，先检查 `convention`/`num_args`；否则需要扩展相应的定位器。 |
 | `MEMORY_READ_FAILED` | 计算出的地址在 IDB 中没有数据。 | 对于没有本地写入定义的栈/堆地址,或者确实未映射的区域，这是预期行为。 |
 | `INDIRECT_CONTROL_FLOW` | 预留给间接调用/跳转导致静态确定性被打破的情形。 | 仅供参考。 |
-| `LOOP_NON_CONVERGENT` | 一个被正向跟踪的值在循环的多次迭代中持续变化，未能收敛。 | 说明该值在那个位置确实不是一个单一常量。 |
+| `LOOP_NON_CONVERGENT` | 该值在循环的每次迭代中都会变化（循环计数器、不断移动的指针）。 | 说明该值在那个位置确实不是一个单一常量。 |
 | `ADAPTER_ERROR` / `INTERNAL_ERROR` | 底层 IDA 调用失败，或者在某个安全边界处捕获到了一个意外的内部异常。 | 检查 IDA 自身对该地址的分析结果；如果看起来像是框架本身的缺陷，请提交 issue。 |
-| `MUTATED_MEMORY_CONTENT` | 相对于某个被跟踪指针的内存被以非常量下标写入过（预留给未来更细粒度的正向诊断；目前这种情况通过 `MutatedRegion` 表达，而不是 `Unknown`）。 | 见 §3.6。 |
+| `MUTATED_MEMORY_CONTENT` | 该值位于某个局部变量中，而这个变量的地址曾被取走，此后的某次调用可能已经修改了它。使用 Hex-Rays 兜底时：该值是某个可写全局变量的内容。 | 如果你确定被调用方只会改动传给它的那个变量，可在 IDA 的栈视图中为该变量声明类型——见下文。 |
+
+**以地址形式传出的局部变量。** 在 `fill(&x)` 之后，框架不再相信此前看到的对 `x` 的写入。受影响的栈帧范围取决于 IDA 对 `x` 的了解程度：
+
+- `x` 有已声明的类型（`int`、`char[16]`、结构体）：恰好就是 `x` 本身。
+- `x` 没有类型，只有 IDA 自动生成的 `_BYTE`/`_DWORD` 占位：从 `x` 一直到返回地址之间的全部内容。二进制文件并不记录一个无类型对象在哪里结束，而且 IDA 会把结构体的每个字段显示为独立的变量。
+
+因此，如果 `Unknown(MUTATED_MEMORY_CONTENT)` 掩盖了你需要的值，请在 IDA 的栈视图中为该变量指定类型，然后重新构造一个 `ParamExtractor`，或者调用 `extractor.cache.invalidate()`。
+
+**哪些值仍有可能过时。** 框架假定全局内存和堆内存在调用前后保持不变，并假定两个取值未知的指针指向不同的位置。见 [`architecture.md` 第 6 节](architecture.md#what-is-still-assumed)。
 
 ---
 
@@ -385,6 +414,9 @@ if not arg.raw_value.is_known:
 - **`core.insn_cache`** —— `InstructionCache`，对解码结果和交叉引用查询的 LRU 缓存。
 - **`core.cfg_model`** —— `CfgModel`/`build_cfg`，可查询的控制流图封装。
 - **`core.engine_backward`** —— `BackwardResolver`，支撑 3.1 的引擎。只有在高级用法中才需要直接接触它（例如自己调用 `resolve_register`/`resolve_memory`/`resolve_at_instruction`/`collect_push_sequence`，而不是通过 `ParamExtractor`）。
+- **`core.stack_positions`** —— `StackPositions`，函数中每一点上各寄存器指向栈的哪个位置。
+- **`core.frame_model`** —— `FrameModel`，描述一个函数的栈帧：一个栈操作数对应哪个单元，以及被调用方能够触及哪些局部变量。
+- **`core.bitslice`** —— 取出一个值的一部分（例如从 `eax` 中取 `al`）以及符号扩展。
 - **`core.engine_forward`** —— `ForwardSymbolicEngine`，支撑 3.3 的引擎（见 §3.6）。
 - **`core.merge`** —— `join`/`join_all`，控制流合并规则。
 - **`core.state`** —— `AbstractState`，正向引擎为每个跟踪位置维护的值快照。
@@ -393,7 +425,7 @@ if not arg.raw_value.is_known:
 
 - **`locators.base`** —— `Locator`（接口）、`LocatorRegistry`、`ResolutionContext`（`extract()` 接收到的上下文对象）、`default_registry()`（构建一个包含全部内置定位器的注册表）。
 - **`locators.register_locators`** —— `mov reg,reg`/`mov reg,imm`/`lea reg,[global]`/`xchg`/`cmov`。
-- **`locators.arithmetic_locators`** —— `lea reg,[base+disp]`/`add`、`sub reg,imm`（常量折叠，反向与正向均支持）。
+- **`locators.arithmetic_locators`** —— `lea reg,[base+disp]`/`add`、`sub reg,imm`（常量折叠，反向与正向均支持），以及用 `xor`/`sub reg,reg` 清零。
 - **`locators.memory_locators`** —— `mov reg,[mem]` 中能确定唯一静态地址的各种寻址形态（全局变量、`[reg+off]`）。带变址的 `[base+index*scale]` 与 `fs:`/`gs:` 段相对操作数会解析为 `Unknown(UNSUPPORTED_OPERAND_SHAPE)`：前者对应的是一族地址而非单个单元，后者的段基址在数据库中无从得知。
 - **`locators.immediate_locators`** —— `mov [mem],imm`。
 - **`locators.stack_locators`** —— `push`（任意操作数形态）、`mov [mem],reg`。
@@ -423,6 +455,7 @@ if not arg.raw_value.is_known:
 - **`adapters.ida_port.IdaPort`** —— 上层所有代码所依赖的接口。
 - **`adapters.ida_port_impl.IdaPortImpl`** —— 真实实现；这是 `ParamExtractor()` 在 IDA 内部默认构建出的对象。
 - **`adapters.fake_port.FakeIdaPort`** —— 供测试使用的内存态实现（见第 5 节）——手动构造指令/内存/函数,完全不需要 IDA。
+- **`adapters.ida_operand_decode`**、**`adapters.x86_implicit`** —— 补全 IDA 操作数所缺信息的纯函数：SIB 字节中真正的基址与变址，以及指令在未写明的情况下修改的内容。
 - **`adapters.hexrays_backend`** —— `HexraysBackend`、`available()`（见 §3.9）。
 
 ---
@@ -460,6 +493,8 @@ extractor.registry.register(MyLocator())
 ## 6. 常见问题 / 故障排查
 
 **"`ConventionError: num_args must be specified...`"** —— 你使用了一个基于模板的调用约定（或者根本没传 `convention`，而 IDA 又没有识别出原型），却没有提供 `num_args`。请显式提供它。
+
+**"`ConventionError: no recognized prototype...`"** —— 64 位裸二进制文件无法表明它遵循的是 Microsoft 还是 System V 调用约定。请传入 `convention=MS_X64` 或 `convention=SYSV_X64`。
 
 **所有参数都返回 `Unknown(NO_DEFINITION_FOUND)`** —— 请确认 `func_ea` 确实是你想分析其**调用点**的那个函数（而不是调用方本身），并确认 `convention`/`num_args` 与实际情况相符；如果某个槽位的寄存器/偏移量指定错了，解析过程会在无关代码中一直回溯却始终一无所获。
 

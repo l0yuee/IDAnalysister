@@ -14,22 +14,19 @@ from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.merge import join
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import Concrete, ValueKind, unknown
+from idanalysister.locators._common import MOVE_MNEMONICS, moved_value, read_operand
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
-
-_MOVE_MNEMONICS = ("mov", "movzx", "movsx", "movsxd")
 
 
 class MovRegRegLocator(Locator):
     """`mov reg, reg2` (and the widening `movzx`/`movsx` reg,reg2 forms) —
-    chase the source register's prior value. Bit-width truncation/extension
-    is not modeled precisely; the underlying integer value is passed
-    through, which is sufficient for the pointer/handle-passing cases this
-    framework targets."""
+    chase the source register's prior value, read at the source's width and
+    extended to the destination's."""
 
     name = "mov_reg_reg"
 
     def matches(self, instr: Instruction) -> bool:
-        if instr.mnem not in _MOVE_MNEMONICS:
+        if instr.mnem not in MOVE_MNEMONICS:
             return False
         dst, src = instr.operand(0), instr.operand(1)
         return (
@@ -40,13 +37,15 @@ class MovRegRegLocator(Locator):
         )
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        src = instr.operand(1)
-        value = ctx.resolve_register(src.reg, instr.ea)
-        return LocatorOutcome.resolved(value)
+        return LocatorOutcome.resolved(self.copied_value(instr, lambda op: read_operand(op, ctx, instr.ea)))
+
+    def copied_value(self, instr: Instruction, read):
+        return moved_value(instr, read(instr.operand(1)))
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
-        dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, state.get_register(src.reg))
+        dst = instr.operand(0)
+        value = self.copied_value(instr, lambda op: state.get_register(op.reg, op.dtype_size))
+        state.set_register(dst.reg, value, dst.dtype_size)
         return state
 
 
@@ -70,9 +69,12 @@ class MovRegImmLocator(Locator):
         src = instr.operand(1)
         return LocatorOutcome.resolved(Concrete(src.imm_value, ValueKind.INT))
 
+    def copied_value(self, instr: Instruction, read):
+        return read(instr.operand(1))
+
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, Concrete(src.imm_value, ValueKind.INT))
+        state.set_register(dst.reg, Concrete(src.imm_value, ValueKind.INT), dst.dtype_size)
         return state
 
 
@@ -93,6 +95,9 @@ class LeaRegAddrLocator(Locator):
             and src is not None
             and dst.kind is OperandKind.REG
             and src.kind is OperandKind.MEM_DIRECT
+            # `lea eax, table[ecx*4]` is the address of some element, not
+            # of the table.
+            and not src.has_index
         )
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
@@ -101,7 +106,7 @@ class LeaRegAddrLocator(Locator):
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, Concrete(src.addr, ValueKind.POINTER))
+        state.set_register(dst.reg, Concrete(src.addr, ValueKind.POINTER), dst.dtype_size)
         return state
 
 
@@ -122,14 +127,14 @@ class XchgRegRegLocator(Locator):
         other = instr.operand(1 - dest_operand)
         if other is None or other.kind is not OperandKind.REG:
             return LocatorOutcome.not_applicable()
-        value = ctx.resolve_register(other.reg, instr.ea)
-        return LocatorOutcome.resolved(value)
+        return LocatorOutcome.resolved(read_operand(other, ctx, instr.ea))
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         a, b = instr.operand(0), instr.operand(1)
-        va, vb = state.get_register(a.reg), state.get_register(b.reg)
-        state.set_register(a.reg, vb)
-        state.set_register(b.reg, va)
+        va = state.get_register(a.reg, a.dtype_size)
+        vb = state.get_register(b.reg, b.dtype_size)
+        state.set_register(a.reg, vb, a.dtype_size)
+        state.set_register(b.reg, va, b.dtype_size)
         return state
 
 
@@ -161,9 +166,14 @@ class CmovRegRegLocator(Locator):
         # post-instruction value is the join of "moved" and "didn't move" —
         # exactly the same "never guess, join on divergence" rule applied
         # to a condition collapsed into one instruction rather than a
-        # branch.
+        # branch. A memory source is not read here: its `reg` is the
+        # *base of an address*, not the value being moved.
         dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, join(state.get_register(dst.reg), state.get_register(src.reg)))
+        if src.kind is OperandKind.REG:
+            moved = state.get_register(src.reg, src.dtype_size)
+        else:
+            moved = unknown(UnknownReason.DIVERGENT_PATHS, detail=f"{instr.mnem} at {instr.ea:#x} loads from memory")
+        state.set_register(dst.reg, join(state.get_register(dst.reg, dst.dtype_size), moved), dst.dtype_size)
         return state
 
 

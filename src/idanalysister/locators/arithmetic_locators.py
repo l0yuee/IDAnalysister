@@ -6,24 +6,21 @@ adjustment) are extremely common between a register's initial load and its
 use as an argument — without folding them, the backward resolver would
 report `Unknown` for a large fraction of real-world register-indirect and
 pointer-arithmetic call sites. Folding is intentionally limited to
-compile-time-constant operands; anything else defers to the operand's own
-resolution or yields `Unknown`, matching the "constant-fold simple
+compile-time-constant operands (including a constant read from memory);
+anything else yields `Unknown`, never the operand's own value with the
+arithmetic left out, matching the "constant-fold simple
 arithmetic, don't guess" requirement from 3.3 (this module is shared by
 both the backward resolver and, via `apply_forward`, the forward engine).
 """
 
 from __future__ import annotations
 
-from idanalysister.core.diagnostics import UnknownReason
+from idanalysister.core.bitslice import int_of, opaque
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.state import AbstractState
-from idanalysister.core.values import Concrete, ValueKind, unknown
+from idanalysister.core.values import Concrete, ValueKind, ValueLattice
 from idanalysister.locators._common import wrap_to_width
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
-
-
-def _int_of(value) -> int | None:
-    return value.value if isinstance(value, Concrete) and isinstance(value.value, int) else None
 
 
 class LeaRegDisplLocator(Locator):
@@ -47,29 +44,20 @@ class LeaRegDisplLocator(Locator):
         )
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        dst, src = instr.operand(0), instr.operand(1)
-        base = ctx.resolve_register(src.reg, instr.ea)
-        base_int = _int_of(base)
-        if base_int is None:
-            return LocatorOutcome.resolved(base if not base.is_known else unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE))
-        return LocatorOutcome.resolved(
-            Concrete(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER)
-        )
+        return LocatorOutcome.resolved(self._fold(instr, ctx.resolve_register(instr.operand(1).reg, instr.ea)))
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         dst, src = instr.operand(0), instr.operand(1)
-        if src.kind not in (OperandKind.MEM_DISPL, OperandKind.MEM_PHRASE) or src.reg is None:
-            state.invalidate_register(dst.reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
-            return state
-        base = state.get_register(src.reg)
-        base_int = _int_of(base)
-        if base_int is None:
-            state.set_register(dst.reg, base if not base.is_known else unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE))
-            return state
-        state.set_register(
-            dst.reg, Concrete(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER)
-        )
+        state.set_register(dst.reg, self._fold(instr, state.get_register(src.reg)), dst.dtype_size)
         return state
+
+    @staticmethod
+    def _fold(instr: Instruction, base: ValueLattice) -> ValueLattice:
+        base_int = int_of(base)
+        if base_int is None:
+            return opaque(base)
+        dst, src = instr.operand(0), instr.operand(1)
+        return Concrete(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER)
 
 
 class AddSubRegImmLocator(Locator):
@@ -84,26 +72,22 @@ class AddSubRegImmLocator(Locator):
         return dst is not None and src is not None and dst.kind is OperandKind.REG and src.kind is OperandKind.IMMEDIATE
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        dst, src = instr.operand(0), instr.operand(1)
-        prior = ctx.resolve_register(dst.reg, instr.ea)
-        prior_int = _int_of(prior)
-        if prior_int is None:
-            return LocatorOutcome.resolved(prior)
-        delta = src.imm_value if instr.mnem == "add" else -src.imm_value
-        return LocatorOutcome.resolved(
-            Concrete(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT)
-        )
+        dst = instr.operand(0)
+        return LocatorOutcome.resolved(self._fold(instr, ctx.resolve_register(dst.reg, instr.ea, dst.dtype_size)))
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
-        dst, src = instr.operand(0), instr.operand(1)
-        prior = state.get_register(dst.reg)
-        prior_int = _int_of(prior)
-        if prior_int is None:
-            state.set_register(dst.reg, prior if not prior.is_known else unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE))
-            return state
-        delta = src.imm_value if instr.mnem == "add" else -src.imm_value
-        state.set_register(dst.reg, Concrete(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT))
+        dst = instr.operand(0)
+        state.set_register(dst.reg, self._fold(instr, state.get_register(dst.reg, dst.dtype_size)), dst.dtype_size)
         return state
+
+    @staticmethod
+    def _fold(instr: Instruction, prior: ValueLattice) -> ValueLattice:
+        prior_int = int_of(prior)
+        if prior_int is None:
+            return opaque(prior)
+        dst, src = instr.operand(0), instr.operand(1)
+        delta = src.imm_value if instr.mnem == "add" else -src.imm_value
+        return Concrete(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT)
 
 
 class ZeroIdiomLocator(Locator):
@@ -132,7 +116,8 @@ class ZeroIdiomLocator(Locator):
         return LocatorOutcome.resolved(Concrete(0, ValueKind.INT))
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
-        state.set_register(instr.operand(0).reg, Concrete(0, ValueKind.INT))
+        dst = instr.operand(0)
+        state.set_register(dst.reg, Concrete(0, ValueKind.INT), dst.dtype_size)
         return state
 
 

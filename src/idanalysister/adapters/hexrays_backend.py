@@ -30,14 +30,10 @@ exercised against a live decompiler session while writing it.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+from idanalysister.adapters.ida_operand_decode import unsigned_of_width
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, ValueKind, ValueLattice, unknown
 from idanalysister.logging_ import get_logger
-
-if TYPE_CHECKING:
-    pass
 
 _logger = get_logger("adapters.hexrays_backend")
 
@@ -79,37 +75,40 @@ class HexraysBackend:
         pfn = ida_funcs.get_func(call_ea)
         if pfn is None:
             return None
-        mba = ida_hexrays.decompile_func(pfn, None, ida_hexrays.DECOMP_NO_WAIT)
-        if mba is None:
+        # `cfunc` owns the microcode: everything read from `cfunc.mba` is
+        # only valid for as long as this reference is alive.
+        cfunc = ida_hexrays.decompile_func(pfn, None, ida_hexrays.DECOMP_NO_WAIT)
+        if cfunc is None or cfunc.mba is None:
             return None
+        return self._read_call_args(cfunc.mba, call_ea, num_args)
 
-        callinfo = self._find_call_info(mba, call_ea)
-        if callinfo is None:
-            return None
+    def _read_call_args(self, mba, call_ea: int, num_args: int) -> dict[int, ValueLattice] | None:
+        """Convert the (resolved, constant-propagated) arguments of the call
+        at `call_ea`, or return `None` if the microcode has no such call.
 
-        result: dict[int, ValueLattice] = {}
-        args = callinfo.args
-        for index in range(min(num_args, len(args))):
-            result[index] = self._mop_to_value(args[index])
-        return result
-
-    @staticmethod
-    def _find_call_info(mba, call_ea: int):
-        """Scan the microcode for the call micro-instruction whose source
-        address is `call_ea`, returning its `mcallinfo_t` (the resolved,
-        constant-propagated argument list) or `None`."""
+        By the time the microcode is final a call is usually nested inside
+        another instruction (`mov call $target<...>, eax`), so this visits
+        sub-instructions too rather than just each block's top level."""
         import ida_hexrays
 
-        for block_index in range(mba.qty):
-            block = mba.get_mblock(block_index)
-            insn = block.head
-            while insn is not None:
-                if insn.ea == call_ea and insn.opcode in (ida_hexrays.m_call, ida_hexrays.m_icall):
-                    callinfo = insn.d.f if insn.d is not None else None
-                    if callinfo is not None:
-                        return callinfo
-                insn = insn.next
-        return None
+        convert = self._mop_to_value
+
+        class CallFinder(ida_hexrays.minsn_visitor_t):
+            result: dict[int, ValueLattice] | None = None
+
+            def visit_minsn(self) -> int:
+                insn = self.curins
+                if insn.ea != call_ea or insn.opcode not in (ida_hexrays.m_call, ida_hexrays.m_icall):
+                    return 0
+                if insn.d.t != ida_hexrays.mop_f or insn.d.f is None:
+                    return 0
+                args = insn.d.f.args
+                self.result = {index: convert(args[index]) for index in range(min(num_args, len(args)))}
+                return 1  # stop visiting
+
+        finder = CallFinder()
+        mba.for_all_insns(finder)
+        return finder.result
 
     @staticmethod
     def _mop_to_value(mop) -> ValueLattice:
@@ -117,19 +116,38 @@ class HexraysBackend:
 
         try:
             if mop.t == ida_hexrays.mop_n and mop.nnn is not None:
-                return Concrete(mop.nnn.value, ValueKind.INT)
+                value = mop.nnn.value
+                # Widened to 64 bits, as everywhere else in IDA.
+                return Concrete(unsigned_of_width(value, mop.size), ValueKind.INT)
+            if mop.t == ida_hexrays.mop_a and mop.a is not None and mop.a.t == ida_hexrays.mop_v:
+                return Concrete(mop.a.g, ValueKind.POINTER)
             if mop.t == ida_hexrays.mop_v:
-                return Concrete(mop.g, ValueKind.POINTER)
+                return HexraysBackend._global_contents(mop.g, mop.size)
             if mop.t == ida_hexrays.mop_r:
                 return unknown(
                     UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
                     detail="argument left in a register by Hex-Rays optimization; no constant available",
                 )
-            if mop.t == ida_hexrays.mop_a and mop.a is not None:
-                inner = HexraysBackend._mop_to_value(mop.a)
-                if isinstance(inner, Concrete) and isinstance(inner.value, int):
-                    return MemoryRef(addr=inner.value, value=unknown(UnknownReason.MEMORY_READ_FAILED))
-                return inner
         except Exception:
             _logger.exception("Failed to convert Hex-Rays mop to a value")
         return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unsupported Hex-Rays operand kind")
+
+    @staticmethod
+    def _global_contents(addr: int, size: int) -> ValueLattice:
+        """`mop_v` is the *contents* of a global when the call happens. The
+        database only has what it contained in the file, and the decompiler
+        left it as a variable because it couldn't rule out a write; so that
+        is the answer only where nothing can be written."""
+        import ida_bytes
+        import ida_segment
+
+        segment = ida_segment.getseg(addr)
+        if segment is None or not segment.perm or segment.perm & ida_segment.SEGPERM_WRITE:
+            return unknown(
+                UnknownReason.MUTATED_MEMORY_CONTENT,
+                detail=f"contents of the writable global at {addr:#x} at the time of the call",
+            )
+        raw = ida_bytes.get_bytes(addr, size) if 0 < size <= 8 and ida_bytes.is_loaded(addr) else None
+        if raw is None:
+            return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {addr:#x}")
+        return MemoryRef(addr=addr, value=Concrete(int.from_bytes(raw, "little"), ValueKind.INT))

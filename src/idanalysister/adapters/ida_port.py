@@ -36,8 +36,10 @@ class IdaPort(ABC):
     # -- cross references -------------------------------------------------------
     @abstractmethod
     def code_refs_to(self, ea: int) -> tuple[int, ...]:
-        """Addresses of all `call` instructions that target `ea` (near or
-        far calls only — not ordinary jumps or fall-through flow)."""
+        """Addresses of all instructions that transfer control to `ea` from
+        another function: calls, and jumps to its entry point (a tail call
+        or a thunk). A jump to `ea` from within the function that starts
+        there is a loop, not a call site, and is left out."""
 
     # -- functions / control flow ------------------------------------------------
     @abstractmethod
@@ -79,6 +81,14 @@ class IdaPort(ABC):
         argument locations) if IDA already has one for `func_ea`, else
         `None`."""
 
+    def default_convention(self) -> str | None:
+        """Name of the built-in convention template (see
+        `conventions.templates`) to assume for a function without a
+        prototype, or `None` if the database doesn't say which ABI applies.
+        On 32-bit x86 that is `"cdecl"`. On x86-64 it depends on the
+        operating system, so this default implementation doesn't guess."""
+        return "cdecl" if self.pointer_size() == 4 else None
+
     # -- stack frame ----------------------------------------------------------------
     @abstractmethod
     def get_sp_delta(self, func_ea: int, ea: int) -> int | None:
@@ -86,6 +96,15 @@ class IdaPort(ABC):
         the function starting at `func_ea` — used to normalize
         `[esp+N]`/`[rsp+N]` references taken at different points in a
         backward walk to a single frame-relative offset."""
+
+    def declared_stack_variable(self, func_ea: int, offset: int) -> tuple[int, int] | None:
+        """`[low, high)` of the local variable containing `offset`, if the
+        database has a *type* for it; all relative to the stack pointer at
+        function entry, so locals are negative. This bounds what a pointer
+        to the local can be used to change. Variables an analyzer created
+        from the accesses it saw don't count: a struct then appears as one
+        variable per field. `None` if there is no such variable."""
+        return None
 
     # -- address bitness / pointer size ------------------------------------------------
     @abstractmethod
@@ -117,12 +136,13 @@ class IdaPort(ABC):
         """Registers whose value is *not* preserved across a `call` under
         every calling convention plausible for this database.
 
-        Deliberately the intersection, not the union: a register listed
-        here is unambiguously destroyed by any callee, so a backward walk
-        must not carry a value across a call through it. A register left
-        out is merely not *known* to be preserved — omitting it keeps the
-        previous (optimistic) behavior rather than inventing `Unknown`s
-        from an ABI guess. Empty tuple if the architecture is unknown."""
+        The file type usually leaves one ABI: rsi and rdi are listed for a
+        64-bit ELF or Mach-O file. Where it doesn't (a raw 64-bit binary),
+        this is the intersection, not the union: a register listed here is
+        unambiguously destroyed by any callee, so a backward walk must not
+        carry a value across a call through it. A register left out is
+        merely not *known* to be preserved. Empty if the architecture is
+        unknown."""
 
     @abstractmethod
     def register_view(self, reg: int, size_bytes: int = 0) -> RegisterView | None:

@@ -54,6 +54,8 @@ class FakeIdaPort(IdaPort):
         self._blocks: dict[int, tuple[BasicBlockInfo, ...]] = {}  # func_ea -> blocks
         self._prototypes: dict[int, FunctionPrototype] = {}
         self._sp_deltas: dict[tuple[int, int], int] = {}  # (func_ea, ea) -> delta
+        self._stack_variables: dict[int, list[tuple[int, int]]] = {}  # func_ea -> [(low, high)]
+        self._default_convention: str | None = None
 
     # -- fixture-building API -----------------------------------------------------
     def add_instruction(self, insn: Instruction) -> None:
@@ -83,6 +85,12 @@ class FakeIdaPort(IdaPort):
     def set_sp_delta(self, func_ea: int, ea: int, delta: int) -> None:
         self._sp_deltas[(func_ea, ea)] = delta
 
+    def declare_stack_variable(self, func_ea: int, low: int, high: int) -> None:
+        self._stack_variables.setdefault(func_ea, []).append((low, high))
+
+    def set_default_convention(self, name: str | None) -> None:
+        self._default_convention = name
+
     # -- IdaPort implementation ----------------------------------------------------
     def decode_at(self, ea: int) -> Instruction | None:
         return self._instructions.get(ea)
@@ -95,13 +103,16 @@ class FakeIdaPort(IdaPort):
     #: IdaPortImpl.code_refs_to's fl_CN/fl_CF/fl_JN/fl_JF: ordinary calls,
     #: plus a bare unconditional `jmp` straight to the target (tail calls /
     #: thunks). Conditional jumps (jz, jge, ...) are intra-function control
-    #: flow, not call sites, so they're deliberately excluded.
+    #: flow, not call sites, so they're deliberately excluded — as is a
+    #: `jmp` back to the start of its own function.
     _CALL_SITE_MNEMONICS = ("call", "jmp")
 
     def code_refs_to(self, ea: int) -> tuple[int, ...]:
         refs = []
         for src_ea, insn in self._instructions.items():
             if not insn.mnem.startswith(self._CALL_SITE_MNEMONICS):
+                continue
+            if not insn.is_call and self.get_func_start(src_ea) == ea:
                 continue
             if any(op.addr == ea for op in insn.operands if op.addr is not None):
                 refs.append(src_ea)
@@ -169,8 +180,17 @@ class FakeIdaPort(IdaPort):
     def get_prototype(self, func_ea: int) -> FunctionPrototype | None:
         return self._prototypes.get(func_ea)
 
+    def default_convention(self) -> str | None:
+        return self._default_convention or super().default_convention()
+
     def get_sp_delta(self, func_ea: int, ea: int) -> int | None:
         return self._sp_deltas.get((func_ea, ea))
+
+    def declared_stack_variable(self, func_ea: int, offset: int) -> tuple[int, int] | None:
+        for low, high in self._stack_variables.get(func_ea, ()):
+            if low <= offset < high:
+                return low, high
+        return None
 
     def pointer_size(self) -> int:
         return self._pointer_size

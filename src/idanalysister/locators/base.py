@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Callable
 
-from idanalysister.core.insn_model import Instruction
+from idanalysister.core.insn_model import Instruction, Operand
 from idanalysister.core.values import ValueLattice
 
 if TYPE_CHECKING:
@@ -39,13 +39,20 @@ class ResolutionContext:
     the resolver's step/recursion budget, so a chain of locators calling
     back in cannot run unbounded.
 
+    `resolve_register(reg, before_ea, size=0)` is the value `reg` holds just
+    before `before_ea`. Pass the operand's `size` in bytes whenever there is
+    one: `cx` and `ecx` share a register number, and only the size says that
+    the instruction reads 16 bits. `locators._common.read_operand` does this
+    for any operand kind.
+
     `resolve_memory(base_reg, disp, before_ea, size)` is the workhorse for
-    every memory-indirect form (global, TLS, stack, register-indirect
+    every memory-indirect form (global, stack, register-indirect
     struct/array access): it searches backward for the nearest prior write
-    to the same effective location — normalizing stack-pointer-relative
-    displacements across intervening `esp`/`rsp` changes, treating
-    frame-pointer-relative displacements as stable, and otherwise matching
-    by literal `(base_reg, disp)` identity — and only falls back to reading
+    to the same effective location — stack- and frame-pointer-relative
+    displacements are converted to one frame offset, a base register with a
+    known value to an absolute address, and anything else is matched by
+    literal `(base_reg, disp)` identity for as long as the register is not
+    reassigned — and only falls back to reading
     the IDB's static byte content when no such local write is found. Pass
     `base_reg=None` for an absolute address (a plain global). `dereference`
     is the lower-level primitive `resolve_memory` falls back to; locators
@@ -58,7 +65,7 @@ class ResolutionContext:
         port: "IdaPort",
         cache: "InstructionCache",
         func_ea: int | None,
-        resolve_register: Callable[[int, int], ValueLattice],
+        resolve_register: Callable[..., ValueLattice],
         resolve_memory: Callable[[int | None, int, int, int], ValueLattice],
         dereference: Callable[[int, int], ValueLattice],
     ):
@@ -115,12 +122,29 @@ class Locator(ABC):
         locator returns `LocatorOutcome.not_applicable()` for shapes it
         cannot handle rather than guessing."""
 
+    def copied_value(
+        self, instr: Instruction, read: Callable[[Operand], ValueLattice]
+    ) -> ValueLattice | None:
+        """For an instruction that only *moves* a value (`mov`, `movzx`,
+        `push`): what its destination receives, with `read(operand)` giving
+        the value of any source operand. `None` (the default) for one that
+        computes something.
+
+        The engines cannot tell the two apart from operand flags — `bsf
+        ecx, [ebp-8]` writes and reads exactly like `mov ecx, [ebp-8]` — so
+        `core.engine_forward` only carries a value into or out of memory
+        when the matching locator says so here, and `core.frame_model` uses
+        it to recognize `mov ebp, esp`."""
+        return None
+
     def apply_forward(self, instr: Instruction, state: "AbstractState") -> "AbstractState":
         """Forward abstract-interpretation transfer function, used by
         `core.engine_forward.ForwardSymbolicEngine` for register-only
         instructions (memory loads/stores are handled centrally by the
-        engine itself, mirroring `core.engine_backward`'s address
-        normalization). Default: conservatively invalidate every written
+        engine itself through `copied_value`, mirroring
+        `core.engine_backward`'s address normalization). Read and write
+        registers with their operand's `dtype_size`, or a 16-bit move looks
+        like a 32-bit one. Default: conservatively invalidate every written
         register operand to `Unknown` — safe for any locator that only
         implements backward `extract`, since leaving a stale tracked value
         in place would be actively wrong. Locators with precise forward

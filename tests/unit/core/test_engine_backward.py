@@ -5,7 +5,8 @@ from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_backward import BackwardResolver
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_cache import InstructionCache
-from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown
+from idanalysister.core.insn_model import Operand, OperandKind
+from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown, ValueKind
 from idanalysister.locators.base import default_registry
 
 from ..conftest import (
@@ -13,9 +14,11 @@ from ..conftest import (
     EBP,
     EBX,
     ECX,
+    EDI,
     EDX,
     ESI,
     ESP,
+    blocks,
     imm,
     insn,
     mem_direct,
@@ -515,3 +518,551 @@ def test_xor_register_with_itself_folds_to_zero(port):
     linear_block(port)
     result = make_resolver(port).resolve_register(EAX, 0x401007)
     assert isinstance(result, Concrete) and result.value == 0
+
+
+# -- registers changed without being named ---------------------------------------------
+def test_implicit_register_write_ends_the_older_value(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EBX), imm(1, 7)]),
+            insn(0x401005, "cpuid", 2, [], implicit_reg_writes=(EAX, EBX, ECX, EDX)),
+        ]
+    )
+    linear_block(port)
+    result = make_resolver(port).resolve_register(EBX, 0x401007)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_INSTRUCTION
+
+
+# -- parts of registers ----------------------------------------------------------------
+def test_write_to_the_low_byte_does_not_define_the_high_byte(port):
+    al, ah = port.register_by_name("al"), port.register_by_name("ah")
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 0x1234)]),
+            insn(0x401005, "mov", 2, [reg(0, al, size=1), imm(1, 5, size=1)]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.resolve_register(ah, 0x401007).value == 0x12
+    assert resolver.resolve_register(al, 0x401007).value == 5
+
+
+def test_narrow_read_is_extended_by_the_move(port):
+    al = port.register_by_name("al")
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 0x1280)]),
+            insn(0x401005, "movzx", 3, [reg(0, ECX), reg(1, al, size=1)]),
+            insn(0x401008, "movsx", 3, [reg(0, EDX), reg(1, al, size=1)]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.resolve_register(ECX, 0x40100B).value == 0x80
+    assert resolver.resolve_register(EDX, 0x40100B).value == 0xFFFFFF80
+
+
+# -- arithmetic on values that are not plain constants ----------------------------------
+def test_add_to_a_loaded_value_is_applied(port):
+    port.set_memory(0x403000, (0x404000).to_bytes(4, "little"))
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), mem_direct(1, 0x403000)]),
+            insn(0x401005, "add", 3, [reg(0, EAX), imm(1, 8)], read=(True, True)),
+        ]
+    )
+    linear_block(port)
+    assert make_resolver(port).resolve_register(EAX, 0x401008) == Concrete(0x404008, ValueKind.INT)
+
+
+def test_add_to_a_return_value_is_not_the_return_value(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+            insn(0x401005, "add", 3, [reg(0, EAX), imm(1, 8)], read=(True, True)),
+        ]
+    )
+    linear_block(port)
+    assert isinstance(make_resolver(port).resolve_register(EAX, 0x401008), Unknown)
+
+
+# -- indexed globals -------------------------------------------------------------------
+def test_indexed_global_is_not_its_first_element(port):
+    port.set_memory(0x403000, (0x11).to_bytes(4, "little"))
+    table = Operand(kind=OperandKind.MEM_DIRECT, number=1, addr=0x403000, index_reg=ECX, scale=4, dtype_size=4)
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 7, [reg(0, EAX), table]),
+            insn(0x401007, "lea", 7, [reg(0, EDX), table]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert isinstance(resolver.resolve_register(EAX, 0x40100E), Unknown)
+    assert isinstance(resolver.resolve_register(EDX, 0x40100E), Unknown)
+
+
+# -- the stack as memory ---------------------------------------------------------------
+def set_deltas(port, deltas):
+    for ea, delta in deltas.items():
+        port.set_sp_delta(FUNC, ea, delta)
+
+
+def push(ea, operand, size=5):
+    return insn(ea, "push", size, [operand], written=(False,), implicit_reg_writes=(ESP,))
+
+
+def test_push_is_a_write_to_the_stack(port):
+    port.add_instructions(
+        [
+            push(0x401000, imm(0, 0x22)),
+            push(0x401005, imm(0, 0x11)),
+            insn(0x40100A, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    linear_block(port)
+    set_deltas(port, {0x401000: 0, 0x401005: -4, 0x40100A: -8})
+    resolver = make_resolver(port)
+    assert resolver.resolve_argument_slot(0, 0x40100A, 4).value == 0x11
+    assert resolver.resolve_argument_slot(4, 0x40100A, 4).value == 0x22
+
+
+def test_call_destroys_the_stack_below_it(port):
+    # push 5; add esp, 4; call f; sub esp, 4 — the slot now holds whatever
+    # `f` left there.
+    port.add_instructions(
+        [
+            push(0x401000, imm(0, 5)),
+            insn(0x401005, "add", 3, [reg(0, ESP), imm(1, 4)], read=(True, True)),
+            insn(0x401008, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+            insn(0x40100D, "sub", 3, [reg(0, ESP), imm(1, 4)], read=(True, True)),
+            insn(0x401010, "nop", 1, []),
+        ]
+    )
+    linear_block(port)
+    set_deltas(port, {0x401000: 0, 0x401005: -4, 0x401008: 0, 0x40100D: 0, 0x401010: -4})
+    assert isinstance(make_resolver(port).resolve_memory(ESP, 0, 0x401010, 4), Unknown)
+
+
+def test_narrow_store_fills_an_argument_slot_but_not_a_variable(port64):
+    # `mov dword ptr [rsp+20h], 5` passes an int; the same store into a
+    # 64-bit variable leaves the upper half as it was.
+    port64.add_instructions(
+        [
+            insn(0x401000, "mov", 8, [mem_displ(0, ESP, 0x20, size=4), imm(1, 5)]),
+            insn(0x401008, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    port64.set_function(FUNC, END, blocks=blocks((FUNC, END)))
+    set_deltas(port64, {0x401000: -0x28, 0x401008: -0x28})
+    resolver = make_resolver(port64)
+    assert resolver.resolve_argument_slot(0x20, 0x401008, 8).value == 5
+    assert isinstance(resolver.resolve_memory(ESP, 0x20, 0x401008, 8), Unknown)
+
+
+# -- pushes and control flow -------------------------------------------------------------
+def branchy_pushes(port, left, right):
+    """`f(x ? left : right)`"""
+    port.add_instructions(
+        [
+            insn(0x401000, "jz", 5, [mem_direct(0, 0x401010)], written=(False,)),
+            push(0x401005, imm(0, left)),
+            insn(0x40100A, "jmp", 5, [mem_direct(0, 0x401015)], written=(False,)),
+            push(0x401010, imm(0, right)),
+            insn(0x401015, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    cfg = blocks(
+        (FUNC, 0x401005, 0x401005, 0x401010),
+        (0x401005, 0x401010, 0x401015),
+        (0x401010, 0x401015, 0x401015),
+        (0x401015, END),
+    )
+    port.set_function(FUNC, END, blocks=cfg)
+    return make_resolver(port)
+
+
+def test_push_on_one_of_two_paths_is_not_the_argument(port):
+    resolver = branchy_pushes(port, 1, 2)
+    assert resolver.collect_push_sequence(0x401015) == []
+    result = resolver.resolve_pushed_argument(0, 0x401015)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.DIVERGENT_PATHS
+
+
+def test_equal_pushes_on_both_paths_are_joined(port):
+    resolver = branchy_pushes(port, 9, 9)
+    set_deltas(port, {FUNC: 0, 0x401005: 0, 0x40100A: -4, 0x401010: 0, 0x401015: -4})
+    assert resolver.resolve_pushed_argument(0, 0x401015).value == 9
+
+
+def test_push_sequence_continues_into_a_sole_predecessor(port):
+    port.add_instructions(
+        [
+            push(0x401000, imm(0, 5)),
+            insn(0x401005, "jmp", 5, [mem_direct(0, 0x401020)], written=(False,)),
+            push(0x401020, imm(0, 6)),
+            insn(0x401025, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    port.set_function(FUNC, END, blocks=blocks((FUNC, 0x40100A, 0x401020), (0x401020, END)))
+    assert make_resolver(port).collect_push_sequence(0x401025) == [0x401000, 0x401020]
+
+
+def test_pop_ends_the_push_sequence(port):
+    port.add_instructions(
+        [
+            push(0x401000, imm(0, 1)),
+            insn(0x401005, "pop", 1, [reg(0, ECX)], implicit_reg_writes=(ESP,)),
+            push(0x401006, imm(0, 2)),
+            insn(0x40100B, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    linear_block(port)
+    assert make_resolver(port).collect_push_sequence(0x40100B) == [0x401006]
+
+
+# -- memory through registers --------------------------------------------------------------
+def test_field_of_a_reassigned_pointer_is_a_different_field(port):
+    port.set_memory(0x405004, (0xB4).to_bytes(4, "little"))
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 0x404000)]),
+            insn(0x401005, "mov", 7, [mem_displ(0, EAX, 4), imm(1, 5)]),
+            insn(0x40100C, "mov", 5, [reg(0, EAX), imm(1, 0x405000)]),
+        ]
+    )
+    linear_block(port)
+    result = make_resolver(port).resolve_memory(EAX, 4, 0x401011, 4)
+    assert isinstance(result, MemoryRef) and result.value.value == 0xB4
+
+
+def test_unresolvable_pointer_is_matched_by_name_until_it_is_reassigned(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 7, [mem_displ(0, ESI, 4), imm(1, 5)]),
+            insn(0x401007, "nop", 1, []),
+            insn(0x401008, "mov", 2, [reg(0, ESI), reg(1, EBX)]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.resolve_memory(ESI, 4, 0x401008, 4).value == 5
+    assert isinstance(resolver.resolve_memory(ESI, 4, 0x40100A, 4), Unknown)
+
+
+def test_one_cell_written_directly_and_through_a_pointer(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 0x404000)]),
+            insn(0x401005, "mov", 10, [mem_direct(0, 0x404004), imm(1, 1)]),
+            insn(0x40100F, "nop", 1, []),
+            insn(0x401010, "mov", 7, [mem_displ(0, EAX, 4), imm(1, 2)]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.resolve_memory(EAX, 4, 0x40100F, 4).value == 1
+    assert resolver.resolve_memory(None, 0x404004, 0x401017, 4).value == 2
+
+
+def test_partly_overwritten_cell_is_unknown_and_its_other_bytes_are_not(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 10, [mem_direct(0, 0x404000), imm(1, 0x11223344)]),
+            insn(0x40100A, "mov", 7, [mem_direct(0, 0x404001, size=1), imm(1, 0, size=1)]),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert isinstance(resolver.resolve_memory(None, 0x404000, 0x401011, 4), Unknown)
+    assert resolver.resolve_memory(None, 0x404002, 0x401011, 2).value == 0x1122
+
+
+def test_repeated_string_store_may_have_hit_the_cell(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 10, [mem_direct(0, 0x404008), imm(1, 5)]),
+            insn(0x40100A, "mov", 5, [reg(0, EDI), imm(1, 0x404000)]),
+            insn(0x40100F, "stos", 2, [mem_phrase(0, EDI)], implicit_reg_writes=(EDI, ECX), is_repeated=True),
+        ]
+    )
+    linear_block(port)
+    result = make_resolver(port).resolve_memory(None, 0x404008, 0x401011, 4)
+    assert isinstance(result, Unknown) and "alias" in result.detail
+
+
+def test_local_is_unknown_after_a_call_that_got_its_address(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 7, [mem_displ(0, EBP, -8), imm(1, 0x77)]),
+            insn(0x401007, "lea", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+            insn(0x40100A, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+        ]
+    )
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.resolve_memory(EBP, -8, 0x40100A, 4).value == 0x77
+    after = resolver.resolve_memory(EBP, -8, 0x40100F, 4)
+    assert isinstance(after, Unknown) and after.reason is UnknownReason.MUTATED_MEMORY_CONTENT
+
+
+# -- control flow ------------------------------------------------------------------------
+def test_function_entry_is_a_path_into_a_loop_at_the_entry(port):
+    # The first time around, eax is whatever the caller left in it.
+    port.add_instructions(
+        [
+            insn(0x401000, "push", 1, [reg(0, EAX)], written=(False,)),
+            insn(0x401001, "mov", 5, [reg(0, EAX), imm(1, 5)]),
+            insn(0x401006, "jmp", 2, [mem_direct(0, 0x401000)], written=(False,)),
+        ]
+    )
+    port.set_function(FUNC, END, blocks=blocks((FUNC, END, FUNC)))
+    result = make_resolver(port).resolve_register(EAX, 0x401000)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.NO_DEFINITION_FOUND
+
+
+def test_cost_does_not_grow_with_the_number_of_paths(port):
+    # 20 `if`s in a row: 2**20 paths, 41 blocks.
+    edges, ea = [], FUNC
+    port.add_instruction(insn(ea, "mov", 5, [reg(0, EBX), imm(1, 5)]))
+    for _ in range(20):
+        edges += [(ea, ea + 0x10, ea + 0x10, ea + 0x20), (ea + 0x10, ea + 0x20, ea + 0x20)]
+        ea += 0x20
+    port.set_function(FUNC, ea + 0x20, blocks=blocks(*edges, (ea, ea + 0x20)))
+    assert make_resolver(port).resolve_register(EBX, ea + 0x10).value == 5
+
+
+def test_value_computed_from_itself_is_reported_as_a_loop(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, ESI), imm(1, 0)]),
+            insn(0x401005, "add", 3, [reg(0, ESI), imm(1, 1)], read=(True, True)),
+            insn(0x401008, "jmp", 2, [mem_direct(0, 0x401005)], written=(False,)),
+        ]
+    )
+    port.set_function(FUNC, END, blocks=blocks((FUNC, 0x401005, 0x401005), (0x401005, END, 0x401005)))
+    result = make_resolver(port, max_steps=100_000).resolve_register(ESI, 0x401005)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.LOOP_NON_CONVERGENT
+
+
+def test_long_chain_of_definitions_stays_clear_of_the_recursion_limit(port, caplog):
+    ea = FUNC
+    port.add_instruction(insn(ea, "mov", 5, [reg(0, EAX), imm(1, 1)]))
+    for _ in range(2000):
+        ea += 5
+        port.add_instruction(insn(ea, "add", 5, [reg(0, EAX), imm(1, 1)], read=(True, True)))
+    port.set_function(FUNC, ea + 0x10)
+    result = make_resolver(port, max_steps=100_000).resolve_register(EAX, ea + 5)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+    assert not caplog.records
+
+
+def test_invalidating_the_cache_also_drops_the_control_flow_graph(port):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 7)]),
+            insn(0x401010, "nop", 1, []),
+        ]
+    )
+    port.set_function(FUNC, END, blocks=blocks((FUNC, 0x401010), (0x401010, END)))
+    cache = InstructionCache(port)
+    resolver = BackwardResolver(port, cache, default_registry())
+    assert isinstance(resolver.resolve_register(EAX, 0x401011), Unknown)
+    # The user fixes the missing edge in the database.
+    port.set_function(FUNC, END, blocks=blocks((FUNC, 0x401010, 0x401010), (0x401010, END)))
+    cache.invalidate()
+    assert resolver.resolve_register(EAX, 0x401011).value == 7
+
+
+# -- the stack under several names ----------------------------------------------------------
+CALL = (mem_direct(0, 0x402000),)
+
+
+def framed(port, *body, deltas=None, after=-0x24):
+    """`push ebp; mov ebp, esp; sub esp, 20h`, then `body` from 0x401006 on.
+    Every instruction sees the stack pointer at `after` unless `deltas` says
+    otherwise."""
+    port.add_instructions(
+        [
+            insn(0x401000, "push", 1, [reg(0, EBP)], written=(False,), implicit_reg_writes=(ESP,)),
+            insn(0x401001, "mov", 2, [reg(0, EBP), reg(1, ESP)]),
+            insn(0x401003, "sub", 3, [reg(0, ESP), imm(1, 0x20)], read=(True, True)),
+            *body,
+        ]
+    )
+    linear_block(port)
+    known = {0x401000: 0, 0x401001: -4, 0x401003: -4}
+    for instr in body:
+        known[instr.ea] = known[instr.next_ea] = after
+    set_deltas(port, {**known, **(deltas or {})})
+    return make_resolver(port)
+
+
+def store(ea, base, disp, value, size=4):
+    return insn(ea, "mov", 4, [mem_displ(0, base, disp, size=size), imm(1, value, size=size)])
+
+
+def test_store_through_a_pointer_is_seen_after_the_stack_was_realigned(port):
+    resolver = framed(
+        port,
+        insn(0x401006, "and", 3, [reg(0, ESP), imm(1, 0xFFFFFFF0)], read=(True, True)),
+        insn(0x401009, "lea", 3, [reg(0, EBX), mem_displ(1, EBP, -8)]),
+        store(0x40100C, EBP, -8, 5),
+        store(0x401010, EBX, 0, 7),
+    )
+    assert resolver.resolve_memory(EBP, -8, 0x401014, 4).value == 7
+    assert resolver.resolve_memory(EBP, -8, 0x401010, 4).value == 5
+
+
+def test_push_after_an_unpredictable_allocation_does_not_reach_the_locals(port):
+    resolver = framed(
+        port,
+        store(0x401006, EBP, -8, 5),
+        insn(0x40100A, "sub", 2, [reg(0, ESP), reg(1, EAX)], read=(True, True)),
+        push(0x40100C, imm(0, 9)),
+        deltas={0x401011: -0x28},
+    )
+    assert resolver.resolve_memory(EBP, -8, 0x401011, 4).value == 5
+    assert resolver.resolve_memory(ESP, 0, 0x401011, 4).value == 9
+
+
+def test_stack_pointer_lowered_by_a_register_names_new_cells(port):
+    resolver = framed(
+        port,
+        store(0x401006, ESP, 0, 5),
+        insn(0x40100A, "sub", 2, [reg(0, ESP), reg(1, EAX)], read=(True, True)),
+    )
+    result = resolver.resolve_memory(ESP, 0, 0x40100C, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.NO_DEFINITION_FOUND
+
+
+def test_both_names_of_a_cell_are_linked_after_registers_are_restored(port):
+    everything = (EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI)
+    resolver = framed(
+        port,
+        store(0x401006, ESP, 0x18, 5),
+        insn(0x40100A, "pusha", 1, [], implicit_reg_writes=(ESP,)),
+        insn(0x40100B, "popa", 1, [], implicit_reg_writes=everything),
+        store(0x40100C, EBP, -8, 7),
+        deltas={0x40100B: -0x44, 0x40100C: -0x24},
+    )
+    # ebp is the same as before, but nothing here proves it.
+    assert isinstance(resolver.resolve_memory(ESP, 0x18, 0x401010, 4), Unknown)
+    assert resolver.resolve_memory(ESP, 0x18, 0x40100C, 4).value == 5
+    assert resolver.resolve_memory(EBP, -8, 0x401010, 4).value == 7
+
+
+def test_store_through_a_copied_address_is_the_same_cell(port):
+    resolver = framed(
+        port,
+        insn(0x401006, "lea", 3, [reg(0, ESI), mem_displ(1, EBP, -0xC)]),
+        store(0x401009, ESI, 4, 5),
+        store(0x40100D, EBP, -8, 7),
+        insn(0x401011, "call", 5, CALL, written=(False,)),
+    )
+    assert resolver.resolve_memory(ESI, 4, 0x401011, 4).value == 7
+    after = resolver.resolve_memory(ESI, 4, 0x401016, 4)
+    assert isinstance(after, Unknown) and after.reason is UnknownReason.MUTATED_MEMORY_CONTENT
+
+
+def test_push_may_hit_what_a_pointer_of_unknown_position_names(port):
+    # esi is one of two stack addresses. Whether `push` lands on [esi-4]
+    # depends on which.
+    port.add_instructions(
+        [
+            insn(0x401000, "lea", 4, [reg(0, ESI), mem_displ(1, ESP, 0)]),
+            insn(0x401004, "jz", 4, [mem_direct(0, 0x40100C)], written=(False,)),
+            insn(0x401008, "lea", 4, [reg(0, ESI), mem_displ(1, ESP, -0x20)]),
+            store(0x40100C, ESI, -4, 5),
+            push(0x401010, imm(0, 7)),
+            insn(0x401015, "nop", 1, []),
+        ]
+    )
+    cfg = blocks((FUNC, 0x401008, 0x401008, 0x40100C), (0x401008, 0x40100C, 0x40100C), (0x40100C, END))
+    port.set_function(FUNC, END, blocks=cfg)
+    set_deltas(port, {**dict.fromkeys((FUNC, 0x401004, 0x401008, 0x40100C, 0x401010), 0), 0x401015: -4})
+    resolver = make_resolver(port)
+    assert resolver.resolve_memory(ESI, -4, 0x401010, 4).value == 5
+    after = resolver.resolve_memory(ESI, -4, 0x401015, 4)
+    assert isinstance(after, Unknown) and "alias" in after.detail
+
+
+def test_pointer_set_far_away_still_points_where_it_points(port):
+    ea = 0x401000
+    port.add_instruction(insn(ea, "mov", 5, [reg(0, ESI), imm(1, 0x404000)]))
+    for ea in range(0x401005, 0x401005 + 100):
+        port.add_instruction(insn(ea, "nop", 1, []))
+    direct = insn(0x401069, "mov", 10, [mem_direct(0, 0x404000), imm(1, 5)])
+    port.add_instructions([direct, store(0x401073, ESI, 0, 7)])
+    linear_block(port)
+    assert make_resolver(port).resolve_memory(None, 0x404000, 0x401077, 4).value == 7
+    # Short of the steps to find that out, it might point anywhere.
+    result = make_resolver(port, max_steps=50).resolve_memory(None, 0x404000, 0x401077, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+# -- arguments made of, or found by, more than one write -----------------------------------------
+def argument(port, *writes, pointer_size=4):
+    resolver = framed(port, *writes, insn(0x401030, "call", 5, CALL, written=(False,)), deltas={0x401030: -0x24})
+    return resolver.resolve_argument_slot(0, 0x401030, pointer_size)
+
+
+def test_argument_written_in_two_halves(port):
+    halves = store(0x401006, ESP, 2, 0x2222, size=2), store(0x40100A, ESP, 0, 0x1111, size=2)
+    assert argument(port, *halves).value == 0x22221111
+
+
+def test_argument_whose_upper_half_was_written_last_is_not_the_older_whole(port):
+    whole, upper = store(0x401006, ESP, 0, 0x1111), store(0x40100A, ESP, 2, 0x2222, size=2)
+    assert isinstance(argument(port, whole, upper), Unknown)
+
+
+def test_argument_written_in_halves_of_which_one_is_unknown(port):
+    load = insn(0x401006, "mov", 4, [mem_displ(0, ESP, 2, size=2), reg(1, EBX, 2)])
+    assert isinstance(argument(port, load, store(0x40100A, ESP, 0, 0x1111, size=2)), Unknown)
+
+
+def test_bytes_written_for_an_earlier_call_are_padding(port):
+    value = argument(
+        port,
+        store(0x401006, ESP, 0, 0x22221111),
+        insn(0x40100A, "call", 5, CALL, written=(False,)),
+        store(0x401010, ESP, 0, 3, size=2),
+    )
+    assert value.value == 3
+
+
+def test_pushed_argument_overwritten_before_the_call(port):
+    resolver = framed(
+        port,
+        insn(0x401006, "mov", 2, [reg(0, EBX), reg(1, ESP)]),
+        push(0x401008, imm(0, 5)),
+        store(0x40100D, EBX, -4, 7),
+        insn(0x401011, "call", 5, CALL, written=(False,)),
+        deltas=dict.fromkeys((0x40100D, 0x401011, 0x401016), -0x28),
+    )
+    assert resolver.resolve_pushed_argument(0, 0x401011).value == 7
+
+
+def test_argument_pushed_before_a_nested_call(port):
+    # g(f(2), 1)
+    resolver = framed(
+        port,
+        push(0x401006, imm(0, 1)),
+        push(0x40100B, imm(0, 2)),
+        insn(0x401010, "call", 5, CALL, written=(False,)),
+        insn(0x401015, "add", 3, [reg(0, ESP), imm(1, 4)], read=(True, True)),
+        push(0x401018, reg(0, EAX), size=1),
+        insn(0x401019, "call", 5, CALL, written=(False,)),
+        deltas={
+            0x40100B: -0x28,
+            0x401010: -0x2C,
+            0x401015: -0x2C,
+            0x401018: -0x28,
+            0x401019: -0x2C,
+            0x40101E: -0x2C,
+        },
+    )
+    assert resolver.resolve_pushed_argument(0, 0x401019) == Symbolic("ret(0x401010)")
+    assert resolver.resolve_pushed_argument(1, 0x401019).value == 1

@@ -47,24 +47,34 @@ def test_prior_call_return_value_chained(probe_functions):
     assert symbolic_sites[0].argument(0).raw_value.expr.startswith("ret(")
 
 
+def _sole_site(report, caller_ea):
+    import ida_funcs
+
+    pfn = ida_funcs.get_func(caller_ea)
+    (site,) = [s for s in report.call_sites if pfn.start_ea <= s.call_ea < pfn.end_ea]
+    return site
+
+
 def test_tail_call_via_jmp_is_discovered(probe_functions):
     # Regression test for a real user-reported gap: a tail call compiled
     # as `jmp target_func` (instead of `call target_func; ret`) was not
     # being found by extract_calls, even though IDA's own xref view listed
-    # it — code_refs_to was filtering to fl_CN/fl_CF only. caller_tail_call
-    # in the fixture reproduces this pattern (`push 0x77; jmp target_func`).
-    import ida_funcs
-
+    # it — code_refs_to was filtering to fl_CN/fl_CF only.
+    #
+    # At the `jmp`, [esp] is the caller's own return address, so the first
+    # argument is the one at [esp+4].
     extractor = ParamExtractor()
     report = extractor.extract_calls(probe_functions["target_func"], convention=CDECL, num_args=1)
-    matches = [
-        s
-        for s in report.call_sites
-        if isinstance(s.argument(0).raw_value, Concrete) and s.argument(0).raw_value.value == 0x77
-    ]
-    assert matches, "expected the caller_tail_call jmp-based tail call (arg0 == 0x77) to be found"
-    pfn = ida_funcs.get_func(probe_functions["caller_tail_call"])
-    assert pfn.start_ea <= matches[0].call_ea < pfn.end_ea, "the discovered call site should be the jmp inside caller_tail_call"
+    value = _sole_site(report, probe_functions["caller_tail_call"]).argument(0).raw_value
+    assert isinstance(value, Concrete) and value.value == 0x77
+
+
+def test_pushed_return_address_is_not_mistaken_for_an_argument(probe_functions):
+    # `push 0x77; push <return address>; jmp target_func`
+    extractor = ParamExtractor()
+    report = extractor.extract_calls(probe_functions["target_func"], convention=CDECL, num_args=1)
+    value = _sole_site(report, probe_functions["caller_push_ret_jmp"]).argument(0).raw_value
+    assert isinstance(value, Concrete) and value.value == 0x77
 
 
 def test_forward_resolution_survives_decrypt_loop(probe_functions):

@@ -63,7 +63,8 @@ mutated what it points to.
 - **Calling-convention handling** three ways: built-in templates (cdecl,
   stdcall, fastcall, thiscall, Microsoft x64, System V x64), automatic
   inference from a prototype IDA already recognizes, or a fluent builder
-  for any custom/nonstandard convention.
+  for any custom/nonstandard convention. Without a prototype, the
+  platform's usual convention is used.
 - **Typed, post-processed output**: declare "argument 1 is a C string",
   "argument 2 is a hex-formatted integer", or plug in your own
   post-processor (a decryption routine, a struct-field reader, anything)
@@ -83,8 +84,12 @@ mutated what it points to.
   unresolvable program.) Shapes with no single statically-knowable answer
   — an indexed `[base+index*scale]` access, an `fs:`/`gs:` TLS offset
   whose segment base isn't in the database, an 8- or 16-bit write into a
-  register being tracked at full width — are reported as `Unknown` with
-  the specific reason, never flattened into a plausible-looking number.
+  register being tracked at full width, a local variable whose address was
+  passed to a call that may have changed it — are reported as `Unknown` with
+  the specific reason, never flattened into a plausible-looking number. The
+  few assumptions that remain (no general alias analysis; globals are
+  assumed to survive calls) are listed in
+  [`document/architecture.md`](document/architecture.md#what-is-still-assumed).
 - **Optional Hex-Rays cross-check**: if a licensed decompiler is available,
   it can be used as a secondary fallback for values the raw engine leaves
   unknown — opt-in, never the default, and every result is tagged with
@@ -113,6 +118,9 @@ src/idanalysister/
 | `core.insn_model` | A normalized, architecture-agnostic instruction/operand representation built once from IDA's decoder. |
 | `core.insn_cache` | Memoizes instruction decoding and cross-reference lookups for the lifetime of one session (the <100ms/call-site performance requirement). |
 | `core.cfg_model` | A queryable control-flow graph wrapper used by both resolution engines. |
+| `core.stack_positions` | Where each register points into the stack, at every point of a function: whether `[ebp-8]`, `[esp+18h]` and `[esi+4]` are the same cell. |
+| `core.frame_model` | One function's stack frame: which cell a stack operand names, and which locals a callee can change. |
+| `core.bitslice` | Takes part of a value (`al` out of `eax`, one byte out of a stored dword) and sign-extends it. |
 | `core.engine_backward` | The backward def-use resolver that powers call-site argument extraction (drives every "form" listed above). |
 | `core.engine_forward` | The forward, loop-aware symbolic propagation engine that powers intra-function resolution. |
 | `core.merge` | The "never guess" rule: how two control-flow paths' values are combined (agree → keep it, disagree → `Unknown`). |
@@ -128,6 +136,7 @@ src/idanalysister/
 | `config.schema` | Turns a plain `dict` (e.g. loaded from JSON/YAML) into a convention + argument-type configuration. |
 | `adapters.ida_port` | The interface describing every IDA capability the framework needs — nothing outside `adapters/` ever imports `ida_*` directly. |
 | `adapters.ida_port_impl` | The real implementation, backed by `ida_ua`, `idautils`, `ida_gdl`, `ida_bytes`, `ida_funcs`, `ida_frame`, `ida_typeinf`, `ida_nalt`, `ida_idp`. |
+| `adapters.ida_operand_decode`, `.x86_implicit` | Pure helpers for what IDA's operands leave out: the real base and index of a SIB byte, and what an instruction changes without naming it. |
 | `adapters.fake_port` | An in-memory stand-in used by the test suite so the analysis core can be tested without a running IDA instance. |
 | `adapters.hexrays_backend` | The optional, opt-in Hex-Rays microcode cross-check. |
 
@@ -168,8 +177,10 @@ pytest tests/integration -m requires_ida   # requires a local IDA Pro + idalib i
 ```
 
 `tests/unit` exercises the entire analysis core against an in-memory fake
-IDA adapter. `tests/integration` runs the real adapter against a small,
-hand-written NASM binary via a genuine headless IDA analysis session.
+IDA adapter. `tests/integration` runs the real adapter against small,
+hand-written NASM binaries via genuine headless IDA analysis sessions; it
+also needs `nasm` and `ld`, and a few of its tests need a Hex-Rays license
+(`-m "requires_ida and not requires_hexrays"` leaves those out).
 
 ## Requirements
 

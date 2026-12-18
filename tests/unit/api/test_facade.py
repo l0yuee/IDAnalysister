@@ -3,18 +3,21 @@ the architecture walkthroughs, plus a crash-resistance property test."""
 
 import string
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from idanalysister import ParamExtractor
+from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.conventions.templates import CDECL, FASTCALL, MS_X64
 from idanalysister.core.diagnostics import UnknownReason
-from idanalysister.core.ida_types import BasicBlockInfo
+from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype
 from idanalysister.core.insn_model import OperandKind
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown
+from idanalysister.errors import ConventionError
 from idanalysister.typespec.argtype import ArgTypeSpec
 
-from ..conftest import EAX, EBX, ECX, EDX, RCX, imm, insn, mem_direct, mem_displ, reg
+from ..conftest import EAX, EBX, ECX, EDX, ESP, RCX, imm, insn, mem_direct, mem_displ, reg
 
 FUNC = 0x401000
 CALLER = 0x402000
@@ -63,16 +66,20 @@ def test_tail_call_via_unconditional_jmp_is_discovered_as_a_call_site(port):
     # function, or an import/thunk stub) must still be found as a call
     # site — IDA's own xref graph records it, and code_refs_to must not
     # silently filter it out just because the instruction is a jmp.
+    #
+    # Unlike at a `call`, the return address is already on the stack here:
+    # the last push is where `target` returns to, not its first argument.
     port.add_instructions(
         [
             insn(0x402000, "push", 5, [imm(0, 0x99)], written=(False,)),
-            insn(0x402005, "jmp", 5, [mem_direct(0, FUNC)], written=(False,)),
+            insn(0x402005, "push", 5, [imm(0, 0x402050)], written=(False,)),
+            insn(0x40200A, "jmp", 5, [mem_direct(0, FUNC)], written=(False,)),
         ]
     )
     port.set_function(CALLER, CALLER_END, blocks=(BasicBlockInfo(CALLER, CALLER_END, (), ()),))
     report = ParamExtractor(port=port).extract_calls(FUNC, convention=CDECL, num_args=1)
     assert report.call_count == 1
-    assert report.call_sites[0].call_ea == 0x402005
+    assert report.call_sites[0].call_ea == 0x40200A
     assert report.call_sites[0].argument(0).raw_value.value == 0x99
 
 
@@ -145,6 +152,104 @@ def test_resolve_argument_at_stack_slot_is_unsupported_through_facade(port64):
     extractor = ParamExtractor(port=port64)
     result = extractor.resolve_argument_at(func_ea, arg_index=4, target_ea=call_ea, convention=MS_X64, num_args=5)
     assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
+
+
+def test_step_limit_applies_to_resolve_argument_at(port):
+    target = FUNC + 2000
+    port.add_instructions([insn(FUNC + i, "nop", 1, []) for i in range(2001)])
+    port.set_function(FUNC, target + 1, blocks=(BasicBlockInfo(FUNC, target + 1, (), ()),))
+
+    def resolve(**limits):
+        extractor = ParamExtractor(port=port, **limits)
+        return extractor.resolve_argument_at(FUNC, arg_index=0, target_ea=target, convention=FASTCALL, num_args=1)
+
+    assert resolve() == Symbolic("arg0")
+    stopped = resolve(max_steps=10)
+    assert isinstance(stopped, Unknown) and stopped.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+# -- choosing a convention ----------------------------------------------------------------
+def one_call(port, *setup):
+    port.add_instructions([*setup, insn(0x402050, "call", 5, [mem_direct(0, FUNC)], written=(False,))])
+    port.set_function(CALLER, CALLER_END, blocks=(BasicBlockInfo(CALLER, CALLER_END, (), ()),))
+
+
+def test_function_without_a_prototype_uses_the_platforms_convention(port64):
+    # Assuming cdecl on x86-64 reports pushes that have nothing to do with
+    # the call, such as the prologue saving a register.
+    one_call(
+        port64,
+        insn(0x402000, "push", 1, [imm(0, 9, 8)], written=(False,)),
+        insn(0x402001, "mov", 5, [reg(0, RCX, 8), imm(1, 5, 8)]),
+    )
+    with pytest.raises(ConventionError, match="convention"):
+        ParamExtractor(port=port64).extract_calls(FUNC, num_args=1)
+    port64.set_default_convention("ms_x64")
+    report = ParamExtractor(port=port64).extract_calls(FUNC, num_args=1)
+    assert report.call_sites[0].argument(0).raw_value.value == 5
+
+
+def test_prototype_without_arguments_gives_a_report_without_arguments(port):
+    port.set_prototype(FUNC, FunctionPrototype(calling_convention="cdecl", arg_locations=()))
+    one_call(port)
+    assert ParamExtractor(port=port).extract_calls(FUNC).call_sites[0].arguments == ()
+
+
+def test_explicit_argument_count_overrides_a_prototype_without_arguments(port):
+    port.set_prototype(FUNC, FunctionPrototype(calling_convention="cdecl", arg_locations=()))
+    one_call(port, insn(0x402000, "push", 5, [imm(0, 3)], written=(False,)))
+    report = ParamExtractor(port=port).extract_calls(FUNC, num_args=1)
+    assert report.call_sites[0].argument(0).raw_value.value == 3
+
+
+def test_argument_past_the_prototype_is_looked_up_where_it_would_be(port):
+    # printf("%d", 5), or a prototype IDA guessed one argument short.
+    location = ArgLocation(index=0, is_register=False, stack_offset=0)
+    port.set_prototype(FUNC, FunctionPrototype(calling_convention="cdecl", arg_locations=(location,)))
+    one_call(
+        port,
+        insn(0x402000, "mov", 8, [mem_displ(0, ESP, 4), imm(1, 5)]),
+        insn(0x402008, "mov", 8, [mem_displ(0, ESP, 0), imm(1, 3)]),
+    )
+    for ea in (0x402000, 0x402008, 0x402050):
+        port.set_sp_delta(CALLER, ea, -0x20)
+    site = ParamExtractor(port=port).extract_calls(FUNC, num_args=2).call_sites[0]
+    assert [argument.raw_value.value for argument in site.arguments] == [3, 5]
+
+
+def test_push_convention_finds_arguments_stored_without_push(port):
+    # gcc's -maccumulate-outgoing-args, the default of older mingw versions
+    one_call(
+        port,
+        insn(0x402000, "mov", 8, [mem_displ(0, ESP, 4), imm(1, 2)]),
+        insn(0x402008, "mov", 8, [mem_displ(0, ESP, 0), imm(1, 1)]),
+    )
+    for ea in (0x402000, 0x402008, 0x402050):
+        port.set_sp_delta(CALLER, ea, -0x20)
+    site = ParamExtractor(port=port).extract_calls(FUNC, convention=CDECL, num_args=2).call_sites[0]
+    assert [argument.raw_value.value for argument in site.arguments] == [1, 2]
+
+
+def test_tail_call_arguments_follow_the_return_address(port):
+    port.add_instructions(
+        [
+            insn(0x402000, "mov", 8, [mem_displ(0, ESP, 4), imm(1, 0x41)]),
+            insn(0x402008, "jmp", 5, [mem_direct(0, FUNC)], written=(False,)),
+        ]
+    )
+    port.set_function(CALLER, CALLER_END, blocks=(BasicBlockInfo(CALLER, CALLER_END, (), ()),))
+    for ea in (0x402000, 0x402008):
+        port.set_sp_delta(CALLER, ea, 0)
+    by_offset = ConventionBuilder("by_offset").stack_offset(0, 0).build()
+    for convention in (CDECL, by_offset):
+        report = ParamExtractor(port=port).extract_calls(FUNC, convention=convention, num_args=1)
+        assert report.call_sites[0].argument(0).raw_value.value == 0x41
+
+
+def test_jump_to_the_functions_own_start_is_not_a_call_site(port):
+    port.add_instructions([insn(FUNC + 0x10, "jmp", 5, [mem_direct(0, FUNC)], written=(False,))])
+    port.set_function(FUNC, FUNC + 0x20, blocks=(BasicBlockInfo(FUNC, FUNC + 0x20, (FUNC,), (FUNC,)),))
+    assert ParamExtractor(port=port).extract_calls(FUNC, convention=CDECL, num_args=0).call_count == 0
 
 
 # -- crash resistance: random instruction soup must never raise -------------------------

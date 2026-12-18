@@ -22,7 +22,9 @@ adapters/ida_port.py         IdaPort — abstract interface, the entire ida_* su
 adapters/ida_port_impl.py    concrete implementation over ida_ua/idautils/ida_gdl/
                               ida_bytes/ida_funcs/ida_frame/ida_typeinf/ida_nalt/ida_idp
 adapters/fake_port.py        in-memory IdaPort test double (no IDA needed)
-adapters/hexrays_backend.py  optional ida_hexrays cross-check (see §7)
+adapters/ida_operand_decode.py  pure helpers that undo IDA's lossy operand encoding
+adapters/x86_implicit.py     pure table of what x86 instructions change beyond their operands
+adapters/hexrays_backend.py  optional ida_hexrays cross-check (see §10)
 
 core/                        graphs, dataflow lattice, caching — zero ida_* imports
 locators/                    instruction-form strategies (the extension mechanism)
@@ -56,7 +58,8 @@ Every resolution result is one of:
   arithmetic result, or memory content.
 - **`MemoryRef(addr, value)`** — the result of a dereference: `addr` is
   where the value was read from, `value` is what was found there (usually
-  `Concrete`, but `Unknown` if the read failed). Both are retained, so if
+  `Concrete`, but `Unknown` if the read failed, in which case `is_known` is
+  `False` for the `MemoryRef` too). Both are retained, so if
   `value` is itself a pointer (e.g. to a string), a post-processor can
   dereference further without the original address having been discarded
   — this is the mechanism behind requirement 3.1.3's "if the memory
@@ -71,7 +74,8 @@ Every resolution result is one of:
 `core/merge.py` defines `join()`: two paths agreeing on a concrete value
 stays concrete; disagreeing concrete values, differing symbolic
 expressions, or anything joined with `Unknown` all collapse to `Unknown`
-with an appropriate reason. The framework never averages or picks one side
+with an appropriate reason. (An `INT` and a `POINTER` with the same number
+agree: the kind only says how the value was written down.) The framework never averages or picks one side
 — a wrong concrete answer is worse than an honest `Unknown`.
 
 ## 4. Instruction model and caching
@@ -94,6 +98,25 @@ nobody has written a `Locator` for is still correctly recognized as
 `Unknown` for its resolved value, rather than the resolver silently
 skipping past a real definition).
 
+Operand flags do not tell the whole story, so the adapter adds what they
+leave out:
+
+- `implicit_reg_writes` — registers changed without being named: `mul`
+  writes `edx`, `cpuid` writes `ebx`, `rep stosd` writes `edi` and `ecx`.
+  IDA reports none of these. The table is `adapters/x86_implicit.py`; the
+  engines only see register numbers.
+- `is_repeated` — a `rep` prefix, so the memory write covers a run of cells
+  whose length is a runtime value.
+- `takes_address` — `lea`: the operand flags are those of a load, but
+  nothing is read.
+- `is_control_transfer` — from `CF_CALL|CF_JUMP|CF_STOP` *or* a near/far
+  code operand. IDA sets none of the three flags for a direct `jmp` or `jz`.
+
+`core/bitslice.py` takes a narrower part of a value (`al` out of a constant
+in `eax`, one byte out of a stored dword) and sign-extends it. What cannot
+be computed is labelled, not passed off as the whole: the low byte of
+`arg0` is `Symbolic("(arg0 & 0xff)")`.
+
 `core/insn_cache.py`'s `InstructionCache` memoizes `IdaPort.decode_at` and
 `code_refs_to` results (bounded LRU) for the lifetime of one
 `ParamExtractor` session — this is what keeps single-call-site extraction
@@ -109,6 +132,7 @@ Every argument-passing/value-producing instruction form is a
 class Locator(ABC):
     def matches(self, instr: Instruction) -> bool: ...
     def extract(self, instr, dest_operand, ctx: ResolutionContext) -> LocatorOutcome: ...
+    def copied_value(self, instr, read) -> ValueLattice | None: ...             # optional, for plain moves only
     def apply_forward(self, instr, state: AbstractState) -> AbstractState: ...  # optional, has a safe default
 ```
 
@@ -118,15 +142,19 @@ is a definition of `dest_operand` — it never has to figure out "is this the
 right instruction," only "what value does it produce," recursing into
 `ctx.resolve_register()` / `ctx.resolve_memory()` for source operands that
 aren't yet resolved. `apply_forward()` is the equivalent transfer function
-for the forward engine (§6); locators that don't override it get a safe
+for the forward engine (§7); locators that don't override it get a safe
 default (invalidate whatever the instruction writes).
+`copied_value()` marks an instruction that only *moves* a value. Operand
+flags cannot show this — `bsf ecx, [ebp-8]` writes and reads exactly like
+`mov ecx, [ebp-8]` — so the forward engine carries a value into or out of
+memory only if the matching locator says it is a move.
 
 Built-in locators, one small module per family:
 
 | Module | Forms covered |
 |---|---|
 | `register_locators.py` | `mov reg,reg` / `mov reg,imm` / `lea reg,[global]` / `xchg` / `cmov` |
-| `arithmetic_locators.py` | `lea reg,[base+disp]` / `add`,`sub reg,imm` (constant folding) |
+| `arithmetic_locators.py` | `lea reg,[base+disp]` / `add`,`sub reg,imm` (constant folding) / `xor`,`sub reg,reg` zeroing |
 | `memory_locators.py` | `mov reg,[mem]` — global, `[reg+off]` |
 | `immediate_locators.py` | `mov [mem],imm` |
 | `stack_locators.py` | `push` (any operand shape) / `mov [mem],reg` |
@@ -154,39 +182,118 @@ work without a `Locator` needing to special-case call semantics itself.
 
 ## 6. Backward resolution — call-site extraction (3.1)
 
-`core.engine_backward.BackwardResolver` provides three primitives:
+`core.engine_backward.BackwardResolver` provides these primitives:
 
 - **`resolve_register(reg, before_ea)`** — walk backward through the CFG
   (`core.cfg_model.CfgModel`, built from `IdaPort.get_flowchart_blocks`)
-  looking for the nearest instruction that writes `reg`. At a block with
-  multiple predecessors, recurse into each and `join()` the results.
+  looking for the definitions of `reg` that reach `before_ea`, and
+  `join()` them. Each block is scanned once per walk, so the cost follows
+  the size of the function and not the number of paths through it. A path
+  that loops back to a scanned block adds no information and is dropped;
+  the function's entry counts as a path of its own even when it is also
+  the head of a loop. Definitions are compared by the bits they cover:
+  `mov al, 5` says nothing about `ah` and only part of `eax`. A value
+  computed from itself around a loop is `Unknown(LOOP_NON_CONVERGENT)`.
 - **`resolve_memory(base_reg, disp, before_ea, size)`** — the workhorse for
-  every memory-indirect form (global, TLS, stack, register-indirect struct
-  access). It normalizes `(base_reg, disp)` into a canonical key: stack-
-  pointer-relative displacements are adjusted by `IdaPort.get_sp_delta`
-  (so `[esp+4]` at two different points with different intervening
-  `sub esp` amounts still compare correctly), frame-pointer-relative
-  displacements are used directly (stable across the function), and
-  arbitrary-register-relative accesses are matched by literal `(reg, disp)`
-  identity — a documented approximation (no general pointer-aliasing
-  analysis). A reference is split into a *space* (which region it is
-  relative to) and an *offset* within it, so an indexed write
-  (`mov [esp+eax*4], edx`) — which has a known space but an unknowable
-  offset — can be reported as possibly aliasing the query instead of
-  being either ignored or flattened to offset zero. It searches backward for the nearest matching write; only if
-  none is found does it fall back to reading the IDB's static byte content
-  (correct for true globals; for stack/heap-relative queries with no local
-  write, the honest answer is `Unknown(NO_DEFINITION_FOUND)`, since raw
-  stack bytes in a static image mean nothing).
-- **`resolve_at_instruction(ea)`** — interpret one already-identified
-  instruction directly (used for push-sequence slots, where the exact
-  defining `push` is already known from `collect_push_sequence`).
+  every memory-indirect form (global, stack, register-indirect struct
+  access). It first works out every name the cell is known by:
+  - *Stack cells* have one name: normally the offset from the stack
+    pointer at function entry. It is the same for every register that is
+    known to hold a stack address, so `[ebp-8]`, `[esp+18h]` and `[esi+4]`
+    after `lea esi, [ebp-0Ch]` are recognized as one cell (see "Where
+    registers point into the stack" below).
+  - *Anything else* has a linear address if the base register's value can
+    be resolved, and the literal `(reg, disp)` pair for as long as the
+    register is not reassigned. Walking back past an assignment to the
+    register takes the second name away.
 
-Both walks share a per-top-level-query `ResolutionBudget` (step count +
+  It then searches backward for writes that *overlap* the cell. A write that
+  covers it supplies the value (sliced if it was wider); a write that covers
+  only part of it gives `Unknown`. `push` is a write like any other. A write
+  through a runtime index (`mov [esp+eax*4], edx`) or under `rep` has a
+  known start but no known extent, and is reported as possibly aliasing the
+  query. So is a write through a register of unknown value, if the address
+  of the cell was taken before. Only if no write is found does it fall back to the IDB's static
+  byte content, which is meaningful for globals; for a stack cell the honest
+  answer is `Unknown(NO_DEFINITION_FOUND)`.
+- **`resolve_argument_slot` / `resolve_pushed_argument`** — one stack
+  argument of a call, by offset or by position among the pushes. Both look
+  up the *slot*, because the n-th `push` before a call need not be what is
+  in it: the argument may have been stored with `mov [esp+N], ...`, pushed
+  before a nested call (`g(f(2), 1)`), pushed differently on each side of a
+  branch (`f(x ? 1 : 2)`), or overwritten after the `push`. Two narrow
+  writes that make up one slot are put together. The pushes themselves are
+  counted only where IDA has no stack depths.
+- **`resolve_at_instruction(ea)`** — interpret one already-identified
+  instruction directly (used for pushes found by `collect_push_sequence`,
+  in the case just mentioned).
+
+All of them share a per-top-level-query `ResolutionBudget` (step count +
 block count), even across recursive locator callbacks, so one argument's
 resolution can never run unbounded — this is what keeps the <100ms target
 achievable and makes pathological CFGs fail closed quickly rather than
-hang.
+hang. Looking up the value of an address's base register has a budget of
+its own, so that a long hunt for it cannot use up the steps needed to find
+the write; a limit on the total still applies. If that hunt does run out of
+steps, the pointer may point anywhere, and the answer is
+`Unknown(BUDGET_EXCEEDED)` rather than an older value.
+
+### Where registers point into the stack (`core/stack_positions.py`)
+
+`StackPositions` follows the stack address held by *every* register through
+the CFG of one function. Nothing is assumed: `ebp` is a general register in
+much of today's code, and `esp` can move by an amount that is not known
+statically. IDA's stack deltas supply the effect of `push`, `pop` and
+`call`; assignments are evaluated by the same locators as everything else.
+
+- **Spaces.** An address is an offset in a *space*. `stack` counts from the
+  stack pointer at function entry. `and esp, -16` and `sub esp, eax` leave
+  the stack pointer somewhere that cannot be expressed that way and start a
+  space of their own; so does a point where paths with different stack
+  depths meet. `ebp`-relative cells keep their names across such a move.
+- **Bounds.** Offsets in different spaces don't compare, but if the stack
+  pointer only moved down, everything in the new space is below where it
+  came from. That is enough to tell what is pushed after an `alloca` from
+  the locals above it.
+- **Somewhere.** A register can be known to point into the stack without it
+  being known where: paths disagree, or `popa` may have restored it. A
+  write through it may hit any local.
+
+### The frame model (`core/frame_model.py`)
+
+Both engines ask one `FrameModel` per function where a stack operand points
+(it passes on what `StackPositions` knows) and who else can reach it.
+
+- **What a call can change.** Everything below the stack pointer is
+  destroyed. A local survives unless its address was taken (`lea`, `mov
+  reg, esp`, a pushed `ebp` that points into the frame) at a point that can
+  reach the call; then it is `Unknown(MUTATED_MEMORY_CONTENT)`, since the
+  callee may have written to it.
+- **How far such a pointer reaches.** If the database has a declared type
+  for the variable, exactly that variable. Otherwise everything from the
+  taken address up to the return address. The binary does not say where an
+  untyped object ends: IDA shows the fields of a struct as separate
+  variables, so `fill(&s)` followed by a read of `s.d` looks the same as
+  `fill(&x)` followed by a read of an unrelated neighbour. Declaring the
+  variable's type in IDA narrows the rule and recovers the neighbours.
+
+### What is still assumed
+
+These are approximations on purpose. Each could, in principle, yield an
+outdated value:
+
+- Two registers with unresolvable values are assumed to point to different
+  memory. There is no general alias analysis.
+- Global and heap memory is assumed to survive a call. Treating every call
+  as clobbering it would make nearly every global `Unknown`.
+- Static bytes of a writable global are reported if no write to it is found
+  in the function, although other functions may write it before. Pointers
+  loaded from such a global are followed on the same basis.
+- A register subtracted from the stack pointer (`sub esp, eax`) is taken to
+  hold a size, so the stack pointer moves down.
+- A write to only the first bytes of an argument slot (`mov dword ptr
+  [rsp+20h], 5`) is taken to be the whole argument, the rest being padding,
+  unless the rest was written for the same call.
 
 ## 7. Forward resolution — intra-function value tracking (3.3)
 
@@ -199,15 +306,24 @@ a bounded worklist fixpoint over the CFG:
   add/sub-immediate/movzx/movsx propagate precisely; `xchg` swaps; `cmov`
   joins the "moved" and "not moved" outcomes, since the condition isn't
   statically decidable — never guessed).
-- Memory loads/stores through the stack or frame pointer are handled
-  centrally by the engine (mirroring the backward resolver's normalization),
-  so a spill-then-reload of the tracked pointer survives correctly.
+- Loads and stores of stack cells are handled centrally by the engine,
+  which locates them through the same `FrameModel` as the backward resolver
+  and follows the same rules for partial overlap, `push`, and calls. A
+  spill-then-reload of the tracked pointer survives; a reload after the
+  slot's address was passed to a call does not.
+- Whatever else an instruction writes, including `implicit_reg_writes`, is
+  dropped from the state, whichever path handled it.
 - At merge points, per-location values are joined the same way as the
   backward resolver.
-- Loop headers are revisited up to a bound; after `loop_widen_after`
-  visits, any location whose value hasn't stabilized is widened straight
-  to `Unknown(LOOP_NON_CONVERGENT)` — since `Unknown` is absorbing under
-  `join`, this guarantees termination.
+- A block whose incoming state has *changed* more than `loop_widen_after`
+  times has the locations that are still changing widened to
+  `Unknown(LOOP_NON_CONVERGENT)` — since `Unknown` is absorbing under
+  `join`, this guarantees termination. A block that merely has many
+  predecessors is not affected. If the overall budget runs out first, the
+  answer is `Unknown(BUDGET_EXCEEDED)`, never the unfinished state.
+- Only blocks from which the target can be reached are walked. The budget
+  counts simulated instructions and is 50 per step of the extractor's
+  `max_steps`, so 10,000 by default.
 
 Note this only holds because the adapter reconstructs the operand
 faithfully first. IDA reports the ModRM "a SIB byte follows" marker in an
@@ -252,9 +368,22 @@ keeping conventions pure declarative data.
   `PrototypeConvention` directly from IDA's own per-argument
   `ALOC_REG1`/`ALOC_STACK` locations — correctly handling mixed
   register+stack conventions (including x86-64, where the ABI isn't
-  encoded in `callcnv_t` itself) with no template guessing at all.
+  encoded in `callcnv_t` itself) with no template guessing at all. The
+  argument count comes from the prototype, so an argument IDA cannot place
+  in one location (a struct spread over registers, a 64-bit value in
+  `edx:eax`) is `Unknown` without shifting the ones after it.
 - **`custom_builder.py`** — `ConventionBuilder().reg(0,"rcx").stack_offset(1,0x28).build()`
-  for ad hoc conventions, purely declaratively.
+  for ad hoc conventions, purely declaratively. Declaring an index twice
+  replaces the earlier location.
+
+Without a prototype, `IdaPort.default_convention()` decides: cdecl for
+32-bit databases, Microsoft x64 for a 64-bit PE, System V for a 64-bit ELF
+or Mach-O. For any other 64-bit file there is no safe default, and
+`ParamExtractor` raises a `ConventionError` asking for one.
+
+Slots describe the stack as a `call` finds it. A tail call (`jmp target`)
+runs with the return address already on top of the stack, so
+`ParamExtractor` reads every stack slot one position further up there.
 
 ## 9. Post-processing and type specs (3.2)
 
@@ -283,7 +412,9 @@ fallback**: `ParamExtractor(use_hexrays_fallback=True)` retries an
 argument through Hex-Rays microcode (`mba_t`/`mcallinfo_t.args`) *only*
 when the raw walk returned `Unknown`, and the substituted value is tagged
 `ArgumentResult.source = "hexrays_fallback"` — never silently blended with
-`"raw"` results. Availability is probed defensively
+`"raw"` results. The decompiler's view of a writable global is reported as
+`Unknown(MUTATED_MEMORY_CONTENT)` rather than as its static bytes; the
+address of one is a `POINTER`. Availability is probed defensively
 (`ida_hexrays.init_hexrays_plugin()` inside a `try/except`), so its absence
 never affects the raw path. Forward (3.3) cross-checking via microcode is a
 documented extension point, not implemented — reproducing the forward
@@ -310,9 +441,11 @@ asserts no exception ever escapes.
   builder, post-processor chaining, and end-to-end `ParamExtractor` scenarios,
   all against `adapters.fake_port.FakeIdaPort`.
 - **`tests/integration/`** (`pytest -m requires_ida`, needs a local IDA Pro +
-  idalib installation) — a small hand-written NASM fixture
-  (`tests/integration/fixtures/probe.asm`) covering push-sequence +
-  memory-indirect, register-indirect addressing, prior-call-return
-  chaining, and the decrypt-loop-then-call forward-resolution scenario,
-  analyzed headlessly via `idapro.open_database` and validated against the
-  real `IdaPortImpl` — the one layer `FakeIdaPort` cannot exercise.
+  idalib installation) — hand-written NASM fixtures, analyzed headlessly via
+  `idapro.open_database` and validated against the real `IdaPortImpl` — the
+  one layer `FakeIdaPort` cannot exercise. `probe.asm` covers the basic
+  argument forms and the decrypt-loop scenario. `callsites32.asm`,
+  `callsites64.asm`, `forward32.asm` and `shellcode32.asm` hold one small
+  function per regression: each is a shape that once produced a wrong
+  value, next to a similar one that must keep resolving. Tests marked
+  `requires_hexrays` also need a decompiler license.

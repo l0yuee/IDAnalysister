@@ -27,3 +27,10 @@ def test_custom_convention_missing_slot_raises_configuration_error(port):
     convention = ConventionBuilder("incomplete").reg(0, "ecx").build()
     with pytest.raises(ConventionError):
         convention.slots(2, port)
+
+
+def test_declaring_an_index_again_replaces_its_location(port):
+    convention = ConventionBuilder("c").reg(0, "ecx").stack_offset(0, 8).stack_push(1, 0).reg(1, "edx").build()
+    first, second = convention.slots(2, port)
+    assert first.kind is SlotKind.STACK_OFFSET and first.stack_offset == 8
+    assert second.kind is SlotKind.REGISTER
