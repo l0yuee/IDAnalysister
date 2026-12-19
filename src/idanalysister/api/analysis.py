@@ -9,6 +9,7 @@ from struct import pack
 from typing import TYPE_CHECKING, Self
 
 from idanalysister.api.comparison import ComparisonStatus
+from idanalysister.api.assessment import EvidenceLevel
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
     Concrete,
@@ -39,6 +40,8 @@ class ReportStatistics:
     unknown: int
     reasons: dict[UnknownReason, int]
     comparisons: dict[ComparisonStatus, int] = field(default_factory=dict)
+    # Preserve equality with summaries constructed before this optional breakdown.
+    evidence_levels: dict[EvidenceLevel, int] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -226,6 +229,7 @@ class ReportQueries:
         values = Counter()
         reasons = Counter()
         comparisons = Counter()
+        levels = Counter()
         for site in self.call_sites:
             kinds = set()
             for arg in site.arguments:
@@ -233,6 +237,7 @@ class ReportQueries:
                 kind = value_kind(value)
                 kinds.add(kind)
                 values[kind] += 1
+                levels[arg.evidence_level] += 1
                 if arg.comparison is not None:
                     comparisons[arg.comparison.status] += 1
                 if isinstance(value, Unknown):
@@ -249,12 +254,14 @@ class ReportQueries:
             unknown=values["unknown"],
             reasons=dict(reasons),
             comparisons=dict(comparisons),
+            evidence_levels=dict(levels),
         )
 
     def filter(
         self,
         *,
         caller_ea: int | None = None,
+        func_ea: int | None = None,
         start_ea: int | None = None,
         end_ea: int | None = None,
         arg_index: int | None = None,
@@ -263,6 +270,7 @@ class ReportQueries:
         status: str | None = None,
         kind: str | None = None,
         comparison: ComparisonStatus | str | None = None,
+        evidence_level: EvidenceLevel | str | None = None,
         text: str | None = None,
         raw: bool = False,
     ) -> Self:
@@ -272,7 +280,7 @@ class ReportQueries:
         substrings of its label, declared type, source, scalar value or aggregate JSON.
         """
         _check_raw(raw)
-        for name, ea in (("caller_ea", caller_ea), ("start_ea", start_ea), ("end_ea", end_ea)):
+        for name, ea in (("caller_ea", caller_ea), ("func_ea", func_ea), ("start_ea", start_ea), ("end_ea", end_ea)):
             if ea is not None and (type(ea) is not int or not 0 <= ea < 1 << 64):
                 raise ValueError(f"invalid {name}")
         if start_ea is not None and end_ea is not None and start_ea > end_ea:
@@ -292,11 +300,15 @@ class ReportQueries:
             raise ValueError("invalid kind")
         if comparison is not None:
             comparison = ComparisonStatus(comparison)
+        if evidence_level is not None:
+            evidence_level = EvidenceLevel(evidence_level)
         for name, term in (("type_name", type_name), ("text", text)):
             if term is not None and type(term) is not str:
                 raise ValueError(f"invalid {name}")
         needle = text.casefold() if text else ""
-        by_argument = any(item is not None for item in (arg_index, type_name, reason, kind, comparison)) or bool(needle)
+        by_argument = any(
+            item is not None for item in (arg_index, type_name, reason, kind, comparison, evidence_level)
+        ) or bool(needle)
 
         def matches(arg: ArgumentResult) -> bool:
             if arg_index is not None and arg.index != arg_index:
@@ -304,6 +316,8 @@ class ReportQueries:
             if type_name is not None and type_name != arg.type_name:
                 return False
             if comparison is not None and (arg.comparison is None or arg.comparison.status != comparison):
+                return False
+            if evidence_level is not None and arg.evidence_level != evidence_level:
                 return False
             value = _selected(arg, raw)
             if reason is not None and not (isinstance(value, Unknown) and value.reason is reason):
@@ -320,6 +334,7 @@ class ReportQueries:
                 site
                 for site in self.call_sites
                 if (caller_ea is None or site.caller_ea == caller_ea)
+                and (func_ea is None or site.func_ea == func_ea)
                 and (start_ea is None or site.call_ea >= start_ea)
                 and (end_ea is None or site.call_ea < end_ea)
                 and (status is None or site_status(site, raw=raw) == status)

@@ -134,6 +134,7 @@ _COLUMNS = (
     "comparison",
     "instruction_value",
     "hexrays_value",
+    "evidence_level",
 )
 
 
@@ -173,6 +174,7 @@ def _argument_columns(arg: dict) -> dict:
         label=arg["label"],
         type_name=arg.get("type_name"),
         source=arg["source"],
+        evidence_level=arg["evidence_level"],
         raw_type=raw_kind,
         raw_value=raw,
         raw_reason=raw_reason,
@@ -282,6 +284,9 @@ def _summary(report: _Report) -> str:
     if stats.reasons:
         entries = "".join(f"<li><code>{_html(k.name)}</code> · {n}</li>" for k, n in stats.reasons.items())
         summary += f"<details><summary>Unknown reasons</summary><ul>{entries}</ul></details>"
+    if stats.evidence_levels:
+        entries = "".join(f"<li>{k.value} · {n}</li>" for k, n in stats.evidence_levels.items())
+        summary += f"<details><summary>Evidence levels</summary><ul>{entries}</ul></details>"
     if stats.comparisons:
         entries = "".join(f"<li>{k.value} · {n}</li>" for k, n in stats.comparisons.items())
         summary += f"<details open><summary>Engine comparisons</summary><ul>{entries}</ul></details>"
@@ -351,7 +356,7 @@ def _site_html(site: dict, status: str) -> str:
                 f'<tr><td data-label="Argument">{arg["index"]} {label}<small>{name}</small></td>'
                 f'<td data-label="Processed value">{_value_html(arg["processed_value"])}</td>'
                 f'<td data-label="Raw value">{_value_html(arg["raw_value"])}</td>'
-                f'<td data-label="Source">{_html(arg["source"])}</td></tr>'
+                f'<td data-label="Source">{_html(arg["source"])}<small>{arg["evidence_level"]}</small></td></tr>'
             )
         chunks.append("</tbody></table>")
         for arg in site["arguments"]:

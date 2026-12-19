@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ida_kernwin as ui
 
-from idanalysister import ComparisonStatus, UnknownReason
+from idanalysister import ComparisonStatus, EvidenceLevel, UnknownReason
 from idanalysister.conventions.templates import BUILTIN_TEMPLATES
 from idanalysister.ui import models
 
@@ -27,9 +27,18 @@ def _ask(title, note, fields, defaults):
         form.Compile()
         if form.Execute() != 1:
             return None
-        return {
-            key: options[form[key].value] if options else form[key].value.strip() for key, _, options in fields
-        }
+        result = {}
+        for key, label, options in fields:
+            value = form[key].value
+            if options:
+                # A missing selection may be represented by -1. Indexing a
+                # tuple with it would silently select the last engine or ABI.
+                if type(value) is not int or not 0 <= value < len(options):
+                    raise ValueError(f"Choose a valid option for {label}.")
+                result[key] = options[value]
+            else:
+                result[key] = value.strip()
+        return result
     finally:
         form.Free()
 
@@ -39,7 +48,7 @@ def settings(mode, defaults):
     if mode == "batch":
         fields.append(("addresses", "Target addresses (hex, comma separated)", None))
     elif mode == "call":
-        fields.append(("target", "Indirect target (hex, blank for direct calls)", None))
+        fields.append(("target", "Target (hex, required for indirect calls)", None))
     elif mode in ("track", "origin"):
         fields.append(("index", "Parameter index (zero based)", None))
     fields.extend(
@@ -83,16 +92,36 @@ def filters(defaults):
     fields = [
         ("status", "Call status", ("Any", "fully_resolved", "partially_resolved", "unresolved", "empty")),
         ("caller_ea", "Caller entry (hex)", None),
+        ("func_ea", "Target entry (hex)", None),
         ("start_ea", "From address (hex, inclusive)", None),
         ("end_ea", "Until address (hex, exclusive)", None),
         ("arg_index", "Argument index (zero based)", None),
         ("kind", "Value kind", ("Any", "concrete", "symbolic", "unknown")),
+        ("evidence_level", "Evidence level", ("Any", *(level.name for level in EvidenceLevel))),
         ("reason", "Unknown reason", ("Any", *(reason.name for reason in UnknownReason))),
         ("comparison", "Engine comparison", ("Any", *(s.value for s in ComparisonStatus))),
-        ("type_name", "Argument type", ("Any", "c_string", "wide_string", "integer", "custom",
-                                        "buffer", "string", "float", "enum", "flags", "struct",
-                                        "array", "pointer", "named")),
+        (
+            "type_name",
+            "Argument type",
+            (
+                "Any",
+                "c_string",
+                "wide_string",
+                "integer",
+                "custom",
+                "buffer",
+                "string",
+                "float",
+                "enum",
+                "flags",
+                "struct",
+                "array",
+                "pointer",
+                "named",
+            ),
+        ),
         ("text", "Search text", None),
+        ("raw", "Match value", ("Processed", "Raw")),
     ]
     data = _ask(
         "Filter calls",
@@ -112,5 +141,7 @@ def filters(defaults):
             value = models.parse_address(value)
         elif key == "arg_index":
             value = models.number(value)
+        elif key == "raw":
+            value = value == "Raw"
         options[key] = value
     return data, options

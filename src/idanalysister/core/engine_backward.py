@@ -160,6 +160,18 @@ class _RegisterQuery:
     parent: int | None = None
     low: int = 0
     high: int = 0
+    # Bits supplied by more recent scalar MOVs, relative to this query.
+    # Include them in the walk's visited key so branches stay independent.
+    known_mask: int = 0
+    known_bits: int = 0
+
+    def combine(self, older: ValueLattice) -> ValueLattice:
+        if not self.known_mask or not older.is_known:
+            return older
+        bits = int_of(older)
+        if type(bits) is not int:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "partial register over symbolic input")
+        return Concrete((bits & ~self.known_mask) | self.known_bits)
 
 
 @dataclass(frozen=True)
@@ -524,7 +536,7 @@ class BackwardResolver:
 
     def _match_register_definition(
         self, instr: Instruction, query: _RegisterQuery, func_ea: int
-    ) -> ValueLattice | None:
+    ) -> ValueLattice | _RegisterQuery | None:
         identity = query.reg if query.parent is None else query.parent
         width = query.high - query.low
         if instr.is_call:
@@ -535,7 +547,7 @@ class BackwardResolver:
             # callee had left it alone.
             if identity == self.port.return_value_reg():
                 returned = self._interpret_definition(instr, 0, func_ea)
-                return slice_value(returned, query.low, width) if width else returned
+                return query.combine(slice_value(returned, query.low, width) if width else returned)
             if identity in self.port.call_clobbered_registers():
                 return unknown(
                     UnknownReason.NO_DEFINITION_FOUND,
@@ -549,6 +561,8 @@ class BackwardResolver:
                 # No register-layout information: fall back to raw number
                 # identity, which is what this used to do unconditionally.
                 if op.reg == query.reg:
+                    if query.known_mask:
+                        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "missing register view")
                     return self._interpret_definition(instr, op.number, func_ea)
                 continue
             if write.parent != query.parent:
@@ -560,13 +574,31 @@ class BackwardResolver:
                 lane = width // 8 if write.bit_size > 64 and query.low == 0 else None
                 value = self._interpret_definition(instr, op.number, func_ea, lane)
                 value = slice_value(value, 0, write.bit_size)
-                return slice_value(value, query.low - low, width)
-            # A partial write (`mov al, 5` into a tracked `eax`) leaves the
-            # rest of the register holding an older value. Walking past it
-            # would report that older value as if it were the whole
-            # register — the exact shape of guess this framework exists to
-            # avoid — and folding the two halves together is beyond a
-            # value-level dataflow walk.
+                return query.combine(slice_value(value, query.low - low, width))
+            # Only scalar MOV preserves all other lanes here. Keep the
+            # newest definition of each bit until every bit is accounted for.
+            if (
+                instr.mnem == "mov" and op.number == 0 and not instr.is_repeated
+                and identity not in instr.implicit_reg_writes
+                and 0 <= query.low <= low < high <= query.high <= 64
+                and write.bit_size in (8, 16) and write.parent_bit_size <= 64
+            ):
+                shift = low - query.low
+                mask = (((1 << write.bit_size) - 1) << shift) & ~query.known_mask
+                if not mask:
+                    return None
+                part = self._interpret_definition(instr, op.number, func_ea)
+                if not part.is_known:
+                    return part
+                bits = int_of(part)
+                if type(bits) is int:
+                    combined = query.known_bits | ((bits << shift) & mask)
+                    known = query.known_mask | mask
+                    if self._trace:
+                        self._trace.record("partial_write", instr.ea, f"bits [{low}, {high})")
+                    if known == (1 << width) - 1:
+                        return Concrete(combined)
+                    return replace(query, known_mask=known, known_bits=combined)
             return unknown(
                 UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
                 detail=f"{instr.mnem} at {instr.ea:#x} writes only bits [{low}, {high}) of the tracked register",
@@ -1131,6 +1163,11 @@ class BackwardResolver:
                         and dst.dtype_size in (2, self.port.pointer_size()) and not instr.is_repeated):
                     return self._resolve_memory_impl(sp, 0, instr.ea, dst.dtype_size)
             return unknown(UnknownReason.UNSUPPORTED_INSTRUCTION, detail=f"{instr.mnem} at {instr.ea:#x}")
+        if self._trace:
+            from idanalysister.locators.base import is_builtin_locator
+
+            if not is_builtin_locator(locator):
+                self._trace.assume("custom_locator", instr.ea)
         ctx = self._make_context(func_ea, lane)
         outcome = self._safe_extract(locator, instr, dest_operand, ctx)
         if not outcome.is_resolved:

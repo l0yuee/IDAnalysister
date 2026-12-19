@@ -184,8 +184,11 @@ class LocatorRegistry:
         self.generation = 0
 
     def register(self, locator: Locator, priority: int = 0) -> None:
-        self._locators.append((priority, locator))
-        self._locators.sort(key=lambda entry: entry[0], reverse=True)
+        # Publish the list only after sorting succeeds. A bad extension
+        # priority must not change dispatch without advancing generation.
+        self._locators = sorted(
+            (*self._locators, (priority, locator)), key=lambda entry: entry[0], reverse=True
+        )
         self.generation += 1
 
     def match(self, instr: Instruction) -> Locator | None:
@@ -201,8 +204,20 @@ class LocatorRegistry:
         return tuple(locator for _priority, locator in self._locators)
 
 
+_builtin_types: tuple[type[Locator], ...] = ()
+
+
+def is_builtin_locator(locator: Locator) -> bool:
+    """Trust only exact built-in classes, even when extensions reuse their names."""
+    if not _builtin_types:
+        # A session can start from an entirely user-provided registry.
+        default_registry()
+    return any(type(locator) is cls for cls in _builtin_types)
+
+
 def default_registry() -> LocatorRegistry:
     """A `LocatorRegistry` pre-populated with every built-in locator."""
+    global _builtin_types
     from idanalysister.locators import (
         arithmetic_locators,
         call_return_locators,
@@ -224,4 +239,8 @@ def default_registry() -> LocatorRegistry:
         vector_locators,
     ):
         module.register_builtins(registry)
+    # Keep only class identities. Registering additional locators on this
+    # dispatch table later cannot alter the classification of any session.
+    if not _builtin_types:
+        _builtin_types = tuple(type(locator) for locator in registry.all())
     return registry

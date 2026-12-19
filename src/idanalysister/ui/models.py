@@ -7,7 +7,16 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 
-from idanalysister import AggregateValue, ArgTypeSpec, Concrete, DataType, MemoryRef, Symbolic, Unknown
+from idanalysister import (
+    AggregateValue,
+    ArgTypeSpec,
+    Concrete,
+    DataType,
+    EvidenceLevel,
+    MemoryRef,
+    Symbolic,
+    Unknown,
+)
 from idanalysister.api.analysis import site_status
 from idanalysister.core.values import MutatedRegion
 
@@ -97,13 +106,115 @@ def display(value) -> str:
     if isinstance(value, MutatedRegion):
         return f"Mutated: {clean(value.base_expr)} ({clean(value.via)})"
     if isinstance(value, MemoryRef):
-        return f"[{address(value.addr)}] → {display(value.value)}"
+        path = []
+        while isinstance(value, MemoryRef):
+            if len(path) >= 64 or type(value.addr) is not int or not 0 <= value.addr < 1 << 64:
+                return "Invalid memory reference"
+            path.append(f"[{address(value.addr)}]")
+            value = value.value
+        return " → ".join((*path, display(value)))
     return clean(type(value).__name__)
 
 
 def comment(site) -> str:
     values = ", ".join(f"arg{a.index}={display(a.processed_value)}" for a in site.arguments)
     return f"{address(site.func_ea)}({values})"
+
+
+def _review_reason(arg):
+    return "CONFLICT" if arg.has_conflict else arg.evidence_level.name
+
+
+class OverviewRows:
+    """One line per transfer. Keep the columns stable across heterogeneous targets."""
+
+    visible_args = 4
+
+    def __init__(self, report):
+        self.sites = report.call_sites
+
+    def __len__(self):
+        return len(self.sites)
+
+    def at(self, row):
+        if not 0 <= row < len(self):
+            raise IndexError(row)
+        return self.sites[row], None
+
+    def cells(self, row, named_address):
+        site, _ = self.at(row)
+        review = sum(a.evidence_level is not EvidenceLevel.PROVEN or a.has_conflict for a in site.arguments)
+        conflicts = sum(a.has_conflict for a in site.arguments)
+        flags = f"{review} to review" if review else ""
+        if conflicts:
+            flags += f" · {conflicts} conflict" + ("s" if conflicts != 1 else "")
+        values = ["—"] * self.visible_args
+        extra = 0
+        for arg in site.arguments:
+            if 0 <= arg.index < self.visible_args:
+                value = clean(display(arg.processed_value), 256)
+                if arg.has_conflict:
+                    value = "CONFLICT"
+                elif not arg.is_known and len(arg.candidates) > 1:
+                    value = f"{len(arg.candidates)} alternatives · {value}"
+                values[arg.index] = value
+            else:
+                extra += 1
+        return [
+            address(site.call_ea),
+            named_address(site.caller_ea),
+            named_address(site.func_ea),
+            site_status(site).replace("_", " "),
+            flags,
+            *values,
+            f"+{extra}" if extra else "",
+        ]
+
+
+class ReviewRows:
+    """Group non-proven arguments in one pass, preserving input order within each group."""
+
+    def __init__(self, report):
+        groups = {
+            key: [] for key in ("CONFLICT", "UNKNOWN", "MULTIPLE", "PARTIAL", "SYMBOLIC", "ASSUMPTION_BASED")
+        }
+        for site in report.call_sites:
+            for arg in site.arguments:
+                reason = _review_reason(arg)
+                if reason != "PROVEN":
+                    groups.setdefault(reason, []).append((site, arg, reason))
+        self.rows = [row for group in groups.values() for row in group]
+
+    def __len__(self):
+        return len(self.rows)
+
+    def at(self, row):
+        if not 0 <= row < len(self):
+            raise IndexError(row)
+        return self.rows[row]
+
+    def cells(self, row, named_address):
+        site, arg, reason = self.at(row)
+        if arg.has_conflict:
+            note = "Instructions " + clean(display(arg.comparison.raw), 160)
+            note += " · Hex-Rays " + clean(display(arg.comparison.hexrays), 160)
+        elif len(arg.candidates) > 1:
+            note = f"{len(arg.candidates)} candidates"
+        elif arg.assumptions:
+            note = clean(", ".join(arg.assumptions))
+        elif arg.trace and arg.trace.truncated:
+            note = "Trace truncated"
+        else:
+            note = arg.source
+        return [
+            address(site.call_ea),
+            named_address(site.caller_ea),
+            named_address(site.func_ea),
+            f"arg{arg.index}",
+            reason,
+            display(arg.processed_value),
+            clean(note),
+        ]
 
 
 class SiteRows:
@@ -159,6 +270,7 @@ def evidence(site, arg, *, branches_only=False):
     """Include both the referring instruction and a jumpable referenced address."""
     yield Detail(site.call_ea, "Call", f"arg{arg.index} · {arg.source}")
     yield Detail(site.func_ea, "Target", address(site.func_ea))
+    yield Detail(None, "Evidence level", arg.evidence_level.name)
     yield Detail(site.call_ea, "Raw", display(arg.raw_value))
     yield Detail(site.call_ea, "Processed", display(arg.processed_value))
     if arg.comparison:
@@ -283,6 +395,7 @@ def summary(report):
         f"Arguments · {stats.concrete} concrete · {stats.symbolic} symbolic · {stats.unknown} unknown",
     ]
     lines.extend(f"{key.name} · {count}" for key, count in stats.reasons.items())
+    lines.extend(f"Evidence · {key.name} · {count}" for key, count in stats.evidence_levels.items())
     lines.extend(f"Comparison · {key.value} · {count}" for key, count in stats.comparisons.items())
     if report.cancelled:
         lines.append("Cancelled. Only completed call sites are included.")

@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from os import PathLike
 
 from idanalysister.api.analysis import ReportQueries
+from idanalysister.api.assessment import EvidenceLevel, assess
 from idanalysister.api.comparison import ComparisonStatus, EngineComparison
 from idanalysister.api.exports import ExportMixin
 from idanalysister.conventions.base import EntrySlot
@@ -76,6 +77,11 @@ class ArgumentResult(_JsonResult):
     #: The declared interpretation, independent of the value actually found.
     type_name: str | None = None
     comparison: EngineComparison | None = None
+
+    @property
+    def evidence_level(self) -> EvidenceLevel:
+        """Support for this answer under the selected model and observed paths."""
+        return assess(self)
 
     @property
     def has_conflict(self) -> bool:

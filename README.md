@@ -12,7 +12,31 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 0.6.0
+## New in 1.0.0
+
+**Which arguments need review?** In an open x86 database, replace the target address, convention and argument count below. This example collects evidence, requests independent decompiler results where available, and lists arguments with conflicting answers or multiple alternatives.
+
+```python
+from idanalysister import FASTCALL, EvidenceLevel, ParamExtractor
+
+with ParamExtractor(analysis_mode="exploratory", engine_mode="compare") as ex:
+    report = ex.extract_calls(0x402000, convention=FASTCALL, num_args=2)
+
+print(report.statistics().evidence_levels)
+for site in report.filter(evidence_level=EvidenceLevel.MULTIPLE).call_sites:
+    for arg in site.arguments:
+        if arg.evidence_level is EvidenceLevel.MULTIPLE:
+            print(hex(site.call_ea), arg.index, arg.comparison, arg.candidates)
+report.export_json("review.json")
+```
+
+- [Review evidence and choose a policy](document/user_manual.md#318-evidence-and-analysis-policies). The default remains balanced, with tracing off. Strict mode withholds answers that depend on unverified assumptions.
+- [Check the public API and runtime](document/compatibility.md). The package root and `idanalysister.extensions` expose the stable 1.x interfaces. Reports retain schema version 1.
+- [Reuse extension packs](document/extensions.md) for instruction locators, argument processors and conventions. Each session can use an independent snapshot.
+- [Open the native review list](document/ui.md), compare calls side by side in the overview, inspect a single call and export it.
+- [Reproduce the accuracy and performance checks](benchmarks/README.md). The bundled compiler corpus produced 179 correct constants, 27 unknowns, 10 symbolic answers and zero incorrect constants in 216 cases. These figures describe the integer fixtures only.
+
+## Types and verification in 0.6.0
 
 Compare instruction and Hex-Rays results, decode structured arguments and use one argument to interpret another. For this x86 fastcall example, ECX points to a buffer and EDX holds its byte count. Replace the call address with one in your database.
 

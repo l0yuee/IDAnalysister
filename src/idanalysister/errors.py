@@ -1,14 +1,8 @@
-"""Internal exception types.
-
-None of these are meant to escape the public API (`api.facade.ParamExtractor`).
-Every call into engine, locator, or post-processor code that can fail is
-caught at a single boundary and converted into a typed `core.values.Unknown`
-instead, per the framework's "never crash" stability requirement.
-"""
+"""Configuration errors may reach the caller. Analysis failures carry diagnostics."""
 
 
 class IdanalysisterError(Exception):
-    """Base class for all internal framework errors."""
+    """Base class for framework errors."""
 
 
 class DecodeError(IdanalysisterError):

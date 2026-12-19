@@ -211,6 +211,9 @@ class _Decoder:
             raise _Failure("buffer length requires a different argument in the same call")
         if self.recorder:
             self.recorder.record("argument_length", self.context.call_ea, f"arg{spec.length_from_arg}")
+            if spec.length_from_arg < len(self.context.raw_assumptions):
+                for code in self.context.raw_assumptions[spec.length_from_arg]:
+                    self.recorder.assume(code, self.context.call_ea)
         length = _constant(self.context.argument(spec.length_from_arg))
         if type(length) is not int or length < 0:
             raise _Failure("expected a non-negative integer length")

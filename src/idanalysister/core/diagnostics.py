@@ -46,3 +46,5 @@ class UnknownReason(Enum):
     ANALYSIS_CHANGED = auto()
     #: The raw and decompiler engines returned incompatible answers.
     ENGINE_CONFLICT = auto()
+    #: A strict call query withheld an answer without sufficient evidence.
+    UNVERIFIED_EVIDENCE = auto()

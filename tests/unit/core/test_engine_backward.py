@@ -525,11 +525,10 @@ def test_partial_register_write_is_not_reported_as_the_whole_register(port):
     )
     linear_block(port)
     result = make_resolver(port).resolve_register(EAX, 0x401007)
-    assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
-    assert "bits [0, 8)" in result.detail
+    assert result == Concrete(0x1122335A)
 
 
-def test_sixteen_bit_write_sharing_the_parent_number_is_also_partial(port):
+def test_sixteen_bit_write_sharing_the_parent_number_retains_older_upper_bits(port):
     port.add_instructions(
         [
             insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 0x11223344)]),
@@ -538,7 +537,7 @@ def test_sixteen_bit_write_sharing_the_parent_number_is_also_partial(port):
     )
     linear_block(port)
     result = make_resolver(port).resolve_register(EAX, 0x401009)
-    assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
+    assert result == Concrete(0x11220099)
 
 
 def test_thirty_two_bit_write_fully_defines_a_sixty_four_bit_register(port64):

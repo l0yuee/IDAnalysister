@@ -12,7 +12,7 @@ already-`Unknown` input short-circuits without running later steps.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from idanalysister.core.diagnostics import UnknownReason
@@ -34,6 +34,7 @@ class CallContext:
     func_ea: int
     index: int
     raw_values: tuple[ValueLattice, ...]
+    raw_assumptions: tuple[tuple[str, ...], ...] = field(default=(), kw_only=True, repr=False)
 
     def argument(self, index: int) -> ValueLattice:
         if type(index) is int and 0 <= index < len(self.raw_values):
@@ -96,8 +97,13 @@ class PostProcessorChain:
                 _logger.exception("Post-processor %s failed", name)
                 current = unknown(UnknownReason.INTERNAL_ERROR, detail=f"post-processor {name} failed")
             if recorder:
-                from idanalysister.postproc.builtins import record_static_read
+                from idanalysister.postproc.builtins import (
+                    CStringDeref, HexFormat, IntCast, StructFieldDeref, WideStringDeref, record_static_read,
+                )
+                from idanalysister.postproc.typed import Interpret
 
+                if type(step) not in (Interpret, CStringDeref, WideStringDeref, StructFieldDeref, IntCast, HexFormat):
+                    recorder.assume("custom_processor")
                 record_static_read(recorder, step, before, current)
                 recorder.record("postprocess", detail=f"{type(step).__name__} -> {describe(current)}")
         return current

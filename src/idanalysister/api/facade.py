@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from idanalysister.api.assessment import AnalysisMode, restrict
 from idanalysister.api.batch import BatchJob, BatchProgress, BatchTarget, requests
 from idanalysister.api.comparison import EngineComparison, backend_value, check_mode
 from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, BatchReport, CallSiteResult, ExtractionReport
@@ -35,6 +36,7 @@ from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.tracking import TrackingHistory
 from idanalysister.core.values import Unknown, ValueLattice, unknown
 from idanalysister.errors import ConventionError
+from idanalysister.extensions import ExtensionRegistry
 from idanalysister.interproc import queries
 from idanalysister.interproc.models import FunctionSpec, FunctionSummary
 from idanalysister.interproc.origins import OriginResult
@@ -109,7 +111,22 @@ class ParamExtractor:
         max_arguments: int = 65536,
         auto_invalidate: bool = True,
         engine_mode: str | None = None,
+        analysis_mode: AnalysisMode | str = AnalysisMode.BALANCED,
+        extensions: ExtensionRegistry | None = None,
     ):
+        self._analysis_mode = AnalysisMode(analysis_mode)
+        if type(use_hexrays_fallback) is not bool:
+            raise ValueError("use_hexrays_fallback must be a boolean")
+        for name, limit in (("max_steps", max_steps), ("max_blocks", max_blocks), ("cache_size", cache_size)):
+            if type(limit) is not int or limit < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        if extensions is not None:
+            if not isinstance(extensions, ExtensionRegistry):
+                raise TypeError("extensions must be an ExtensionRegistry")
+            if registry is not None:
+                raise ValueError("pass registry or extensions, not both")
+            registry = extensions.locator_registry()
+        self._extensions = extensions
         if engine_mode is None:
             engine_mode = "fallback" if use_hexrays_fallback else "raw"
         self.engine_mode = check_mode(engine_mode)
@@ -134,6 +151,22 @@ class ParamExtractor:
         self._hexrays = None
         self._hexrays_checked = False
         self._mode(engine_mode)
+
+    @property
+    def analysis_mode(self) -> AnalysisMode:
+        """Session policy for call-site arguments. Tracking queries are independent."""
+        return self._analysis_mode
+
+    @property
+    def extensions(self) -> ExtensionRegistry | None:
+        """The extension snapshot used for locators and configuration."""
+        return self._extensions
+
+    def build_from_config(self, config: dict) -> tuple[CallingConvention | None, int | None, dict[int, ArgTypeSpec]]:
+        """Build a call specification using this session's extension snapshot."""
+        from idanalysister.config.schema import build_from_config
+
+        return build_from_config(config, extensions=self.extensions)
 
     def _mode(self, mode: str | None) -> str:
         mode = check_mode(self.engine_mode if mode is None else mode)
@@ -397,7 +430,7 @@ class ParamExtractor:
             raise ValueError("trace must be a boolean")
         resolved, count = self._resolve_convention(func_ea, convention, num_args)
         origin = None
-        if trace:
+        if trace or self.analysis_mode is not AnalysisMode.BALANCED:
             if convention is not None:
                 origin = "explicit"
             elif isinstance(resolved, inference.PrototypeConvention):
@@ -522,6 +555,7 @@ class ParamExtractor:
             if slot.index >= plan.convention.arg_count:
                 rec.assume("prototype_extension", call_ea)
         if call is None:
+            rec.assume("undecoded_transfer", call_ea)
             rec.record("error", call_ea, "could not decode transfer instruction")
         elif _direct_target(call) is None:
             rec.record("indirect_target", call_ea, "explicit" if explicit_target else "xref", address=func_ea)
@@ -565,6 +599,8 @@ class ParamExtractor:
         try:
             if getattr(type(chain), "run", None) is PostProcessorChain.run:
                 return chain.run(raw, self.port, recorder=recorder, context=context)
+            if recorder:
+                recorder.assume("custom_processor")
             result = chain.run(raw, self.port)
             if not isinstance(result, ValueLattice):
                 raise TypeError("expected ValueLattice from post-processing")
@@ -635,25 +671,37 @@ class ParamExtractor:
                 comparison = EngineComparison(raw, fallback)
                 raw, source = comparison.select()
                 if recorder:
+                    if source == "hexrays":
+                        recorder.assume("decompiler_only", call_ea)
                     recorder.record("engine_compare", call_ea, comparison.status.value)
             elif plan.engine_mode == "fallback" and not raw.is_known:
                 if recorder:
+                    if fallback.is_known:
+                        recorder.assume("decompiler_only", call_ea)
                     recorder.record("hexrays_fallback", call_ea, f"{describe(raw)} -> {describe(fallback)}")
                 if fallback.is_known:
                     raw = fallback
                     source = "hexrays_fallback"
+            if self.analysis_mode is AnalysisMode.STRICT:
+                raw = restrict(raw, recorder)
             selected.append((raw, source, recorder, comparison))
 
         values = tuple(item[0] for item in selected)
+        # Only the pre-interpretation assumptions belong to sibling inputs.
+        assumptions = tuple(item[2].assumptions if item[2] else () for item in selected) if plan.trace_origin else ()
         arguments = []
         for index, (raw, source, recorder, comparison) in enumerate(selected):
             processed = raw
             try:
                 spec = plan.arg_types.get(index) if plan.arg_types else None
                 # A disagreement must never turn into a known value via an extension.
-                if spec is not None and source != "conflict":
-                    context = CallContext(call_ea, func_ea, index, values)
+                if spec is not None and source != "conflict" and (
+                    self.analysis_mode is not AnalysisMode.STRICT or raw.is_known
+                ):
+                    context = CallContext(call_ea, func_ea, index, values, raw_assumptions=assumptions)
                     processed = self._postprocess(raw, spec.postprocessors, recorder, context)
+                    if self.analysis_mode is AnalysisMode.STRICT:
+                        processed = restrict(processed, recorder)
             except Exception:
                 _logger.exception("Invalid type specification for argument %d", index)
                 processed = unknown(UnknownReason.INTERNAL_ERROR, "invalid type specification")

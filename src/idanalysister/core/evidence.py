@@ -100,6 +100,10 @@ class TraceRecorder:
         else:
             self._truncated = True
 
+    @property
+    def assumptions(self) -> tuple[str, ...]:
+        return tuple(self._assumptions)
+
     def assume(self, code: str, ea: int | None = None) -> None:
         if code not in self._assumptions:
             self._assumptions[code] = None

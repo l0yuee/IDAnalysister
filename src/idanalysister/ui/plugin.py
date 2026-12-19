@@ -29,6 +29,10 @@ _ACTIONS = {
     "export": "Export call results…",
 }
 _RESULTS = "IDAnalysister · Arguments"
+_OVERVIEW = "IDAnalysister · Call overview"
+_REVIEW = "IDAnalysister · Review"
+_INSPECT = "IDAnalysister · Selected call"
+_CALL_TABLES = (_RESULTS, _OVERVIEW, _REVIEW, _INSPECT)
 _DETAILS = "IDAnalysister · Evidence"
 _TRACKING = "IDAnalysister · Parameter tracking"
 _SUMMARY = "IDAnalysister · Function summary"
@@ -94,6 +98,7 @@ class _Table(ui.Choose):
     def __init__(self, owner, title, columns, rows):
         super().__init__(title, columns)
         self.owner = owner
+        self._session = owner.session
         self.rows = rows
         if title in _JSON_TABLES:
             self.json_command = self.AddCommand(f"Export {_JSON_TABLES[title]} JSON…")
@@ -102,6 +107,8 @@ class _Table(ui.Choose):
         return len(self.rows)
 
     def OnGetLine(self, n):
+        if not 0 <= n < len(self.rows):
+            return ["", "", ""]
         detail = self.rows[n]
         return [models.address(detail.ea), models.clean(detail.kind), models.clean(detail.text, 2048)]
 
@@ -109,8 +116,12 @@ class _Table(ui.Choose):
         return self.rows[n].ea
 
     def OnSelectLine(self, n):
+        if self.owner.busy or self.owner.task is not None:
+            return (ui.Choose.NOTHING_CHANGED,)
         if self.owner.tables.get(self.title) is self and 0 <= n < len(self.rows):
             try:
+                if self.title in _CALL_TABLES and self.snapshot is not self.owner.current:
+                    raise ValueError("Results changed. Reopen the current results.")
                 ea = self.address(n)
                 if ea is not None and self.revision != self.owner.extractor._sync_database():
                     raise ValueError("Database changed. Run the analysis again before jumping.")
@@ -136,32 +147,48 @@ class _Table(ui.Choose):
             del self.owner.tables[self.title]
 
 
+def _columns(title):
+    columns = [["Call", 14], ["Caller", 22], ["Target", 22]]
+    if title == _REVIEW:
+        return columns + [["Parameter", 10], ["Review", 18], ["Processed value", 26], ["Context", 44]]
+    columns.append(["Call status", 18])
+    if title == _OVERVIEW:
+        columns.append(["Review", 22])
+        columns.extend([f"Arg{i}", 18] for i in range(models.OverviewRows.visible_args))
+        return columns + [["More", 6]]
+    return columns + [["Parameter", 20], ["Raw value", 28], ["Processed value", 32]]
+
+
 class _Results(_Table):
-    def __init__(self, owner, rows):
-        super().__init__(
-            owner,
-            _RESULTS,
-            [
-                ["Call", 14],
-                ["Caller", 22],
-                ["Target", 22],
-                ["Call status", 18],
-                ["Parameter", 20],
-                ["Raw value", 28],
-                ["Processed value", 32],
-            ],
-            rows,
-        )
-        self.commands = {
-            self.AddCommand("Evidence and alternatives"): "evidence",
-            self.AddCommand("Branch evidence"): "branches",
-            self.AddCommand("Preview call comment"): "preview",
-            self.AddCommand("Filter calls…"): "filter",
-            self.AddCommand("Clear filter"): "clear",
-            self.AddCommand("Statistics"): "statistics",
-            self.AddCommand("Analyze again…"): "again",
-            self.AddCommand("Export call results…"): "export",
-        }
+    """All views use the same immutable call objects and command handlers."""
+
+    def __init__(self, owner, title, rows):
+        columns = _columns(title)
+        super().__init__(owner, title, columns, rows)
+        self._num_columns = len(columns)
+        commands = {}
+        if title != _OVERVIEW:
+            commands["Show call overview"] = "overview"
+        if title != _REVIEW:
+            commands["Review arguments"] = "review"
+        if title != _INSPECT:
+            commands["Inspect this call"] = "inspect"
+        if title != _OVERVIEW:
+            commands["Evidence and alternatives"] = "evidence"
+            commands["Branch evidence"] = "branches"
+            commands["Trace argument origin…"] = "row_origin"
+        commands["Preview call comment"] = "preview"
+        if title in (_RESULTS, _OVERVIEW):
+            commands["Filter calls…"] = "filter"
+            commands["Show conflicts only"] = "conflicts"
+            commands["Show unknowns only"] = "unknowns"
+            commands["Clear filter"] = "clear"
+            commands["Statistics"] = "statistics"
+            commands["Analyze again…"] = "again"
+            commands["Export call results…"] = "export"
+        commands["Analyze this call…"] = "single"
+        commands["Export this call…"] = "export_one"
+        self.commands = {self.AddCommand(caption): key for caption, key in commands.items()}
 
     def _named(self, ea):
         if ea is None:
@@ -175,7 +202,9 @@ class _Results(_Table):
     def OnGetLine(self, n):
         # Repaints may arrive during a batch, after a rebase or even on
         # close. Never resolve an old address against the new database.
-        if self.owner.task is None and self.owner.extractor is not None:
+        if not 0 <= n < len(self.rows):
+            return [""] * self._num_columns
+        if self._session is self.owner.session and self.owner.task is None and self.owner.extractor is not None:
             try:
                 if self.revision == self.owner.extractor._sync_database():
                     return self.rows.cells(n, self._named)
@@ -188,7 +217,7 @@ class _Results(_Table):
 
     def OnCommand(self, n, cmd_id):
         if self.owner.tables.get(self.title) is self and 0 <= n < len(self.rows) and cmd_id in self.commands:
-            self.owner.dispatch(self.commands[cmd_id], self.address(n), self.rows.at(n)[:2])
+            self.owner.dispatch(self.commands[cmd_id], self.address(n), self.rows.at(n)[:2], source=self)
 
 
 class _BatchTimer:
@@ -242,9 +271,10 @@ class _BatchTimer:
         # user_cancelled() can pump events, even while this callback runs.
         if self.owner.task is not self:
             return -1
-        if self.stepping:
+        if self.stepping or self.owner.busy:
             return self.interval
         self.stepping = True
+        self.owner.busy = True
         try:
             deadline = monotonic() + 0.025
             while not self.job.done:
@@ -275,6 +305,8 @@ class _BatchTimer:
                 extractor = self.owner.extractor
                 self.stop()
                 if extractor is self.owner.extractor:
+                    if report.complete:
+                        self.owner._require_current(self.revision)
                     self.owner.present(report, self.request, self.revision)
         except Exception as exc:
             if self.owner.task is self:
@@ -282,6 +314,7 @@ class _BatchTimer:
             _warning(exc)
         finally:
             self.stepping = False
+            self.owner.busy = False
         return -1
 
 
@@ -296,6 +329,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
 
     def init(self):
         self.actions = {}
+        self.session = object()
         self.tables = {}
         self.task = self.extractor = self.report = self.current = self.request = None
         self.busy = False
@@ -319,6 +353,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         self.dispatch("function", ui.get_screen_ea())
 
     def release(self):
+        self.session = object()
         extractor, self.extractor = self.extractor, None
         tables, self.tables = self.tables, {}
         self.report = self.current = self.request = None
@@ -333,19 +368,26 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
                 self.task.stop()
 
     def term(self):
-        self.hooks.unhook()
-        for name in self.actions:
-            ui.unregister_action(name)
-        self.actions.clear()
-        self.release()
+        hooks, self.hooks = self.hooks, None
+        actions, self.actions = self.actions, {}
+        with ExitStack() as cleanup:
+            cleanup.callback(self.release)
+            for name in actions:
+                cleanup.callback(ui.unregister_action, name)
+            if hooks is not None:
+                cleanup.callback(hooks.unhook)
 
-    def dispatch(self, key, ea, selected=None):
-        if self.busy:
+    def dispatch(self, key, ea, selected=None, *, source=None):
+        if self.busy or not self.actions:
             return
         self.busy = True
         try:
             if self.task is not None:
                 raise ValueError("Finish or cancel the current analysis first.")
+            if source is not None:
+                if source.snapshot is not self.current:
+                    raise ValueError("Results changed. Reopen the current results.")
+                self._require_current(source.revision)
             if key in ("function", "batch", "track", "call", "summary", "origin", "return"):
                 self.analyze(key, ea, {"index": "0", "depth": "3"})
             elif key == "snapshot_json":
@@ -354,37 +396,70 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
                 raise ValueError("Analyze a call or function first.")
             elif key == "again":
                 self._require_current(self.revision)
-                self.analyze(*self.request)
+                self.analyze(*self.request, source=source)
+            elif key in ("single", "row_origin"):
+                site, arg = selected
+                defaults = self.request[2].copy()
+                if key == "single":
+                    defaults["target"] = models.address(site.func_ea)
+                    self.analyze("call", ea, defaults, source=source)
+                else:
+                    if arg is None:
+                        raise ValueError("This call has no arguments.")
+                    defaults.update(index=str(arg.index), depth="3")
+                    self.analyze("origin", ea, defaults, source=source)
+            elif key == "overview":
+                self._view(_OVERVIEW, models.OverviewRows(self.current))
+            elif key == "review":
+                rows = models.ReviewRows(self.current)
+                if rows:
+                    self._view(_REVIEW, rows)
+                else:
+                    ui.info("No arguments require review in the current selection.")
+            elif key in ("inspect", "export_one"):
+                site = selected[0]
+                one = ExtractionReport(site.func_ea, (site,), cancelled=self.current.cancelled)
+                if key == "inspect":
+                    self._view(_INSPECT, models.SiteRows(one))
+                else:
+                    self.export(one, self.revision, table=source)
             elif key == "preview":
                 self.details([models.Detail(ea, "Preview only", models.comment(selected[0]))])
             elif key in ("evidence", "branches"):
                 if selected[1] is None:
                     raise ValueError("This call has no arguments.")
                 self.details(list(models.evidence(*selected, branches_only=key == "branches")))
-            elif key == "filter":
-                data = dialogs.filters(self.filters)
+            elif key in ("filter", "conflicts", "unknowns"):
+                if key == "filter":
+                    data = dialogs.filters(self.filters)
+                else:
+                    fields = {"comparison": "conflict"} if key == "conflicts" else {"kind": "unknown"}
+                    data = fields, fields
                 if data is not None and self.report is not None:
+                    if source is not None and self.tables.get(source.title) is not source:
+                        return
+                    self._require_current(self.revision)
                     fields, options = data
                     report = self.report.filter(**options)
                     if not report.call_sites:
                         raise ValueError("No matching calls. The previous view is unchanged.")
                     self.filters = fields
-                    self.show(report)
+                    self.show(report, focus=source.title if source else _RESULTS)
             elif key == "clear":
                 self.filters = {}
-                self.show(self.report)
+                self.show(self.report, focus=source.title if source else _RESULTS)
             elif key == "last":
                 self.show(self.current)
             elif key == "statistics":
                 ui.info(models.summary(self.current))
             elif key == "export":
-                self.export(self.current, self.revision)
+                self.export(self.current, self.revision, table=source)
         except Exception as exc:
             _warning(exc)
         finally:
             self.busy = False
 
-    def analyze(self, mode, ea, defaults):
+    def analyze(self, mode, ea, defaults, *, source=None):
         if self.extractor is None:
             self.extractor = ParamExtractor()
         extractor = self.extractor
@@ -402,6 +477,8 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         data = dialogs.settings(mode, defaults)
         if data is None or self.extractor is not extractor:
             return
+        if source is not None and self.tables.get(source.title) is not source:
+            return
         if revision != extractor._sync_database():
             raise ValueError("Database changed while choosing options. Retry on the updated database.")
         options = dialogs.arguments(data)
@@ -409,6 +486,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         if mode == "track":
             index = models.number(data["index"])
             result = extractor.track_argument(owner, index, ea, **options)
+            self._require_current(revision)
             width = extractor.port.pointer_size()
             rows = list(models.tracking(result, lambda r: ida_idp.get_reg_name(r, width) or f"reg {r}"))
             self._table(_TRACKING, rows, revision, snapshot=result)
@@ -437,6 +515,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         if mode == "call":
             target = models.parse_address(data["target"]) if data["target"] else None
             site = extractor.extract_call(ea, target, trace=True, **options)
+            self._require_current(revision)
             self.present(ExtractionReport(site.func_ea, (site,)), request, revision)
         else:
             targets = (owner,) if mode == "function" else models.targets(data["addresses"])
@@ -447,36 +526,64 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         self.report, self.request, self.filters = report, request, {}
         self.names = {}
         self.revision = revision
-        if _DETAILS in self.tables:
-            self.tables[_DETAILS].Close()
         self.show(report)
 
-    def show(self, report):
+    def _view(self, title, rows, *, activate=True):
+        self._table(title, rows, self.revision, snapshot=self.current, activate=activate)
+
+    def show(self, report, *, focus=_RESULTS):
+        session = self.session
+        if report is not self.current:
+            for title in (_INSPECT, _DETAILS):
+                if title in self.tables:
+                    self.tables[title].Close()
+                if self.session is not session:
+                    return
         self.current = report
-        if report.call_sites:
-            self._table(_RESULTS, models.SiteRows(report), self.revision)
-        elif _RESULTS in self.tables:
-            self.tables[_RESULTS].Close()
+        # Refresh every open call view from exactly one selection. Preserve
+        # the window where the filter was requested. Empty review lists close.
+        for title, model in (
+            (_RESULTS, models.SiteRows),
+            (_OVERVIEW, models.OverviewRows),
+            (_REVIEW, models.ReviewRows),
+        ):
+            if title not in self.tables and title != focus:
+                continue
+            rows = model(report)
+            if rows:
+                self._view(title, rows, activate=title == focus)
+            elif title in self.tables:
+                self.tables[title].Close()
+            if self.session is not session:
+                return
         text = models.summary(report)
         ui.msg(f"IDAnalysister · {text}\n")
-        if not report.call_sites or not report.complete:
+        if self.session is session and (not report.call_sites or not report.complete):
             ui.info(text)
 
     def details(self, rows):
         self._table(_DETAILS, rows, self.revision)
 
-    def _table(self, title, rows, revision, *, snapshot=None):
+    def _table(self, title, rows, revision, *, snapshot=None, activate=True):
         if title in self.tables:
             table = self.tables[title]
             table.rows = rows
             table.revision = revision
             table.snapshot = snapshot
-            table.Refresh()
-            if self.tables.get(title) is table:
+            try:
+                table.Refresh()
+            except Exception:
+                # A failed repaint could leave old addresses mapped to new
+                # commands. Detach the chooser before allowing another action.
+                if self.tables.get(title) is table:
+                    del self.tables[title]
+                    table.Close()
+                raise
+            if activate and self.tables.get(title) is table:
                 table.Activate()
         else:
-            if title == _RESULTS:
-                table = _Results(self, rows)
+            if title in _CALL_TABLES:
+                table = _Results(self, title, rows)
             else:
                 table = _Table(self, title, [["Address", 16], ["Event", 22], ["Details", 84]], rows)
             table.revision = revision
@@ -498,12 +605,13 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         self._require_current(revision)
         extractor = self.extractor
         exporters = {".json": report.export_json}
-        json_only = _JSON_TABLES[table.title] if table is not None else None
+        json_only = _JSON_TABLES.get(table.title) if table is not None else None
         if json_only:
             path = ui.ask_file(True, "*.json", f"Export {json_only} (.json)")
         else:
             exporters.update({".csv": report.export_csv, ".html": report.export_html})
-            path = ui.ask_file(True, "*.json;*.csv;*.html", "Export current calls (.json, .csv or .html)")
+            label = "current calls" if report is self.current else "this call"
+            path = ui.ask_file(True, "*.json;*.csv;*.html", f"Export {label} (.json, .csv or .html)")
         if not path or self.extractor is not extractor:
             return
         if table is not None and self.tables.get(table.title) is not table:

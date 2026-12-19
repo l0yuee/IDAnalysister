@@ -223,11 +223,14 @@ work without a `Locator` needing to special-case call semantics itself.
 - **`resolve_register(reg, before_ea)`** — walk backward through the CFG
   (`core.cfg_model.CfgModel`, built from `IdaPort.get_flowchart_blocks`)
   looking for the definitions of `reg` that reach `before_ea`, and
-  `join()` them. Each block is scanned once per walk, so the cost follows
-  the size of the function and not the number of paths through it. A path
-  that loops back to a scanned block adds no information and is dropped;
-  the function's entry counts as a path of its own even when it is also
-  the head of a loop. Definitions are compared by the bits they cover:
+  `join()` them. A visited key pairs the block with its pending query.
+  Identical queries at a previously visited block are dropped. The query
+  carries the mask and bits of later byte and word MOVs. More recent writes
+  win on overlap. An older concrete definition can supply the remaining bits.
+  Incomplete or symbolic input stays unknown. Distinct masks or values can
+  revisit a block and still consume the same bounded search budget.
+  The function's entry counts as a path of its own even when it is also
+  the head of a loop. Definitions are compared by the bits they cover.
   `mov al, 5` says nothing about `ah` and only part of `eax`. A value
   computed from itself around a loop is `Unknown(LOOP_NON_CONVERGENT)`.
 - **`resolve_memory(base_reg, disp, before_ea, size)`** — the workhorse for
@@ -745,11 +748,35 @@ The call plan separates three decisions.
 
 See the [ABI guide](abi.md), [type guide](types.md) and [comparison reference](user_manual.md#317-types-and-engine-comparison) for concrete examples.
 
-## 15. Testing strategy
+## 15. Stable analysis interfaces (1.0.0)
+
+The [public API contract](compatibility.md) covers names at the root and in
+`idanalysister.extensions`. Python interfaces and serialized reports have
+independent versions. Tests freeze callable shapes, enum names, an example
+result and the ordered CSV columns. Capability checks import IDA modules
+only when called. Probing a decompiler is a separate opt-in operation.
+
+An [extension registry](extensions.md) is an immutable declaration snapshot.
+Installing or removing a pack produces a new snapshot. Each extractor builds
+its own locator dispatch table, and configuration uses the same factories.
+Configuration can select registered names. Only Python callers can install code.
+
+The [evidence policy](user_manual.md#318-evidence-and-analysis-policies) has
+two decision points. First, strict queries reject unverified raw answers
+before assembling the tuple of sibling inputs. Then each interpretation
+can introduce assumptions of its own. A static read may leave a proven
+pointer in place while withholding the interpreted bytes. The trace keeps
+the original candidates. Comparison conflicts retain both inputs. A missing
+trace cannot confer proof. The native review list, filters, counts and
+exports use the same argument classification.
+
+## 16. Testing strategy
 
 - [Accuracy evaluation](../benchmarks/README.md) uses an independent integer oracle and stable sample identifiers. Synthetic cases run offline. A separate C corpus exercises compiler, bitness and profile combinations in IDA. Missing builds stay visible in the denominator. A baseline comparison checks individual cases to detect a lost candidate or a newly incorrect constant even when totals improve.
 - Real IDA fixtures cover mixed locations, low scalar lanes, local type layouts and decompiler constants. Adapter tests isolate unavailable licenses and malformed results. UI tests simulate the form, chooser and timer APIs.
 
+- [Native timing](../benchmarks/README.md#native-ida-latency) validates every
+  timed answer on fixed x86 and x64 cases and excludes fixture setup.
 - **`tests/unit/`** (no IDA required) — every locator, the backward/forward
   engines' merge/widening/budget semantics, convention templates/inference/
   builder, post-processor chaining and end-to-end `ParamExtractor` scenarios

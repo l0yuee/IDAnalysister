@@ -1,0 +1,188 @@
+{
+  "suite": "extended",
+  "idanalysister": "1.0.0",
+  "python": "3.13.9",
+  "system": "Windows",
+  "schema_version": 1,
+  "counts": {
+    "total": 13,
+    "concrete": 12,
+    "correct": 12,
+    "false_concrete": 0,
+    "unknown": 1,
+    "symbolic": 0,
+    "missing": 0,
+    "expected_candidates": 14,
+    "covered_candidates": 14
+  },
+  "metrics": {
+    "precision": 1.0,
+    "resolution_rate": 0.9230769230769231,
+    "false_concrete_rate": 0.0,
+    "unknown_rate": 0.07692307692307693,
+    "candidate_coverage": 1.0,
+    "regression_count": null
+  },
+  "regressions": [],
+  "unexpected_candidates": [],
+  "samples": [
+    {
+      "key": "aliases/0",
+      "expected": [
+        "0x123abff"
+      ],
+      "status": "correct",
+      "actual": "0x123abff",
+      "candidates": [
+        "0x123abff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "aliases/1",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "correlated/0",
+      "expected": [
+        "0x200000001",
+        "0x400000003"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x200000001",
+        "0x400000003"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "pair/0",
+      "expected": [
+        "0x1000000007fffffff12345678"
+      ],
+      "status": "correct",
+      "actual": "0x1000000007fffffff12345678",
+      "candidates": [
+        "0x1000000007fffffff12345678"
+      ],
+      "reason": null
+    },
+    {
+      "key": "pop/0",
+      "expected": [
+        "0x1"
+      ],
+      "status": "correct",
+      "actual": "0x1",
+      "candidates": [
+        "0x1"
+      ],
+      "reason": null
+    },
+    {
+      "key": "pop/1",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "scattered/0",
+      "expected": [
+        "0x300000002000000010"
+      ],
+      "status": "correct",
+      "actual": "0x300000002000000010",
+      "candidates": [
+        "0x300000002000000010"
+      ],
+      "reason": null
+    },
+    {
+      "key": "swap/0",
+      "expected": [
+        "0xcdab"
+      ],
+      "status": "correct",
+      "actual": "0xcdab",
+      "candidates": [
+        "0xcdab"
+      ],
+      "reason": null
+    },
+    {
+      "key": "tail/0",
+      "expected": [
+        "0x2a"
+      ],
+      "status": "correct",
+      "actual": "0x2a",
+      "candidates": [
+        "0x2a"
+      ],
+      "reason": null
+    },
+    {
+      "key": "tail/1",
+      "expected": [
+        "0x2b"
+      ],
+      "status": "correct",
+      "actual": "0x2b",
+      "candidates": [
+        "0x2b"
+      ],
+      "reason": null
+    },
+    {
+      "key": "vector/0",
+      "expected": [
+        "0xabcdef"
+      ],
+      "status": "correct",
+      "actual": "0xabcdef",
+      "candidates": [
+        "0xabcdef"
+      ],
+      "reason": null
+    },
+    {
+      "key": "vector/1",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "wide/0",
+      "expected": [
+        "0x3100000042"
+      ],
+      "status": "correct",
+      "actual": "0x3100000042",
+      "candidates": [
+        "0x3100000042"
+      ],
+      "reason": null
+    }
+  ]
+}

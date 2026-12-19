@@ -139,14 +139,32 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     for mode, fields in (("summary", abi), ("return", origin), ("origin", dict(origin, index="1"))):
         assert dialogs.settings(mode, fields) == fields
     _, options = dialogs.filters({"caller_ea": hex(caller)})
-    assert options == {"caller_ea": caller}
+    assert options == {"caller_ea": caller, "raw": False}
+    _, options2 = dialogs.filters({"func_ea": hex(target), "evidence_level": "PROVEN", "raw": "Raw"})
+    assert options2 == {"func_ea": target, "evidence_level": "PROVEN", "raw": True}
     report = ex.extract_calls(target, CDECL, 2, trace=True).filter(**options)
-    owner = SimpleNamespace(task=None, extractor=ex, names={})
-    table = plugin._Results(owner, models.SiteRows(report))
+    owner = SimpleNamespace(task=None, extractor=ex, names={}, session=object())
+    table = plugin._Results(owner, plugin._RESULTS, models.SiteRows(report))
     table.revision = ex._sync_database()
-    assert len(table.commands) == 8
+    assert set(table.commands.values()) == {
+        "overview", "review", "inspect", "evidence", "branches", "row_origin", "preview", "filter",
+        "conflicts", "unknowns", "clear", "statistics", "again", "export", "single", "export_one",
+    }
     assert table.OnGetSize() == 2
     cells = table.OnGetLine(0)
     assert len(cells) == 7 and "caller_push_seq" in cells[1] and "0x1234" in cells[5]
     assert table.OnRefresh(0)[-1] == 0
+    for title, rows in (
+        (plugin._OVERVIEW, models.OverviewRows(report)),
+        (plugin._REVIEW, models.ReviewRows(report)),
+        (plugin._INSPECT, models.SiteRows(report)),
+    ):
+        view = plugin._Results(owner, title, rows)
+        view.revision = table.revision
+        assert view.OnGetSize() >= 1
+        assert len(view.OnGetLine(0)) == len(plugin._columns(title))
+        assert "caller_push_seq" in view.OnGetLine(0)[1]
+        assert "export_one" in view.commands.values()
+        owner.session = object()
+        assert "caller_push_seq" not in view.OnGetLine(0)[1]
     plugin._check_destination(Path("report.html"))

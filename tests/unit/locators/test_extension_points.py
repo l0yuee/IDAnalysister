@@ -66,3 +66,21 @@ def test_registering_a_locator_refreshes_cached_stack_aliases(port):
     assert resolver.resolve_memory(ESP, -4, FUNC + 12, 4) == Concrete(3)
     registry.register(CopyLocator())
     assert resolver.resolve_memory(ESP, -4, FUNC + 12, 4) == Concrete(7)
+
+
+def test_builtin_classification_is_independent_of_session_and_inherited_names(monkeypatch):
+    from idanalysister.locators import base
+
+    class CustomCopy(MovRegRegLocator):
+        pass
+
+    monkeypatch.setattr(base, "_builtin_types", ())
+    custom = CustomCopy()
+    assert custom.name == MovRegRegLocator.name
+    assert not base.is_builtin_locator(custom)
+    session = default_registry()
+    assert all(base.is_builtin_locator(item) for item in session.all())
+    session.register(custom, priority=10)
+    monkeypatch.setattr(base, "default_registry", lambda: None)
+    assert not base.is_builtin_locator(custom)
+    assert base.is_builtin_locator(MovRegRegLocator())

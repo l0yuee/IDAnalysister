@@ -14,9 +14,8 @@ from idanalysister import ParamExtractor
 from idanalysister.adapters.ida_port_impl import IdaPortImpl
 from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.conventions.templates import CDECL
-from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import OperandKind
-from idanalysister.core.values import Concrete, Unknown
+from idanalysister.core.values import Concrete
 
 pytestmark = pytest.mark.requires_ida
 
@@ -117,7 +116,7 @@ def test_argument_at_a_call_site_inside_a_loop_resolves(probe_functions):
     assert isinstance(value, Concrete), f"expected the pre-loop value to survive the back edge, got {value!r}"
 
 
-def test_partial_register_write_is_reported_as_unknown_not_stale(probe_functions):
+def test_partial_register_write_retains_only_unmodified_bits(probe_functions):
     # `mov eax, 0x11223344; mov al, 0x5A; push eax` — 0x11223344 is not the
     # value passed, and neither is 0x5A.
     extractor = ParamExtractor()
@@ -125,4 +124,4 @@ def test_partial_register_write_is_reported_as_unknown_not_stale(probe_functions
     sites = _sites_in(report, extractor.port, probe_functions["caller_partial_reg"])
     assert len(sites) == 1
     value = sites[0].argument(0).raw_value
-    assert isinstance(value, Unknown) and value.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
+    assert value == Concrete(0x1122335A)

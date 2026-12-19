@@ -4,7 +4,7 @@ import pytest
 
 from benchmarks.compiler_matrix import score_calls
 from benchmarks.scoring import evaluate
-from idanalysister import CDECL, ParamExtractor
+from idanalysister import CDECL, ArgPart, ConventionBuilder, ParamExtractor
 
 from .conftest import function_ea, open_fixture
 
@@ -29,3 +29,34 @@ def test_real_direct_calls_and_missing_observation():
         assert after["counts"]["missing"] == 2
         assert after["metrics"]["resolution_rate"] == 0.5
         assert [r["key"] for r in after["regressions"]] == ["right_caller/0", "right_caller/1"]
+
+
+def test_split_argument_oracle_keeps_full_integer_width_in_a_real_database():
+    fixtures = (
+        ("pair32", ConventionBuilder().reg_pair(0, "eax", "edx").build(), 0x7654321001234567),
+        (
+            "mixed32",
+            ConventionBuilder().split(0, ArgPart(0, 4, reg_name="eax"), ArgPart(4, 4, stack_offset=0)).build(),
+            0x22334455AABBCCDD,
+        ),
+        (
+            "scattered32",
+            ConventionBuilder()
+            .split(
+                0, ArgPart(0, 4, reg_name="eax"), ArgPart(4, 4, reg_name="edx"), ArgPart(8, 4, reg_name="ecx")
+            )
+            .build(),
+            0x30000000200000001,
+        ),
+    )
+    with open_fixture("abi32"), ParamExtractor() as extractor:
+        for target, convention, oracle in fixtures:
+            name = target.replace("32", "_caller32")
+            observed = score_calls(
+                extractor, function_ea(target), convention, {function_ea(name): name}, {name: ((oracle,),)}
+            )
+            result = evaluate({name + "/0": (oracle,)}, observed)
+            assert result["counts"]["correct"] == 1
+            assert result["samples"][0]["actual"] == hex(oracle)
+            assert result["metrics"]["candidate_coverage"] == 1
+            assert not result["unexpected_candidates"]

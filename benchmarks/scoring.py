@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from idanalysister import ArgumentResult, Concrete, MemoryRef, Unknown
+from idanalysister import ArgumentResult, Concrete, MemoryRef, Unknown, ValueKind
 
 # A sample names one argument of one static call site. Its oracle is the
 # complete set of possible integers, including both sides of a branch.
@@ -27,9 +27,21 @@ def _values(numbers, *, allow_empty=False) -> tuple[str, ...]:
 
 
 def _unwrap(value):
-    while isinstance(value, MemoryRef):
+    for _ in range(64):
+        if not isinstance(value, MemoryRef):
+            return value
         value = value.value
+    if isinstance(value, MemoryRef):
+        raise ValueError("invalid or excessively nested memory reference")
     return value
+
+
+def _integer(value) -> bool:
+    return (
+        isinstance(value, Concrete)
+        and value.kind in (ValueKind.INT, ValueKind.POINTER)
+        and type(value.value) is int
+    )
 
 
 @dataclass(frozen=True)
@@ -67,7 +79,7 @@ def _score(key: str, values: tuple[int, ...], arg: ArgumentResult | None) -> _Sa
     if isinstance(raw, Concrete):
         # A singleton chosen from two valid alternatives is still a false
         # assertion of certainty. A float or bool is not a raw integer.
-        actual = hex(raw.value) if type(raw.value) is int else None
+        actual = hex(raw.value) if _integer(raw) else None
         status = "correct" if (actual,) == expected else "false_concrete"
     elif isinstance(raw, Unknown):
         status = "unknown"
@@ -77,7 +89,7 @@ def _score(key: str, values: tuple[int, ...], arg: ArgumentResult | None) -> _Sa
     seen = set()
     for candidate in arg.candidates:
         item = _unwrap(candidate.value)
-        if isinstance(item, Concrete) and type(item.value) is int:
+        if _integer(item):
             seen.add(item.value)
     return _Sample(key, expected, status, actual, _values(tuple(seen), allow_empty=True), reason)
 
@@ -131,9 +143,12 @@ def _baseline(data: dict) -> dict[str, _Sample]:
     return rows
 
 
-def _regressions(current: dict[str, _Sample], baseline: dict) -> list[dict]:
+def _regressions(current: dict[str, _Sample], baseline: dict, require_full_baseline: bool) -> list[dict]:
+    previous = _baseline(baseline)
+    if require_full_baseline and current.keys() - previous.keys():
+        raise ValueError("incomplete baseline for the selected suite")
     changes = []
-    for key, old in sorted(_baseline(baseline).items()):
+    for key, old in sorted(previous.items()):
         row = current.get(key)
         if row is None:
             reasons = ["removed"]
@@ -147,8 +162,12 @@ def _regressions(current: dict[str, _Sample], baseline: dict) -> list[dict]:
                 reasons.append("new_false_concrete")
             if old.status == "correct" and row.status != "correct":
                 reasons.append("lost_correct")
+            if old.status == "symbolic" and row.status == "unknown":
+                reasons.append("lost_symbolic")
             if old.hits - row.hits:
                 reasons.append("lost_candidate")
+            if set(row.candidates).difference(row.expected, old.candidates):
+                reasons.append("new_unexpected_candidate")
         if reasons:
             changes.append(
                 {"key": key, "before": old.status, "after": row.status if row else None, "reasons": reasons}
@@ -156,7 +175,13 @@ def _regressions(current: dict[str, _Sample], baseline: dict) -> list[dict]:
     return changes
 
 
-def evaluate(expected: Oracle, observed: Mapping[str, ArgumentResult], *, baseline: dict | None = None) -> dict:
+def evaluate(
+    expected: Oracle,
+    observed: Mapping[str, ArgumentResult],
+    *,
+    baseline: dict | None = None,
+    require_full_baseline: bool = False,
+) -> dict:
     """Compute rates over the oracle, even for unrecognized calls and absent arguments.
 
     Use an explicit empty tuple of candidates when evidence is disabled. The
@@ -170,7 +195,7 @@ def evaluate(expected: Oracle, observed: Mapping[str, ArgumentResult], *, baseli
     total = len(samples)
     hits = sum(len(s.hits) for s in samples.values())
     alternatives = sum(len(s.expected) for s in samples.values())
-    regressions = _regressions(samples, baseline) if baseline is not None else []
+    regressions = _regressions(samples, baseline, require_full_baseline) if baseline is not None else []
     return {
         "schema_version": 1,
         "counts": {
@@ -189,5 +214,10 @@ def evaluate(expected: Oracle, observed: Mapping[str, ArgumentResult], *, baseli
             "regression_count": len(regressions) if baseline is not None else None,
         },
         "regressions": regressions,
+        "unexpected_candidates": [
+            {"key": key, "values": sorted(extra)}
+            for key, sample in sorted(samples.items())
+            if (extra := set(sample.candidates).difference(sample.expected))
+        ],
         "samples": [samples[key].record() for key in sorted(samples)],
     }

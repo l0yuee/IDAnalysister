@@ -277,3 +277,80 @@ def test_origin_rows_show_each_source_and_keep_incomplete_values_visible():
     assert models.Detail(14, "Path 2", "LOOP_NON_CONVERGENT") in rows
     empty = OriginResult(10, None, failure, (), complete=False, truncated=False)
     assert [row.kind for row in models.origins(empty)] == ["Return", "Coverage"]
+
+
+def test_overview_compacts_multiple_arguments_and_preserves_sparse_indices():
+    unknown = Unknown(UnknownReason.DIVERGENT_PATHS)
+    alternatives = ArgumentTrace((), (), (Candidate(Concrete(3)), Candidate(Concrete(8))), is_complete=True)
+    args = (
+        ArgumentResult(0, unknown, unknown, trace=alternatives),
+        ArgumentResult(2, Concrete(5), Concrete("x" * 400)),
+        ArgumentResult(4, Concrete(9), Concrete(10)),
+        ArgumentResult(5, Concrete(0), Concrete(0)),
+    )
+    report = ExtractionReport(0x400, (CallSiteResult(16, 0x400, args), CallSiteResult(32, 0x400, ())))
+    rows = models.OverviewRows(report)
+    assert len(rows) == 2
+    assert rows.at(0) == (report.call_sites[0], None)
+    cells = rows.cells(0, models.address)
+    assert cells[:4] == ["0x10", "", "0x400", "partially resolved"]
+    assert "alternatives" in cells[5]
+    assert cells[6] == cells[8] == "—"
+    assert len(cells[7]) == 257 and cells[7].endswith("…")
+    assert cells[-1] == "+2"
+    assert rows.cells(1, models.address)[3:] == ["empty", "", "—", "—", "—", "—", ""]
+    for invalid in (-1, 2):
+        with pytest.raises(IndexError):
+            rows.at(invalid)
+
+
+def test_deep_or_cyclic_memory_refs_stop_before_rendering():
+    slot = MemoryRef(0x1100, Concrete(10))
+    assert models.display(MemoryRef(0x1200, slot)) == "[0x1200] → [0x1100] → 0xa"
+    assert models.display(MemoryRef(-1, Concrete(10))) == "Invalid memory reference"
+    object.__setattr__(slot, "value", slot)
+    assert models.display(slot) == "Invalid memory reference"
+
+
+def test_review_omits_proven_arguments_and_retains_multi_path_context():
+    unknown = Unknown(UnknownReason.DIVERGENT_PATHS)
+    candidates = ArgumentTrace((), (), (Candidate(Concrete(3)), Candidate(Concrete(5))), is_complete=True)
+    incomplete = ArgumentTrace((), (), (), truncated=True)
+    complete = ArgumentTrace((), (), (Candidate(Concrete(2)),), is_complete=True)
+    args = (
+        ArgumentResult(0, Concrete(2), Concrete(2), trace=complete),
+        ArgumentResult(1, unknown, unknown, trace=candidates),
+        ArgumentResult(2, Concrete(5), Concrete(5), trace=incomplete),
+    )
+    report = ExtractionReport(42, (CallSiteResult(10, 42, args),))
+    review = models.ReviewRows(report)
+    assert len(review) == 2
+    assert review.cells(0, models.address)[-1] == "2 candidates"
+    assert review.cells(1, models.address)[-1] == "Trace truncated"
+
+
+def test_review_prioritizes_conflicts_and_keeps_order_within_reason():
+    conflict = Unknown(UnknownReason.ENGINE_CONFLICT)
+    missing = Unknown(UnknownReason.NO_DEFINITION_FOUND)
+    trace = ArgumentTrace((), ("static_memory_snapshot",), (Candidate(Concrete(2)),), is_complete=True)
+    uncertain = ArgumentResult(0, Concrete(2), Concrete(2), trace=trace)
+    issue = ArgumentResult(1, missing, missing)
+    compare = EngineComparison(Concrete(42), Concrete(43))
+    disagreement = ArgumentResult(2, conflict, conflict, comparison=compare)
+    first = CallSiteResult(8, 0xF, (uncertain, issue), 0)
+    second = CallSiteResult(9, 0xF, (issue, disagreement))
+    report = ExtractionReport(0xF, (first, second))
+    rows = models.ReviewRows(report)
+    assert len(rows) == 4
+    assert rows.at(0) == (second, disagreement, "CONFLICT")
+    cells = rows.cells(0, models.address)
+    assert cells[:5] == ["0x9", "", "0xf", "arg2", "CONFLICT"]
+    assert cells[-1] == "Instructions 0x2a · Hex-Rays 0x2b"
+    assert rows.at(1)[:2] == (first, issue)
+    assert rows.at(2)[:2] == (second, issue)
+    assert rows.cells(3, models.address)[-1] == "static_memory_snapshot"
+    assert "1 conflict" in models.OverviewRows(report).cells(1, models.address)[4]
+    assert rows.cells(1, models.address)[-1] == "raw"
+    for invalid in (-1, 4):
+        with pytest.raises(IndexError):
+            rows.at(invalid)

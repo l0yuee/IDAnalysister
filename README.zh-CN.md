@@ -8,7 +8,31 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 0.6.0 新功能
+## 1.0.0 新功能
+
+**哪些参数还需要复核？** 在打开的 x86 数据库中，将下面的目标地址、调用约定和参数个数换成实际值。示例自动收集证据，在反编译器可用时比较两个引擎，并列出有多个候选或引擎结论冲突的参数。
+
+```python
+from idanalysister import FASTCALL, EvidenceLevel, ParamExtractor
+
+with ParamExtractor(analysis_mode="exploratory", engine_mode="compare") as ex:
+    report = ex.extract_calls(0x402000, convention=FASTCALL, num_args=2)
+
+print(report.statistics().evidence_levels)
+for site in report.filter(evidence_level=EvidenceLevel.MULTIPLE).call_sites:
+    for arg in site.arguments:
+        if arg.evidence_level is EvidenceLevel.MULTIPLE:
+            print(hex(site.call_ea), arg.index, arg.comparison, arg.candidates)
+report.export_json("review.json")
+```
+
+- [查看证据并选择分析策略](document/user_manual.zh-CN.md#318-证据等级与分析策略)。默认沿用均衡模式，关闭追踪。严格模式会将依赖未验证假设的答案标记为未知。
+- [检查公开 API 和运行环境](document/compatibility.zh-CN.md)。包顶层与 `idanalysister.extensions` 提供 1.x 稳定接口，报告沿用第 1 版数据格式。
+- [复用扩展包](document/extensions.zh-CN.md)，按会话组合指令定位器、参数处理器和调用约定。
+- [打开 IDA 复核列表](document/ui.zh-CN.md)，从总览比较调用点，展开单次调用并单独导出。
+- [复现准确率和性能评测](benchmarks/README.zh-CN.md)。自建编译器样本的 216 个参数中，179 个正确常量、27 个未知值、10 个符号值，未出现错误常量。该结果只覆盖本次整数样本。
+
+## 0.6.0 类型与结果验证
 
 现在可以逐个参数比较指令引擎和 Hex-Rays 的结果，解释复杂类型，还能用一个参数决定另一个参数的读取长度。下面的 x86 fastcall 示例中，ECX 指向缓冲区，EDX 保存字节数。请将调用地址替换为当前数据库中的实际地址。
 

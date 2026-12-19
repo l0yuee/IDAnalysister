@@ -26,6 +26,7 @@
    - [3.15 IDA 原生插件](#315-ida-原生插件)
    - [3.16 跨函数追溯参数和返回值](#316-跨函数追溯参数和返回值)
    - [3.17 类型解释与双引擎比较](#317-类型解释与双引擎比较)
+   - [3.18 证据等级与分析策略](#318-证据等级与分析策略)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -758,6 +759,55 @@ site.export_json("verified.json")
 ### 评估准确率
 
 在源码根目录运行 `python -m benchmarks.accuracy --json > baseline.json`，改动后执行 `python -m benchmarks.accuracy --baseline baseline.json --fail-on-regression`。有 IDA 环境时可加 `--suite compiled` 比较编译器配置。[评测指南](../benchmarks/README.zh-CN.md)说明各项分母、缺失构建、错误常量、未知值、符号值和候选覆盖率的含义。当前样本只对原始整数参数评分。
+
+## 3.18 证据等级与分析策略
+
+以下示例针对有两个参数的 x86 fastcall 函数。请替换入口地址。提取器关闭后仍可查询报告，导出的 JSON 保留所有已观察到的调用。
+
+```python
+from idanalysister import FASTCALL, EvidenceLevel, ParamExtractor
+
+with ParamExtractor(analysis_mode="exploratory", engine_mode="compare") as ex:
+    report = ex.extract_calls(0x402000, convention=FASTCALL, num_args=2)
+
+print(report.statistics().evidence_levels)
+for site in report.filter(evidence_level=EvidenceLevel.MULTIPLE).call_sites:
+    for arg in site.arguments:
+        if arg.evidence_level is EvidenceLevel.MULTIPLE:
+            print(hex(site.call_ea), arg.index, arg.comparison, arg.candidates)
+report.export_json("review.json")
+```
+
+### 选择策略
+
+构造提取器时，可为 `analysis_mode` 传入 `AnalysisMode` 成员或对应的小写字符串。策略作用于单调用、调用者列表和批次。函数内正向追踪、摘要和来源追溯仍使用各自的完整性规则。
+
+| 模式 | 行为 |
+|---|---|
+| `balanced` | 沿用 0.6 默认行为。传入 `trace=True` 才收集证据和候选。未追踪的具体值归为 `PARTIAL`。 |
+| `exploratory` | 自动追踪并在预算内收集候选。候选不会覆盖主分析结果。 |
+| `strict` | 自动追踪。已知输入必须有完整、未截断、只有一个候选且无已记录假设的证据。解释完成后再次检查。 |
+
+严格模式拒绝采信的答案带有 `UnknownReason.UNVERIFIED_EVIDENCE`，追踪仍保留候选。若只有解释过程依赖假设，仍可查看原始值。例如已知指针可以保留，从静态字节读取的字符串会被标为未知。长度参数未通过检查时不会据此读取缓冲区。引擎冲突优先保留为 `ENGINE_CONFLICT`。
+
+`engine_mode` 独立控制引擎选择，见 §3.17。若只有 Hex-Rays 给出答案，追踪记录 `decompiler_only`。未解码的引用、推测的调用约定、不完整的别名信息、静态快照读取、自定义定位器或处理器也可能引入假设。查看 `arg.assumptions` 可获取具体代码。缓冲区解释会继承长度参数原始值所依赖的假设。
+
+### 解读证据等级
+
+| EvidenceLevel | 含义 |
+|---|---|
+| `MULTIPLE` | 两个引擎结论冲突，或恢复出多个候选。请检查双方结果和相关路径。 |
+| `SYMBOLIC` | 结果描述符号关系或发生改动的内存区域。 |
+| `ASSUMPTION_BASED` | 结果依赖已记录的假设或仅有反编译器给出答案。严格模式可能已将其标为未知。 |
+| `PARTIAL` | 覆盖不完整、未启用追踪，或解释失败但仍有原始值或部分候选。 |
+| `UNKNOWN` | 未能得到可用答案或候选，需检查诊断信息。 |
+| `PROVEN` | 在当前模型内，具体答案具备完整、唯一、未截断的指令证据，且无已记录的假设。 |
+
+即使标为 `PROVEN`，结论仍受所给调用约定、数据库可见的代码与控制流、已实现指令语义的约束。证据等级不代表统计置信度。可用 `arg.is_known` 判断是否有已知的处理结果。即使筛选原始值，证据等级仍描述整个参数的分析结果。
+
+用 `report.filter(func_ea=0x402000, arg_index=0, evidence_level="PARTIAL")` 筛选调用，用 `report.statistics().evidence_levels` 按参数统计。JSON 和 CSV 均提供 `evidence_level`，HTML 在来源旁显示等级。在[原生界面](ui.zh-CN.md)中，选择 **Review arguments** 可查看需要复核的参数，选择 **Show call overview** 可对照多个调用点。
+
+另见[运行环境与 API 兼容性](compatibility.zh-CN.md)、[按会话使用扩展包](extensions.zh-CN.md)及[评测复现指南](../benchmarks/README.zh-CN.md)。
 
 ## 4. 逐模块参考
 

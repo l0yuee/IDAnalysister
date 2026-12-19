@@ -33,6 +33,7 @@ from idanalysister.core.values import (
 from idanalysister.interproc.models import CallRelation, FunctionSummary, Transform, ValueRelation
 from idanalysister.interproc.origins import OriginPath, OriginResult, OriginStep
 from idanalysister.typespec import AggregateValue
+from idanalysister.version import REPORT_SCHEMA_VERSION
 
 _Result = (
     ExtractionReport | BatchReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
@@ -322,6 +323,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             **({"type_name": _text(result.type_name)} if result.type_name is not None else {}),
             "source": _text(result.source),
             "is_known": result.is_known,
+            "evidence_level": result.evidence_level.value,
             "trace": _trace(result.trace),
         }
     if type(result) is CallSiteResult:
@@ -359,7 +361,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
 
 def to_dict(result: _Result) -> dict:
     """Snapshot a result. The root identifies its type and JSON schema version."""
-    return {"schema_version": 1, **_result(result)}
+    return {"schema_version": REPORT_SCHEMA_VERSION, **_result(result)}
 
 
 def to_json(result: _Result, *, indent: int | None = 2) -> str:

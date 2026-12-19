@@ -22,10 +22,16 @@ from idanalysister import (
     ParamExtractor,
     Unknown,
     UnknownReason,
+    ValueKind,
 )
 from idanalysister.adapters.fake_port import FakeIdaPort
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
+
+if __package__:
+    from .comparison import CONFIGURATIONS, compare, read_baseline, runtime
+else:
+    from comparison import CONFIGURATIONS, compare, read_baseline, runtime
 
 CALLER = 0x401000
 TARGET = 0x601000
@@ -94,14 +100,28 @@ def _fixture(case: str, batch_size: int) -> tuple[CountingPort, tuple[int, ...]]
     return port, calls
 
 
+def _integer(value):
+    if type(value) is Concrete and value.kind is ValueKind.INT and type(value.value) is int:
+        return value.value
+    return None
+
+
 def _check(case: str, calls: tuple[int, ...], trace: bool, result: CallSiteResult | ExtractionReport):
     # Explicit checks also protect benchmark runs under python -O.
     sites = result.call_sites if isinstance(result, ExtractionReport) else (result,)
-    if tuple(site.call_ea for site in sites) != calls:
+    if isinstance(result, ExtractionReport) and result.cancelled:
+        raise RuntimeError(f"{case}: incomplete extraction")
+    if any(type(site.call_ea) is not int for site in sites) or tuple(site.call_ea for site in sites) != calls:
         raise RuntimeError(f"{case}: unexpected call sites")
     for i, site in enumerate(sites, 1):
         arg = site.argument(0)
-        if site.func_ea != TARGET or arg is None:
+        if (
+            type(site.func_ea) is not int
+            or site.func_ea != TARGET
+            or arg is None
+            or type(arg.index) is not int
+            or len(site.arguments) != 1
+        ):
             raise RuntimeError(f"{case}: unexpected target or missing argument")
         if (arg.trace is not None) != trace:
             raise RuntimeError(f"{case}: unexpected tracing mode")
@@ -110,10 +130,12 @@ def _check(case: str, calls: tuple[int, ...], trace: bool, result: CallSiteResul
             if not isinstance(raw, Unknown) or raw.reason != UnknownReason.DIVERGENT_PATHS:
                 raise RuntimeError("branch: expected conflicting definitions")
             if trace and (
-                not arg.is_complete or {c.value for c in arg.candidates} != {Concrete(1), Concrete(2)}
+                not arg.is_complete
+                or len(arg.candidates) != 2
+                or {_integer(c.value) for c in arg.candidates} != {1, 2}
             ):
                 raise RuntimeError("branch: incorrect candidates")
-        elif raw != Concrete(i):
+        elif _integer(raw) != i:
             raise RuntimeError(f"{case}: expected {i}, got {raw!r}")
         if trace and not any(step.kind == "definition" for step in arg.evidence):
             raise RuntimeError(f"{case}: missing definition evidence")
@@ -211,6 +233,10 @@ def benchmark(iterations: int = 100, batch_size: int = 32) -> dict:
             "Benchmark requires this checkout. Use python -m benchmarks.run from the repository root."
         )
     return {
+        "schema_version": 1,
+        "suite": "performance",
+        "workload": "calls-v1",
+        "runtime": runtime(),
         "idanalysister": tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"],
         "adapter": "FakeIdaPort",
         "python": platform.python_version(),
@@ -218,10 +244,7 @@ def benchmark(iterations: int = 100, batch_size: int = 32) -> dict:
         "iterations": iterations,
         "batch_size": batch_size,
         "results": [
-            _measure(case, cache, trace, iterations, batch_size)
-            for case in ("single", "branch", "batch")
-            for cache in ("cold", "warm")
-            for trace in (False, True)
+            _measure(case, cache, trace, iterations, batch_size) for case, cache, trace in CONFIGURATIONS
         ],
     }
 
@@ -231,13 +254,40 @@ def main(argv=None):
     parser.add_argument("--iterations", type=int, default=100, help="timed queries per case (default 100)")
     parser.add_argument("--batch-size", type=int, default=32, help="sites per batch query (default 32)")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    parser.add_argument("--baseline", type=Path, help="performance report from a comparable environment")
+    parser.add_argument("--max-slowdown-pct", type=float, help="maximum P95 increase vs baseline (default 20)")
+    parser.add_argument(
+        "--fail-on-regression", action="store_true", help="exit 1 if a relative limit is exceeded"
+    )
+    parser.add_argument("--max-p95-ms", type=float, help="exit 1 if any row exceeds this absolute P95 in ms")
     args = parser.parse_args(argv)
     if args.iterations < 1 or args.batch_size < 1:
         parser.error("iterations and batch size must be positive")
-    report = benchmark(args.iterations, args.batch_size)
+    if not args.baseline and (args.max_slowdown_pct is not None or args.fail_on_regression):
+        parser.error("--max-slowdown-pct and --fail-on-regression require --baseline")
+    try:
+        baseline = read_baseline(args.baseline) if args.baseline else None
+        report = benchmark(args.iterations, args.batch_size)
+        if baseline is not None or args.max_p95_ms is not None:
+            report["comparison"] = compare(
+                report,
+                baseline,
+                max_slowdown_pct=20 if args.max_slowdown_pct is None else args.max_slowdown_pct,
+                max_p95_ms=args.max_p95_ms,
+            )
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     if args.json:
-        print(json.dumps(report, indent=2))
-        return
+        print(json.dumps(report, indent=2, allow_nan=False))
+    else:
+        _show(report)
+    delta = report.get("comparison", {})
+    if delta.get("over_budget_count") or (args.fail_on_regression and delta["regression_count"]):
+        return 1
+    return 0
+
+
+def _show(report):
     print(
         (
             "IDAnalysister {idanalysister} / {adapter} / Python {python} / {system} / "
@@ -257,7 +307,24 @@ def main(argv=None):
             f"{row['instruction_hit_rate']:8.1%}" if row["instruction_hit_rate"] is not None else "     n/a",
             f"{row['peak_python_bytes']:11}" if row["peak_python_bytes"] is not None else "        n/a",
         )
+    if delta := report.get("comparison"):
+        print("P95 regressions", delta["regression_count"], "over budget", delta["over_budget_count"])
+        for row in delta["rows"]:
+            if row["regressed"] or row["over_budget"]:
+                change = row["change_pct"]
+                print(
+                    row["case"],
+                    row["cache"],
+                    "trace",
+                    row["trace"],
+                    "p95_ms",
+                    row["p95_ms"],
+                    "change_pct",
+                    f"{change:+.3f}" if change is not None else "n/a",
+                    "regression" if row["regressed"] else "",
+                    "over budget" if row["over_budget"] else "",
+                )
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

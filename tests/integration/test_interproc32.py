@@ -131,7 +131,7 @@ def test_real_native_summary_and_origin_choosers(extractor, signatures):
     summary = extractor.summarize_function(function_ea("reorder"), signatures=signatures)
     origin = extractor.trace_origin(inner, 0, signatures=signatures)
     returned = extractor.trace_return(outer, signatures=signatures)
-    owner = SimpleNamespace(tables={}, extractor=extractor)
+    owner = SimpleNamespace(tables={}, extractor=extractor, session=object())
     for title, rows, label in (
         (plugin._SUMMARY, models.function_summary(summary, ida_idp.get_reg_name), "Wrapper target"),
         (plugin._ORIGIN, models.origins(origin), "Path 2"),

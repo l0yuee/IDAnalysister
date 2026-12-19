@@ -14,6 +14,7 @@ import pytest
 
 import idanalysister.ui as package
 from idanalysister import Concrete, DataType, ParamExtractor
+from idanalysister.adapters import hexrays_backend
 from idanalysister.adapters.fake_port import FakeIdaPort
 from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -239,8 +240,6 @@ def test_single_call_then_evidence_navigation_preview_and_abi_rerun(runtime, app
 
 
 def test_compare_form_filter_statistics_and_conflict_evidence(runtime, app, monkeypatch):
-    from idanalysister.adapters import hexrays_backend
-
     module, ui = runtime
     resolver = Mock(return_value={0: Concrete(10)})
     monkeypatch.setattr(hexrays_backend, "available", lambda: True)
@@ -285,8 +284,6 @@ def test_compare_form_filter_statistics_and_conflict_evidence(runtime, app, monk
 
 
 def test_compare_single_call_without_hexrays_and_change_engine_on_rerun(runtime, app, monkeypatch):
-    from idanalysister.adapters import hexrays_backend
-
     module, ui = runtime
     monkeypatch.setattr(hexrays_backend, "available", lambda: False)
     ui.Form.pending.extend([dict(abi="cdecl", count="1", types="0:u8", engine="compare"), dict(engine="raw")])
@@ -822,3 +819,319 @@ def test_reentrant_action_cannot_replace_snapshot_during_export(runtime, forward
     assert table.snapshot.call_ea == 0x1005
     assert json.loads(path.read_text(encoding="utf-8")) == table.snapshot.to_dict()
     ui.warning.assert_not_called()
+
+
+def _callers(runtime, app, **overrides):
+    module, ui = runtime
+    ui.Form.pending.append({"abi": "cdecl", "count": "1", **overrides})
+    app.dispatch("function", 0x2000)
+    while app.task:
+        app.task.tick()
+    ui.warning.assert_not_called()
+    return app.tables[module._RESULTS]
+
+
+def test_overview_call_detail_and_navigation_remain_aligned_with_selection(runtime, app):
+    module, ui = runtime
+    args = _callers(runtime, app, count="5")
+    assert args.OnGetSize() == 10
+    args.command("Show call overview")
+    overview = app.tables[module._OVERVIEW]
+    assert overview.OnGetSize() == 2
+    assert len(overview.OnGetLine(1)) == len(overview.cols)
+    assert overview.OnGetLine(1)[5] == "0xb"
+    assert overview.OnGetLine(1)[-1] == "+1"
+    overview.OnSelectLine(1)
+    ui.jumpto.assert_called_once_with(0x1105)
+    overview.command("Inspect this call", 1)
+    selected = app.tables[module._INSPECT]
+    assert selected.OnGetSize() == 5
+    assert all(selected.OnGetLine(n)[0] == "0x1105" for n in range(5))
+    assert selected.OnGetLine(4)[4] == "arg4"
+    selected.command("Evidence and alternatives", 4)
+    details = app.tables[module._DETAILS]
+    assert "arg4" in details.OnGetLine(0)[2]
+    assert any(event.kind == "Evidence level" for event in details.rows)
+    overview.command("Review arguments")
+    review = app.tables[module._REVIEW]
+    assert review.OnGetSize() >= 8 and review.OnGetLine(0)[0] == "0x1005"
+    ui.Form.pending.append({"caller_ea": "1100"})
+    overview.command("Filter calls…")
+    assert args.OnGetSize() == 5 and overview.OnGetSize() == 1
+    assert review.OnGetLine(0)[0] == "0x1105"
+    assert module._DETAILS not in app.tables and module._INSPECT not in app.tables
+    assert details.OnGetLine(999) == ["", "", ""]
+    assert overview.OnGetLine(1) == [""] * len(overview.cols)
+    selected.command("Evidence and alternatives")
+    assert module._DETAILS not in app.tables
+    args.command("Clear filter")
+    assert overview.OnGetSize() == 2 and app.current is app.report
+    ui.warning.assert_not_called()
+
+
+def test_review_conflict_and_shortcuts_operate_on_original_report(runtime, app, monkeypatch):
+    module, ui = runtime
+    resolve = Mock(return_value={0: Concrete(10)})
+    monkeypatch.setattr(hexrays_backend, "available", lambda: True)
+    monkeypatch.setattr(hexrays_backend, "HexraysBackend", lambda: NS(resolve_call_args=resolve))
+    args = _callers(runtime, app, engine="compare")
+    args.command("Review arguments")
+    review = app.tables[module._REVIEW]
+    row = review.OnGetLine(0)
+    assert row[0] == "0x1105" and row[4] == "CONFLICT"
+    assert "0xb" in row[6] and "0xa" in row[6]
+    review.command("Evidence and alternatives")
+    assert any(
+        event.kind == "Comparison" and event.text == "conflict" for event in app.tables[module._DETAILS].rows
+    )
+    ui.Form.pending.append({"caller_ea": "1000"})
+    args.command("Filter calls…")
+    assert args.OnGetLine(0)[0] == "0x1005"
+    args.command("Show conflicts only")
+    assert args.OnGetSize() == 1 and args.OnGetLine(0)[0] == "0x1105"
+    args.command("Show unknowns only")
+    assert app.filters == {"kind": "unknown"}
+    assert args.OnGetSize() == 1 and args.OnGetLine(0)[0] == "0x1105"
+    args.command("Statistics")
+    assert "Evidence · " in ui.info.call_args.args[0]
+    assert resolve.call_count == 2
+    ui.warning.assert_not_called()
+
+
+def test_filter_by_evidence_and_raw_inputs(runtime, app):
+    module, ui = runtime
+    app.extractor = module.ParamExtractor()
+    app.extractor.port.set_memory(11, b"A\0")
+    table = _callers(runtime, app, types="0:utf8")
+    issue = app.current.call_sites[0].argument(0)
+    ui.Form.pending.append(dict(evidence_level=issue.evidence_level.name, kind="unknown", func_ea="2000"))
+    table.command("Filter calls…")
+    assert table.OnGetSize() == 1 and table.OnGetLine(0)[0] == "0x1005"
+    ui.Form.pending.append(dict(evidence_level="Any", kind="concrete", raw="Raw"))
+    table.command("Filter calls…")
+    assert table.OnGetSize() == 2
+    table.command("Show conflicts only")
+    assert "No matching" in ui.warning.call_args.args[0] and table.OnGetSize() == 2
+
+
+@pytest.mark.parametrize("ext", ["json", "csv", "html"])
+def test_export_one_call_preserves_every_argument_and_excludes_other_calls(runtime, app, tmp_path, ext):
+    module, ui = runtime
+    table = _callers(runtime, app, count="2")
+    table.command("Show call overview")
+    overview = app.tables[module._OVERVIEW]
+    path = tmp_path / f"one.{ext}"
+    ui.ask_file.return_value = str(path)
+    overview.command("Export this call…", 1)
+    data = path.read_text(encoding="utf-8")
+    assert "1105" in data and "1005" not in data
+    if ext == "json":
+        saved = json.loads(data)
+        assert saved["type"] == "ExtractionReport"
+        assert len(saved["call_sites"][0]["arguments"]) == 2
+    assert app.current.call_count == 2
+    ui.warning.assert_not_called()
+
+
+def test_select_one_call_for_reanalysis_cancel_then_change_type(runtime, app):
+    module, ui = runtime
+    table = _callers(runtime, app, types="0:int")
+    before = app.current
+    ui.Form.pending.extend([None, dict(types="0:hex")])
+    table.command("Analyze this call…", 1)
+    assert app.current is before
+    table.command("Analyze this call…", 1)
+    assert app.request[:2] == ("call", 0x1105)
+    assert app.request[2]["target"] == "0x2000"
+    assert table.OnGetSize() == 1 and table.OnGetLine(0)[6] == "'0xb'"
+    ui.warning.assert_not_called()
+
+
+def test_origin_from_argument_uses_selected_index_and_leaves_the_report_open(runtime, forwarding):
+    module, ui = runtime
+    app = forwarding
+    table = _callers(runtime, app, count="2")
+    report = app.current
+    ui.Form.pending.append({})
+    table.command("Trace argument origin…", 3)
+    origin = app.tables[module._ORIGIN].snapshot
+    assert origin.call_ea == 0x1105 and origin.arg_index == 1
+    assert app.current is report
+    ui.warning.assert_not_called()
+
+
+def test_no_arguments_and_no_review_candidates(runtime, app):
+    module, ui = runtime
+    table = _callers(runtime, app, count="0")
+    table.command("Review arguments")
+    assert "No arguments" in ui.info.call_args.args[0] and module._REVIEW not in app.tables
+    table.command("Trace argument origin…")
+    assert "no arguments" in ui.warning.call_args.args[0]
+
+
+def test_filter_race_and_stale_snapshot_do_not_reuse_addresses(runtime, app, monkeypatch):
+    module, ui = runtime
+    args = _callers(runtime, app)
+    args.command("Show call overview")
+    overview = app.tables[module._OVERVIEW]
+    old = app.current
+
+    def change(*args):
+        app.extractor.port.set_memory(0x4000, b"changed")
+        return {}, {"caller_ea": 0x1100}
+
+    monkeypatch.setattr(module.dialogs, "filters", change)
+    overview.command("Filter calls…")
+    assert app.current is old and "Database changed" in ui.warning.call_args.args[0]
+    overview.command("Inspect this call")
+    assert module._INSPECT not in app.tables
+    overview.command("Export this call…")
+    ui.ask_file.assert_not_called()
+    app.hooks.database_closed()
+    # Reopening the same EA in a new session must not reattach the old view.
+    ui.Form.pending.append(dict(abi="cdecl", count="1"))
+    app.dispatch("call", 0x1005)
+    assert overview.OnGetLine(0)[1] == "0x1000"
+    overview.OnSelectLine(0)
+    ui.jumpto.assert_not_called()
+
+
+def test_selected_export_aborts_if_window_closes(runtime, app, tmp_path):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    table.command("Inspect this call")
+    selected = app.tables[module._INSPECT]
+    path = tmp_path / "keep.csv"
+    path.write_bytes(b"keep")
+
+    def close(*args):
+        selected.Close()
+        return str(path)
+
+    ui.ask_file.side_effect = close
+    selected.command("Export this call…")
+    assert path.read_bytes() == b"keep"
+    assert module._INSPECT not in app.tables
+    ui.warning.assert_not_called()
+
+
+def test_reentrant_callback_during_timer_end_does_not_clobber_the_selection(runtime, app):
+    _, ui = runtime
+    ui.hide_wait_box.side_effect = lambda: app.dispatch("call", 0x1005)
+    table = _callers(runtime, app)
+    assert table.OnGetSize() == 2
+    assert app.request[0] == "function"
+    ui.warning.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "action", ["Filter calls…", "Analyze this call…", "Analyze again…", "Trace argument origin…"]
+)
+def test_closed_source_during_a_form_cannot_change_the_snapshot(runtime, app, monkeypatch, action):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    report = app.current
+    callback = ui.Form.Execute
+
+    def close(form):
+        table.Close()
+        return callback(form)
+
+    monkeypatch.setattr(ui.Form, "Execute", close)
+    ui.Form.pending.append({})
+    table.command(action)
+    assert app.current is report and app.request[0] == "function"
+    assert module._RESULTS not in app.tables and module._ORIGIN not in app.tables
+    assert app.task is None
+    ui.warning.assert_not_called()
+
+
+def test_cancelled_batch_export_keeps_the_cancellation_flag(runtime, app, tmp_path, monkeypatch):
+    module, ui = runtime
+    ui.Form.pending.append(dict(abi="cdecl", count="1"))
+    app.run(0)
+    monkeypatch.setattr(module, "monotonic", Mock(side_effect=range(8)))
+    timer = app.task
+    assert timer.tick() > 0 and timer.tick() > 0
+    ui.user_cancelled.return_value = True
+    assert timer.tick() == -1
+    output = tmp_path / "cancelled.json"
+    ui.ask_file.return_value = str(output)
+    app.tables[module._RESULTS].command("Export this call…")
+    saved = json.loads(output.read_text("utf-8"))
+    assert saved["cancelled"] and len(saved["call_sites"]) == 1
+    ui.warning.assert_not_called()
+
+
+def test_refresh_failure_disables_stale_chooser_actions(runtime, app, monkeypatch):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    table.command("Show call overview")
+    overview = app.tables[module._OVERVIEW]
+    monkeypatch.setattr(table, "Refresh", Mock(side_effect=RuntimeError("could not refresh")))
+    ui.Form.pending.append(dict(caller_ea="1100"))
+    table.command("Filter calls…")
+    assert "refresh" in ui.warning.call_args.args[0]
+    assert module._RESULTS not in app.tables
+    for old in (table, overview):
+        old.command("Export this call…")
+        old.OnSelectLine(0)
+    ui.ask_file.assert_not_called()
+    ui.jumpto.assert_not_called()
+    app.dispatch("last", 0)
+    assert app.tables[module._RESULTS].OnGetSize() == overview.OnGetSize() == 1
+    assert overview.OnGetLine(0)[0] == "0x1105"
+
+
+def test_database_changed_while_wait_box_was_closing_rejects_completed_job(runtime, app):
+    module, ui = runtime
+    ui.Form.pending.append(dict(abi="cdecl", count="1"))
+    app.dispatch("function", 0x2000)
+    ui.hide_wait_box.side_effect = lambda: app.extractor.port.set_memory(8, b"x")
+    while app.task:
+        app.task.tick()
+    assert app.current is None and module._RESULTS not in app.tables
+    assert "Database changed" in ui.warning.call_args.args[0]
+
+
+def test_unhook_failure_still_detaches_choosers_observers_and_actions(runtime, app, monkeypatch):
+    _, ui = runtime
+    table = _callers(runtime, app)
+    handler = app.actions["idanalysister:call"]
+    monkeypatch.setattr(app.hooks, "unhook", Mock(side_effect=RuntimeError("native failure")))
+    with pytest.raises(RuntimeError, match="native failure"):
+        app.term()
+    assert ui.unregister_action.call_count == 9
+    assert not app.tables and app.current is None and app.extractor is None
+    table.command("Analyze again…")
+    handler.activate(NS(cur_ea=0x1005))
+    assert app.extractor is None
+    ui.warning.assert_not_called()
+
+
+def test_disallow_row_navigation_while_batch_in_progress(runtime, app):
+    _, ui = runtime
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(abi="cdecl", count="1"))
+    app.dispatch("function", 0x2000)
+    table.OnSelectLine(0)
+    table.command("Review arguments")
+    ui.jumpto.assert_not_called()
+    assert "cancel" in ui.warning.call_args.args[0]
+
+
+@pytest.mark.parametrize("missing", [-1, None, 3])
+def test_missing_native_selection_cannot_opt_in_to_a_different_engine(runtime, app, monkeypatch, missing):
+    module, ui = runtime
+    probe = Mock(return_value=False)
+    monkeypatch.setattr(hexrays_backend, "available", probe)
+
+    def missing_engine(form):
+        form["engine"].value = missing
+        return 1
+
+    monkeypatch.setattr(ui.Form, "Execute", missing_engine)
+    app.dispatch("call", 0x1005)
+    assert "Engine mode" in ui.warning.call_args.args[0]
+    assert app.report is None and module._RESULTS not in app.tables
+    probe.assert_not_called()

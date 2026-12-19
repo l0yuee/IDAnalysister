@@ -30,6 +30,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.15 Native IDA plugin](#315-native-ida-plugin)
    - [3.16 Tracing values across functions](#316-tracing-values-across-functions)
    - [3.17 Types and engine comparison](#317-types-and-engine-comparison)
+   - [3.18 Evidence and analysis policies](#318-evidence-and-analysis-policies)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -911,6 +912,55 @@ In the IDA call, function or batch dialog, choose **Engine mode** and enter **Ar
 ### Measure accuracy
 
 From the checkout run `python -m benchmarks.accuracy --json > baseline.json`. After a change run `python -m benchmarks.accuracy --baseline baseline.json --fail-on-regression`. Use `--suite compiled` with IDA to compare compiler configurations. The [evaluation guide](../benchmarks/README.md) defines the denominators and how to read missing builds, incorrect constants, unknowns, symbolic values and candidate coverage. These fixtures score raw integer arguments only.
+
+## 3.18 Evidence and analysis policies
+
+For an x86 fastcall function with two inputs, substitute its entry address in this example. The report stays usable after the extractor closes. The JSON file includes every observed call.
+
+```python
+from idanalysister import FASTCALL, EvidenceLevel, ParamExtractor
+
+with ParamExtractor(analysis_mode="exploratory", engine_mode="compare") as ex:
+    report = ex.extract_calls(0x402000, convention=FASTCALL, num_args=2)
+
+print(report.statistics().evidence_levels)
+for site in report.filter(evidence_level=EvidenceLevel.MULTIPLE).call_sites:
+    for arg in site.arguments:
+        if arg.evidence_level is EvidenceLevel.MULTIPLE:
+            print(hex(site.call_ea), arg.index, arg.comparison, arg.candidates)
+report.export_json("review.json")
+```
+
+### Choosing a policy
+
+Set `analysis_mode` at construction with an `AnalysisMode` member or its lowercase string. The policy applies to single calls, caller lists and batches. Forward tracking, summaries and origin queries retain their own completeness rules.
+
+| Mode | Behavior |
+|---|---|
+| `balanced` | The 0.6 default. Pass `trace=True` to collect evidence and alternatives. An untraced concrete result receives `PARTIAL`. |
+| `exploratory` | Collect traces and bounded candidates automatically, even when `trace` is omitted. Candidates do not replace the primary value. |
+| `strict` | Automatically collect traces. Withhold known inputs that lack a complete, untruncated trace with one candidate and no recorded assumptions. Check the interpretation again after processing. |
+
+An answer withheld by strict mode carries `UnknownReason.UNVERIFIED_EVIDENCE`. The trace retains candidates for review. If only the interpretation needs an assumption, the raw input remains available. For example, a known pointer can survive while a string obtained by reading static bytes is withheld. A withheld count cannot drive a sibling buffer read. A conflict takes precedence and remains `ENGINE_CONFLICT`.
+
+`engine_mode` selects engines independently (§3.17). When only Hex-Rays supplies a value, `decompiler_only` records that dependency. Other assumptions include an undecoded reference, inferred calling convention, incomplete alias information, snapshot reads and custom locators or processors. Codes are available as `arg.assumptions`. An interpretation can inherit assumptions from its raw length argument.
+
+### Reading the levels
+
+| EvidenceLevel | Interpretation |
+|---|---|
+| `MULTIPLE` | The engines conflict or more than one candidate was recovered. Examine both sources and the paths. |
+| `SYMBOLIC` | The answer describes a relationship or a mutated region. |
+| `ASSUMPTION_BASED` | A result uses recorded assumptions or a decompiler-only value. Strict mode may already have withheld it. |
+| `PARTIAL` | Coverage is incomplete, tracing was off, or the raw data or some candidates remain after an unsuccessful interpretation. |
+| `UNKNOWN` | No supported answer or candidate is available. Check the diagnostic. |
+| `PROVEN` | A concrete answer has complete, unique, untruncated instruction evidence and no recorded assumptions within this model. |
+
+Even `PROVEN` depends on the supplied convention, the code and control flow visible in the database, and the implemented instruction semantics. The levels do not estimate statistical confidence. Use `arg.is_known` for the availability of a processed value. Evidence levels describe the full argument even when a report query selects raw values.
+
+Use `report.filter(func_ea=0x402000, arg_index=0, evidence_level="PARTIAL")` to select matching calls and `report.statistics().evidence_levels` to count individual arguments. JSON and CSV include `evidence_level`. HTML shows the levels alongside the source. In the [native UI](ui.md), choose **Review arguments** to inspect non-proven answers and **Show call overview** to compare sites.
+
+See [runtime checks and API compatibility](compatibility.md), [session-local extensions](extensions.md) and [reproducing the evaluation](../benchmarks/README.md).
 
 ## 4. Module-by-module reference
 

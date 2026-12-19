@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -14,11 +15,12 @@ from tempfile import TemporaryDirectory
 from idanalysister import CDECL, ArgumentResult, ParamExtractor
 from idanalysister.conventions.custom_builder import ConventionBuilder
 
-from .scoring import evaluate
+from .scoring import _baseline, evaluate
 
 COMPILERS = ("gcc", "clang", "msvc")
 BITS = (32, 64)
 PROFILES = ("debug", "frame", "release")
+_SOURCE = Path(__file__).with_name("callers.c")
 
 # Independent transcription of the source semantics. Optimizations may
 # alter a transfer or its shape, never the values in this oracle.
@@ -91,6 +93,17 @@ def _compiler_version(executable, family):
     return match.group().decode("ascii") if match else None
 
 
+def _ida_version() -> str | None:
+    try:
+        import ida_kernwin
+
+        version = ida_kernwin.get_kernel_version()
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        return None
+    match = re.match(r"\d+(?:\.\d+){1,3}", version or "")
+    return match.group() if match else None
+
+
 def score_calls(
     extractor: ParamExtractor,
     target: int,
@@ -102,8 +115,12 @@ def score_calls(
     if len({len(args) for args in truth.values()}) != 1:
         raise ValueError("expected callers of a single fixed-arity receiver")
     report = extractor.extract_calls(target, convention, len(next(iter(truth.values()))), trace=True)
+    if getattr(report, "cancelled", False):
+        return {}
     grouped = {}
     for call in report.call_sites:
+        if type(call.func_ea) is not int or type(call.caller_ea) is not int:
+            continue
         name = names.get(call.caller_ea)
         if call.func_ea == target and name in truth:
             grouped.setdefault(name, []).append(call)
@@ -112,8 +129,9 @@ def score_calls(
         if len(calls) != 1:
             continue
         for i in range(len(truth[name])):
-            if (argument := calls[0].argument(i)) is not None:
-                observed[f"{name}/{i}"] = argument
+            matches = [arg for arg in calls[0].arguments if type(arg.index) is int and arg.index == i]
+            if len(matches) == 1:
+                observed[f"{name}/{i}"] = matches[0]
     return observed
 
 
@@ -128,7 +146,8 @@ def _read_object(path: Path, bits: int, idapro) -> tuple[dict, str]:
 
         if not ida_auto.auto_wait():
             return {}, "analysis_cancelled"
-        if ida_ida.inf_get_procname() != "metapc" or (64 if ida_ida.inf_is_64bit() else 32) != bits:
+        is_target = ida_ida.inf_is_64bit() if bits == 64 else ida_ida.inf_is_32bit_exactly()
+        if ida_ida.inf_get_procname() != "metapc" or not is_target:
             return {}, "wrong_architecture"
         names = {ea: ida_name.get_name(ea).lstrip("_") for ea in idautils.Functions()}
         targets = [ea for ea, name in names.items() if name == "receive_values"]
@@ -165,7 +184,7 @@ def _measure(build: Build, compiler: str | None) -> tuple[dict, str]:
     # No paths from a baseline are used as commands, filenames or IDBs.
     # All compiler outputs and database sidecars live in this fresh directory.
     with TemporaryDirectory(prefix="idanalysister-accuracy-") as tmp:
-        shutil.copyfile(Path(__file__).with_name("callers.c"), Path(tmp) / "callers.c")
+        shutil.copyfile(_SOURCE, Path(tmp) / "callers.c")
         try:
             run = subprocess.run(
                 [compiler, *build.flags()],
@@ -182,6 +201,42 @@ def _measure(build: Build, compiler: str | None) -> tuple[dict, str]:
         return _read_object(binary, build.bits, idapro)
 
 
+def _check_baseline(baseline: dict, builds: list[Build], source: str) -> dict:
+    if baseline.get("source_sha256") != source:
+        raise ValueError("missing or changed compiled fixture fingerprint")
+    previous = {}
+    if type(baseline.get("configurations")) is not list:
+        raise ValueError("missing baseline configurations")
+    for row in baseline["configurations"]:
+        if not isinstance(row, dict) or type(row.get("build")) is not str or row["build"] in previous:
+            raise ValueError("invalid or duplicate baseline build")
+        previous[row["build"]] = row
+    if previous.keys() != {build.key for build in builds}:
+        raise ValueError("different compiler, profile or architecture selection")
+    measured = {
+        key.rsplit("/", 2)[0] for key, sample in _baseline(baseline).items() if sample.status != "missing"
+    }
+    for build in builds:
+        row = previous[build.key]
+        if build.key in measured and row.get("status") != "measured":
+            raise ValueError(f"unmeasured build contains observed samples for {build.key}")
+        if row.get("flags") != build.flags():
+            raise ValueError(f"compiler flags differ for {build.key}")
+        if row.get("status") not in (
+            "measured",
+            "no_compiler",
+            "no_ida",
+            "compile_failed",
+            "load_failed",
+            "analysis_cancelled",
+            "wrong_architecture",
+            "missing_target",
+            "unsupported_abi",
+        ):
+            raise ValueError(f"invalid build status for {build.key}")
+    return previous
+
+
 def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
     """Keep unmeasured builds in the denominator and report their status separately."""
 
@@ -192,16 +247,29 @@ def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
             raise ValueError(f"unsupported matrix selection {option!r}")
         return (option,)
 
-    builds = product(select(compiler, COMPILERS), select(bits, BITS), select(profile, PROFILES))
+    choices = product(select(compiler, COMPILERS), select(bits, BITS), select(profile, PROFILES))
+    builds = [Build(*triple) for triple in choices]
+    source = hashlib.sha256(_SOURCE.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    previous = _check_baseline(baseline, builds, source) if baseline is not None else {}
     truth = {f"{name}/{i}": values for name, args in _TRUTH.items() for i, values in enumerate(args)}
     expected, observed, configurations = {}, {}, []
-    versions = {}
-    for triple in builds:
-        build = Build(*triple)
+    versions, measured = {}, {}
+    ida_version = None
+    for build in builds:
         executable = build.executable()
         if executable and executable not in versions:
             versions[executable] = _compiler_version(executable, build.compiler)
         rows, status = _measure(build, executable)
+        if status == "measured":
+            if ida_version is None:
+                ida_version = _ida_version()
+            if previous and previous[build.key]["status"] == "measured":
+                version = versions.get(executable)
+                if not version or version != previous[build.key].get("compiler_version"):
+                    raise ValueError(f"unknown or different compiler version for {build.key}")
+                if not ida_version or ida_version != baseline.get("ida_version"):
+                    raise ValueError("unknown or different IDA version")
+            measured.update({f"{build.key}/{key}": value for key, value in truth.items()})
         report = evaluate(truth, rows)
         configurations.append(
             {
@@ -215,4 +283,11 @@ def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
         )
         expected.update({f"{build.key}/{key}": value for key, value in truth.items()})
         observed.update({f"{build.key}/{key}": value for key, value in rows.items()})
-    return {"configurations": configurations, **evaluate(expected, observed, baseline=baseline)}
+    measured_report = evaluate(measured, observed)
+    return {
+        "source_sha256": source,
+        "ida_version": ida_version,
+        "configurations": configurations,
+        "measured": {"counts": measured_report["counts"], "metrics": measured_report["metrics"]},
+        **evaluate(expected, observed, baseline=baseline, require_full_baseline=True),
+    }
