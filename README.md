@@ -12,7 +12,58 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 1.0.0
+## What's new in 2.0.0
+
+Start with a call, a target function or a caller. Review the raw evidence and joint argument choices, save decisions locally, then compare the next run. The instruction engine supports x86, x86-64 and a bounded little-endian AArch64 subset. Hex-Rays remains optional.
+
+| Milestone | Analyst workflow |
+|---|---|
+| 1.1 | [Find changed evidence](document/review.md) even when a displayed value stays the same. Check coverage, assumptions and interpretation separately. |
+| 1.2 | [Inspect arguments together](document/paths.md) on each incoming path. See rejected, unverified and incomplete paths. |
+| 1.3 | [Explain scalar returns](document/returns.md) through direct calls and wrappers using opt-in signatures and budgets. |
+| 1.4 | [Trace memory](document/memory.md) across overlapping writes, bounded objects and declared call effects. |
+| 1.5 | [Resume a private review](document/ui.md) with notes, signature presets, filters and selection. Preview a redacted export before saving. |
+| 1.6 | [Discover calls](document/discovery.md) through thunks, register assignments and read-only slots. Keep unresolved routes visible. |
+| 1.7 | [Compare builds and resume batches](document/builds.md). Review proposed matches before transferring notes. |
+| 2.0 | [Analyze AAPCS64 integer arguments](document/aarch64.md) and [migrate v1 data](document/migration.md). |
+
+These milestones ship together. The v1 call report remains readable. The API is now `(2, 0)` and local review sessions and portable settings use their own version 2 formats.
+
+In the [2.0 measurements](benchmarks/README.md), the original compiler matrix went from 46/72 calls with exact candidate sets at every position to 62/72 by default and 71/72 with helper signatures and return substitution. The separate held-out source yielded 68/72. These are fixture-specific results.
+
+In an open AArch64 database, substitute the address of a direct call with two integer arguments. Pick a private output location. The saved history includes full evidence. The preview contains category labels and counts.
+
+```python
+from idanalysister import AAPCS64, ParamExtractor, ReviewSession, redacted_preview
+
+with ParamExtractor() as ex:
+    report = ex.extract_call_report(0x401050, convention=AAPCS64, num_args=2, trace=True)
+    paths = ex.extract_paths(0x401050, convention=AAPCS64, num_args=2)
+
+for group in paths.combinations:
+    print(group.values, [p.path_id for p in group.paths])
+print(paths.complete, paths.truncated)
+
+book = ReviewSession("example-build", architecture="aarch64")
+book.record(report)
+book.save("local-review.json")
+preview = redacted_preview(report, session=book)
+print(preview.to_dict())
+```
+
+[Run the benchmarks](benchmarks/README.md) to measure unique answers, complete alternatives, whole calls, target discovery, memory and restart behavior. Keep the historical fixture and the independent holdout separate.
+
+### Try an offline review
+
+With the package installed, run the [self-contained example](examples/review_offline.py) from the checkout in Python 3.13 or later. Use a new directory. The example uses a simulated x86 caller, with no IDA or input file required.
+
+```sh
+python examples/review_offline.py review-demo
+```
+
+Open `report.html` and compare it with `redacted.html`. In `paths.json` the only pairs are `(0x3000, 4)` and `(0x4000, 8)`. `memory.json` shows the two distinct byte ranges. `history.json` retains the original decision. `changes.json` shows why switching from an explicit convention to a platform assumption requires review even though the values are unchanged. Both reports and history use synthetic data here.
+
+## Evidence review introduced in 1.0.0
 
 **Which arguments need review?** In an open x86 database, replace the target address, convention and argument count below. This example collects evidence, requests independent decompiler results where available, and lists arguments with conflicting answers or multiple alternatives.
 
@@ -31,10 +82,10 @@ report.export_json("review.json")
 ```
 
 - [Review evidence and choose a policy](document/user_manual.md#318-evidence-and-analysis-policies). The default remains balanced, with tracing off. Strict mode withholds answers that depend on unverified assumptions.
-- [Check the public API and runtime](document/compatibility.md). The package root and `idanalysister.extensions` expose the stable 1.x interfaces. Reports retain schema version 1.
+- [Check the public API and runtime](document/compatibility.md). The package root and `idanalysister.extensions` preserve the documented v1 signatures. Reports retain schema version 1.
 - [Reuse extension packs](document/extensions.md) for instruction locators, argument processors and conventions. Each session can use an independent snapshot.
 - [Open the native review list](document/ui.md), compare calls side by side in the overview, inspect a single call and export it.
-- [Reproduce the accuracy and performance checks](benchmarks/README.md). The bundled compiler corpus produced 179 correct constants, 27 unknowns, 10 symbolic answers and zero incorrect constants in 216 cases. These figures describe the integer fixtures only.
+- [Reproduce the accuracy and performance checks](benchmarks/README.md). The original 1.0.0 baseline recorded 179 correct constants, 27 unknowns, 10 symbolic answers and zero incorrect constants in 216 cases. These figures describe the integer fixtures only.
 
 ## Types and verification in 0.6.0
 
@@ -195,46 +246,12 @@ mutated what it points to.
 
 ## Key capabilities
 
-- **Call-site argument extraction** for every x86/x86-64 argument-passing
-  form named in the project requirements: register-direct, immediate,
-  memory-indirect (always dereferenced to the real value, never just the
-  address), stack push sequences (correct right-to-left ordering),
-  stack writes via `mov`, register-indirect/struct-field addressing,
-  global access, and a prior call's return value used as an
-  argument — plus `xchg`/`cmov`/`movsx`/`movzx`/`lea`/`add`/`sub` handled
-  out of the box, and any other form addable without touching core code.
-- **Calling-convention handling** three ways: built-in templates (cdecl,
-  stdcall, fastcall, thiscall, Microsoft x64, System V x64), automatic
-  inference from a prototype IDA already recognizes, or a fluent builder
-  for any custom/nonstandard convention. Without a prototype, the
-  platform's usual convention is used.
-- **Typed, post-processed output**: declare "argument 1 is a C string",
-  "argument 2 is a hex-formatted integer", or plug in your own
-  post-processor (a decryption routine, a struct-field reader, anything)
-  bound to a specific argument index.
-- **Intra-function forward resolution**: given a function, an argument
-  index, and a target instruction address inside that function, get the
-  argument's value *at that point* — the canonical case being a pointer
-  argument that survives a decryption loop unchanged even though what it
-  points to has been mutated.
-- **An honest "I don't know"**: every unresolved value is a typed `Unknown`
-  with a specific, inspectable reason (budget exceeded, divergent control
-  flow paths, unsupported instruction, memory read failed, ...) — the
-  framework never fabricates a value, and no *analysis* failure ever
-  raises out of its public API. (Calling it wrongly still raises: asking
-  for a template convention without `num_args` when IDA has no prototype
-  is a `ConventionError`, because that is a bug in the call, not an
-  unresolvable program.) Shapes with no single statically-knowable answer
-  — an indexed `[base+index*scale]` access, an `fs:`/`gs:` TLS offset
-  whose segment base isn't in the database, an 8- or 16-bit write into a
-  register being tracked at full width, a local variable whose address was
-  passed to a call that may have changed it — are reported as `Unknown` with
-  the specific reason, never flattened into a plausible-looking number. The
-  few assumptions that remain (no general alias analysis; globals are
-  assumed to survive calls) are listed in
-  [`document/architecture.md`](document/architecture.md#what-is-still-assumed).
-- **Optional Hex-Rays comparison** checks every argument and retains both
-  answers. Fallback mode only fills gaps. The default uses instructions alone.
+- **Recover arguments** from supported register assignments, stack writes, pushes and memory references. Trace definitions, ambiguous branches and unresolved reads.
+- **Choose an ABI** with an IDA prototype, an explicit layout or a built-in template. Templates include x86 cdecl, stdcall, fastcall and thiscall, Microsoft x64, System V AMD64 and AAPCS64 integer arguments.
+- **Follow data** within a function and through bounded direct calls. Inspect overwritten bytes, scalar returns and the original symbolic expression.
+- **Interpret values** using strings, arrays, structures, integer widths, flags or registered processors. Keep addresses, contents and evidence separate.
+- **Inspect uncertainty** through named `Unknown` reasons, candidates, assumptions and limits. See the [analysis boundaries](document/architecture.md#what-is-still-assumed) and [ABI notes](document/abi.md).
+- **Check another engine** with opt-in Hex-Rays fallback or comparison. Instruction analysis remains the default.
 
 ## Project layout and module responsibilities
 
@@ -271,7 +288,7 @@ src/idanalysister/
 | `locators.base` | The `Locator` interface and per-session `LocatorRegistry` — the extension mechanism. |
 | `locators.register_locators`, `.memory_locators`, `.immediate_locators`, `.stack_locators`, `.arithmetic_locators`, `.call_return_locators` | The built-in instruction-form handlers, one family per file. |
 | `locators.extension_points` | A complete, runnable example showing how to add support for a new instruction form yourself. |
-| `conventions.templates` | The built-in calling-convention constants: `CDECL`, `STDCALL`, `FASTCALL`, `THISCALL`, `MS_X64`, `SYSV_X64`. |
+| `conventions.templates` | The built-in calling-convention constants: `CDECL`, `STDCALL`, `FASTCALL`, `THISCALL`, `MS_X64`, `SYSV_X64`, `AAPCS64`. |
 | `conventions.inference` | Builds a convention automatically from a function prototype IDA already recognizes. |
 | `conventions.custom_builder` | `ConventionBuilder` — a fluent API for describing any nonstandard convention declaratively. |
 | `postproc.base`, `.builtins`, `.registry` | The post-processor interface, the built-in ones (C string, wide string, hex, int cast, struct field), and a name-based registry for your own. |
@@ -279,6 +296,9 @@ src/idanalysister/
 | `config.schema` | Turns a plain `dict` (e.g. loaded from JSON/YAML) into a convention + argument-type configuration. |
 | `adapters.ida_port` | Database access for analysis, including change notifications. |
 | `api.batch`, `api.analysis`, `api.exports` | Cooperative jobs, report queries, CSV and HTML. |
+| `api.paths`, `interproc.substitution`, `memory`, `discovery` | Joint choices, return bindings, object replay and candidate targets. |
+| `api.review`, `api.workbench`, `api.sharing`, `api.reading` | Evidence comparison, local history, redacted summaries and offline parsing. |
+| `api.builds`, `api.incremental`, `adapters.aarch64` | Site matching, saved batch progress and AArch64 decoding. |
 | `ui.plugin` | Disassembly actions, argument lists and evidence navigation. |
 | `adapters.ida_port_impl` | The real implementation, backed by `ida_ua`, `idautils`, `ida_gdl`, `ida_bytes`, `ida_funcs`, `ida_frame`, `ida_typeinf`, `ida_nalt`, `ida_idp`. |
 | `adapters.ida_operand_decode`, `.x86_implicit` | Pure helpers for what IDA's operands leave out: the real base and index of a SIB byte, and what an instruction changes without naming it. |
@@ -325,7 +345,7 @@ pytest tests/integration -m requires_ida   # requires a local IDA Pro + idalib i
 IDA adapter. `tests/integration` runs the real adapter against small,
 hand-written NASM binaries in headless IDA sessions. Each session uses a
 temporary directory for its database. Building the ELF fixtures requires
-`nasm` and either `ld` or `ld.lld`. A few tests need a Hex-Rays license
+`nasm` and either `ld` or `ld.lld`. AArch64 tests use Clang's integrated assembler. A few tests need a Hex-Rays license
 (`-m "requires_ida and not requires_hexrays"` leaves those out).
 
 ## Requirements

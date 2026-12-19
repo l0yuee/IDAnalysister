@@ -33,6 +33,7 @@ import math
 import struct
 
 from idanalysister.adapters.ida_operand_decode import unsigned_of_width
+from idanalysister.adapters import ida_sdk
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, ValueKind, ValueLattice, unknown
 from idanalysister.logging_ import get_logger
@@ -169,8 +170,8 @@ class HexraysBackend:
         for ea in range(addr, addr + size):
             if not ida_bytes.is_loaded(ea):
                 return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {ea:#x}")
-            segment = ida_segment.getseg(ea)
-            if segment is None or not segment.perm or segment.perm & ida_segment.SEGPERM_WRITE:
+            perm = ida_sdk.permissions(ida_sdk.segment_info(ea))
+            if not perm or perm & ida_segment.SEGPERM_WRITE:
                 return unknown(
                     UnknownReason.MUTATED_MEMORY_CONTENT,
                     detail=f"global at {addr:#x} may be writable at the time of the call",

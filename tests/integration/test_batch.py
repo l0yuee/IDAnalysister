@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from idanalysister import CDECL, ArgTypeSpec, BatchTarget, Concrete, ParamExtractor
+from idanalysister import CDECL, ArgTypeSpec, BatchTarget, Concrete, ParamExtractor, load_report, read_report
 
 from .conftest import function_ea, open_fixture
 
@@ -39,6 +39,10 @@ def test_multi_target_snapshot_and_export(database, tmp_path):
     selected.export_csv(tmp_path / "out.csv")
     selected.export_html(tmp_path / "out.html")
     assert json.loads((tmp_path / "out.json").read_bytes()) == selected.to_dict()
+    loaded = load_report(tmp_path / "out.json")
+    assert loaded.to_dict() == selected.to_dict()
+    assert not selected.diff_evidence(loaded).changed
+    assert read_report(result.to_dict()).to_dict() == result.to_dict()
     with (tmp_path / "out.csv").open(encoding="utf-8-sig", newline="") as csvfile:
         rows = list(csv.DictReader(csvfile))
     assert [r["caller_ea"] for r in rows if r["record"] == "argument"] == [hex(caller)] * 2
@@ -118,7 +122,12 @@ def test_plugin_entry_and_native_form_compilation(database, monkeypatch):
     for mode in ("call", "function", "batch", "track", "summary", "origin", "return"):
         assert dialogs.settings(mode, {}) is None
     assert dialogs.filters({}) is None
-    assert len(opened) == 8
+    assert dialogs.signature({}) is None
+    assert dialogs.annotation(None) is None
+    assert dialogs.memory_range() is None
+    assert dialogs.changes() is None
+    assert dialogs.build_settings({}) is None
+    assert len(opened) == 13
 
 
 def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
@@ -133,6 +142,7 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     # without displaying dialogs or registering any persistent actions.
     monkeypatch.setattr(ida_kernwin.Form, "Execute", lambda form: 1)
     defaults = {"abi": "cdecl", "count": "2", "types": "0:int", "addresses": hex(target), "engine": "compare"}
+    defaults.update(progress="Save", returns="On")
     assert dialogs.settings("batch", defaults) == defaults
     abi = {"abi": "cdecl", "count": "2"}
     origin = {**abi, "depth": "4", "chain": hex(caller)}
@@ -143,12 +153,14 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     _, options2 = dialogs.filters({"func_ea": hex(target), "evidence_level": "PROVEN", "raw": "Raw"})
     assert options2 == {"func_ea": target, "evidence_level": "PROVEN", "raw": True}
     report = ex.extract_calls(target, CDECL, 2, trace=True).filter(**options)
-    owner = SimpleNamespace(task=None, extractor=ex, names={}, session=object())
+    owner = SimpleNamespace(task=None, extractor=ex, names={}, session=object(), book=None, restore_position=None)
     table = plugin._Results(owner, plugin._RESULTS, models.SiteRows(report))
     table.revision = ex._sync_database()
     assert set(table.commands.values()) == {
         "overview", "review", "inspect", "evidence", "branches", "row_origin", "preview", "filter",
         "conflicts", "unknowns", "clear", "statistics", "again", "export", "single", "export_one",
+        "memory", "decision", "notes", "preset", "paths", "compare_previous", "changed", "back", "history",
+        "save_session", "share", "capture_build", "compare_build",
     }
     assert table.OnGetSize() == 2
     cells = table.OnGetLine(0)

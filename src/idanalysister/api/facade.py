@@ -18,16 +18,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from idanalysister.api.assessment import AnalysisMode, restrict
 from idanalysister.api.batch import BatchJob, BatchProgress, BatchTarget, requests
 from idanalysister.api.comparison import EngineComparison, backend_value, check_mode
+from idanalysister.api.memory import MemoryQueries
+from idanalysister.api.incremental import IncrementalQueries
+from idanalysister.api.discovery import DiscoveryQueries
+from idanalysister.api.paths import PathQueries
 from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, BatchReport, CallSiteResult, ExtractionReport
 from idanalysister.api.revision import RevisionGuard
+from idanalysister.api.review import QueryScope
+from idanalysister.api.returns import ReturnPolicy, resolve_returns
 from idanalysister.conventions import inference
 from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind, validate_entry_slots
 from idanalysister.conventions.templates import by_name
+from idanalysister.core.architecture import architecture_name, stack_return_size
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_backward import BackwardResolver
 from idanalysister.core.evidence import TraceRecorder, describe
@@ -40,7 +48,7 @@ from idanalysister.extensions import ExtensionRegistry
 from idanalysister.interproc import queries
 from idanalysister.interproc.models import FunctionSpec, FunctionSummary
 from idanalysister.interproc.origins import OriginResult
-from idanalysister.locators.base import LocatorRegistry, default_registry
+from idanalysister.locators.base import LocatorRegistry, default_registry, is_builtin_locator
 from idanalysister.logging_ import get_logger
 from idanalysister.postproc.base import CallContext, PostProcessorChain
 
@@ -61,6 +69,24 @@ class _CallPlan:
     arg_types: dict[int, ArgTypeSpec] | None
     trace_origin: str | None
     engine_mode: str
+    target: int
+    return_policy: ReturnPolicy | None
+
+    @cached_property
+    def settings_token(self) -> str:
+        from idanalysister.api.checkpoints import signature
+
+        token = signature((self.convention, self.slots, self.arg_types, self.trace_origin))
+        return token if token is not None else "opaque"
+
+    @cached_property
+    def return_token(self) -> str:
+        from idanalysister.api.checkpoints import signature
+
+        # Both helpers and the target move with the same image. Preserve
+        # their relative positions as well as every declared signature.
+        relative = {ea - self.target: spec for ea, spec in self.return_policy.signatures.items()}
+        return signature(relative) or "opaque"
 
     def metadata(self, index: int) -> dict[str, str]:
         """Best-effort annotations even for calls where slot resolution failed."""
@@ -96,7 +122,7 @@ def _convention_name(convention: CallingConvention) -> str:
     return name if type(name) is str else type(convention).__name__
 
 
-class ParamExtractor:
+class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQueries):
     def __init__(
         self,
         port: "IdaPort | None" = None,
@@ -113,8 +139,12 @@ class ParamExtractor:
         engine_mode: str | None = None,
         analysis_mode: AnalysisMode | str = AnalysisMode.BALANCED,
         extensions: ExtensionRegistry | None = None,
+        return_policy: ReturnPolicy | None = None,
     ):
         self._analysis_mode = AnalysisMode(analysis_mode)
+        if return_policy is not None and not isinstance(return_policy, ReturnPolicy):
+            raise TypeError("return_policy must be a ReturnPolicy")
+        self.return_policy = return_policy
         if type(use_hexrays_fallback) is not bool:
             raise ValueError("use_hexrays_fallback must be a boolean")
         for name, limit in (("max_steps", max_steps), ("max_blocks", max_blocks), ("cache_size", cache_size)):
@@ -143,7 +173,10 @@ class ParamExtractor:
         self.max_arguments = max_arguments
         self.port = port if port is not None else _default_port()
         self.registry = registry if registry is not None else default_registry()
+        self._locator_generation = -1
+        self._locator_signature = "opaque"
         self.max_steps = max_steps
+        self.max_blocks = max_blocks
         self.cache = InstructionCache(self.port, max_entries=cache_size)
         self._guard = RevisionGuard(self.port, self.cache, enabled=auto_invalidate)
         self.resolver = BackwardResolver(self.port, self.cache, self.registry, max_steps, max_blocks)
@@ -166,6 +199,10 @@ class ParamExtractor:
         """Build a call specification using this session's extension snapshot."""
         from idanalysister.config.schema import build_from_config
 
+        if isinstance(config, dict) and config.get("type") == "AnalysisConfig":
+            from idanalysister.config.portable import unwrap_config
+
+            unwrap_config(config, architecture=architecture_name(self.port))
         return build_from_config(config, extensions=self.extensions)
 
     def _mode(self, mode: str | None) -> str:
@@ -250,8 +287,30 @@ class ParamExtractor:
         targets and missing indirect targets raise `ValueError`. Argument
         resolution failures still return `Unknown` values.
         """
-        _check_ea("call_ea", call_ea)
+        return self._single(call_ea, func_ea, convention, num_args, arg_types, trace, engine_mode)[0]
+
+    def extract_call_report(
+        self, call_ea: int, func_ea: int | None = None, convention: CallingConvention | None = None,
+        num_args: int | None = None, arg_types: "dict[int, ArgTypeSpec] | None" = None, *,
+        trace: bool = False, engine_mode: str | None = None,
+    ) -> ExtractionReport:
+        """Analyze one transfer and retain the resolved settings and single-site scope."""
+        result, plan = self._single(call_ea, func_ea, convention, num_args, arg_types, trace, engine_mode)
+        return ExtractionReport(result.func_ea, (result,), scope=self._scope(plan, "single"))
+
+    def _single(self, call_ea, func_ea, convention, num_args, arg_types, trace, engine_mode):
         revision = self._sync_database()
+        call, func_ea, explicit = self._validated_transfer(call_ea, func_ea)
+        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace, self._mode(engine_mode))
+        result = self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=explicit)
+        if revision != self._sync_database():
+            failure = unknown(UnknownReason.ANALYSIS_CHANGED, "analysis changed during call extraction")
+            result = self._failed_call(call_ea, func_ea, plan, failure)
+        return result, plan
+
+    def _validated_transfer(self, call_ea: int, func_ea: int | None) -> tuple[Instruction, int, bool]:
+        """Validate a single transfer after synchronizing the database revision."""
+        _check_ea("call_ea", call_ea)
         if func_ea is not None:
             _check_ea("func_ea", func_ea)
         call = self._transfer_at(call_ea)
@@ -271,12 +330,7 @@ class ParamExtractor:
             owner = self.port.get_func_start(func_ea)
             if call_ea == func_ea or self.port.get_func_start(call_ea) == func_ea or owner not in (None, func_ea):
                 raise ValueError("a tail jump must target another function's entry")
-        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace, self._mode(engine_mode))
-        result = self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=direct is None)
-        if revision != self._sync_database():
-            failure = unknown(UnknownReason.ANALYSIS_CHANGED, "analysis changed during call extraction")
-            return self._failed_call(call_ea, func_ea, plan, failure)
-        return result
+        return call, func_ea, direct is None
 
     # -- 3.3: intra-function forward resolution ---------------------------------------
     def _entry_slots(self, convention: CallingConvention, count: int) -> tuple[EntrySlot | None, ...]:
@@ -402,6 +456,30 @@ class ParamExtractor:
                               signatures, max_paths, caller_chain, max_functions)
 
     # -- internals ------------------------------------------------------------------------
+    def _scope(self, plan: _CallPlan, source: str = "known_references") -> QueryScope:
+        # Same values need not mean the same rules. Describe the effective
+        # dispatch order without invoking any extension or storing local paths.
+        if self._locator_generation != self.registry.generation:
+            from idanalysister.api.checkpoints import signature
+
+            locators = self.registry.all()
+            self._locator_signature = "opaque"
+            if all(is_builtin_locator(item) for item in locators):
+                self._locator_signature = signature(tuple(type(item).__name__ for item in locators)) or "opaque"
+            self._locator_generation = self.registry.generation
+        settings = [f"architecture={architecture_name(self.port)}", f"steps={self.max_steps}", f"blocks={self.max_blocks}",
+                    f"events={self.max_evidence}", f"candidates={self.max_candidates}",
+                    f"arguments={self.max_arguments}", f"locators={self._locator_signature}", f"layout={plan.settings_token}"]
+        if plan.trace_origin in ("platform", "prototype"):
+            settings.append(f"convention_origin={plan.trace_origin}")
+        if plan.return_policy is not None:
+            policy = plan.return_policy
+            settings.append(f"returns={policy.max_depth}/{policy.max_functions}/{policy.max_steps}/{policy.max_paths}")
+            settings.append(f"signatures={plan.return_token}")
+        return QueryScope(source, _convention_name(plan.convention), plan.num_args, self.analysis_mode.value,
+                          plan.engine_mode, plan.trace_origin is not None, plan.return_policy is not None,
+                          settings=tuple(settings))
+
     def _transfer_at(self, ea: int) -> Instruction | None:
         try:
             return self.cache.get(ea)
@@ -437,7 +515,8 @@ class ParamExtractor:
                 origin = "prototype"
             else:
                 origin = "platform"
-        return _CallPlan(resolved, count, self._argument_slots(resolved, count), arg_types, origin, engine_mode)
+        return _CallPlan(resolved, count, self._argument_slots(resolved, count), arg_types, origin, engine_mode,
+                         func_ea, self.return_policy)
 
     def _resolve_convention(
         self, func_ea: int, convention: CallingConvention | None, num_args: int | None
@@ -570,7 +649,10 @@ class ParamExtractor:
             location = f"stack offset {slot.stack_offset}"
         rec.record("slot", call_ea, f"arg{slot.index}: {location}" + (" (float)" if slot.floating else ""), width=slot.size)
         if call and not call.is_call and slot.kind is not SlotKind.REGISTER:
-            rec.record("tail_call", call_ea, "skip return address", width=self.port.pointer_size())
+            if stack_return_size(self.port) == 0:
+                rec.record("tail_call", call_ea, "link register, no stacked return address")
+            else:
+                rec.record("tail_call", call_ea, "skip return address", width=self.port.pointer_size())
         return rec
 
     def _try_hexrays(self, call_ea: int, num_args: int) -> tuple[dict[int, ValueLattice], str]:
@@ -651,6 +733,19 @@ class ParamExtractor:
                     recorder.fail(raw.detail, call_ea)
             primary.append((raw, recorder))
 
+        return_traces = None
+        if plan.return_policy is not None:
+            primary, return_traces = resolve_returns(self, call_ea, func_ea, plan, primary)
+        if plan.engine_mode == "raw" and plan.arg_types is None and self.analysis_mode is not AnalysisMode.STRICT:
+            # The raw result is already final. No secondary engine, policy
+            # restriction or sibling-dependent interpretation remains.
+            args = tuple(
+                ArgumentResult(i, raw, raw, trace=rec.finish() if rec else None,
+                               return_trace=return_traces[i] if return_traces is not None else None)
+                for i, (raw, rec) in enumerate(primary)
+            )
+            return CallSiteResult(call_ea, func_ea, args, caller_ea=self._caller(call_ea))
+
         compare = plan.engine_mode == "compare"
         secondary = {}
         status = "unavailable"
@@ -686,9 +781,13 @@ class ParamExtractor:
                 raw = restrict(raw, recorder)
             selected.append((raw, source, recorder, comparison))
 
-        values = tuple(item[0] for item in selected)
-        # Only the pre-interpretation assumptions belong to sibling inputs.
-        assumptions = tuple(item[2].assumptions if item[2] else () for item in selected) if plan.trace_origin else ()
+        # Only postprocessors need the sibling context. Keep its assumptions
+        # independent of anything learned during interpretation.
+        values = assumptions = ()
+        if plan.arg_types is not None:
+            values = tuple(item[0] for item in selected)
+            if plan.trace_origin:
+                assumptions = tuple(item[2].assumptions if item[2] else () for item in selected)
         arguments = []
         for index, (raw, source, recorder, comparison) in enumerate(selected):
             processed = raw
@@ -714,17 +813,23 @@ class ParamExtractor:
                     processed_value=processed,
                     source=source,
                     comparison=comparison,
+                    return_trace=return_traces[index] if return_traces is not None else None,
                     trace=recorder.finish() if recorder else None,
                     **plan.metadata(index),
                 )
             )
         return CallSiteResult(call_ea, func_ea, tuple(arguments), caller_ea=self._caller(call_ea))
 
-    def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool | None) -> ValueLattice:
+    def _resolve_slot(
+        self, call_ea: int, slot: ArgSlot, is_tail_call: bool | None, *, resolver: BackwardResolver | None = None,
+    ) -> ValueLattice:
+        resolver = self.resolver if resolver is None else resolver
+        if is_tail_call and stack_return_size(self.port) == 0:
+            is_tail_call = False  # AAPCS64 uses X30, no stacked return address.
         if slot.kind is SlotKind.COMPOSITE or slot.floating:
             from idanalysister.core.argument_slots import resolve_special_slot
 
-            return resolve_special_slot(self.resolver, call_ea, slot, is_tail_call)
+            return resolve_special_slot(resolver, call_ea, slot, is_tail_call)
         if slot.size is not None and (type(slot.size) is not int or slot.size not in (1, 2, 4, 8, 16)):
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid argument width")
         # A slot describes the stack as `call` finds it. `jmp target` runs
@@ -740,21 +845,21 @@ class ParamExtractor:
                                           or view.bit_offset + view.bit_size > view.parent_bit_size)
                 ):
                     return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid argument register width")
-            return self.resolver.resolve_register(slot.reg, call_ea, slot.size or 0)
+            return resolver.resolve_register(slot.reg, call_ea, slot.size or 0)
         if is_tail_call is None:
             return unknown(UnknownReason.ADAPTER_ERROR, detail="cannot determine stack layout without call opcode")
         if slot.kind is SlotKind.STACK_PUSH:
             if type(slot.stack_push_position) is not int or slot.stack_push_position < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved push position")
-            return self.resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea, slot.size)
+            return resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea, slot.size)
         if slot.kind is SlotKind.STACK_OFFSET:
             if type(slot.stack_offset) is not int or slot.stack_offset < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved stack offset")
             size = self.port.pointer_size()
-            offset = slot.stack_offset + (size if is_tail_call else 0)
+            offset = slot.stack_offset + (stack_return_size(self.port) if is_tail_call else 0)
             if offset + (slot.size or size) > 1 << (size * 8):
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "stack offset out of range")
-            return self.resolver.resolve_argument_slot(
+            return resolver.resolve_argument_slot(
                 offset, call_ea, slot.size or size, allow_padding=not slot.size
             )
         return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)

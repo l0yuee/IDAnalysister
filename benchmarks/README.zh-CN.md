@@ -4,6 +4,83 @@
 
 在源码仓库根目录用 Python 3.13 或更高版本执行。命令直接导入当前仓库的 `src`，评测模块不随 wheel 分发。默认评测使用 `FakeIdaPort`，可以离线运行。
 
+## 2.0.0 实测结果
+
+### 整数实参与同路径组合
+
+实测使用 Windows x64、CPython 3.13.9、IDA 9.4、GCC 13.4.0、Clang 19.1.7 和 MSVC 19.52.37032。每组均完成 18 种编译器、位数与优化配置。每行的 72 次调用均来自 4 个源码场景的重复构建。前三行使用同一份 [callers.c](callers.c)。独立留出组将 [holdout.c](holdout.c) 的所有构建变体归在一起。结果仅适用于这些样例，不能合并推算任意数据库的准确率。
+
+| 参考结果 | 唯一答案正确 | 多答案完整 | 各参数候选均正确的调用 | 组合完全正确的分支调用 | 覆盖的组合 |
+|---|---:|---:|---:|---:|---:|
+| [1.0 冻结基线](baselines/compiled.json) | 179/198 | 8/18 | 46/72 | 未采集 | 未采集 |
+| [2.0 默认](baselines/v2/compiled.json) | 186/198 | 18/18 | 62/72 | 18/18 | 36/36 |
+| [2.0 指定辅助函数签名](baselines/v2/returns.json) | 196/198 | 18/18 | 71/72 | 18/18 | 36/36 |
+| [2.0 独立留出组](baselines/v2/holdout.json) | 162/162 | 50/54 | 68/72 | 32/36 | 64/72 |
+
+- `analyst.unique_recovered` 计算仅有一个合法答案时正确返回确定值的数量。`multiple_exact` 要求全部合法候选且无多余候选。`calls_exact` 要求每个实参的候选集合都恰好正确。每行的 `calls_observed` 均为 72/72，只衡量该样例的已知调用。
+- `joint_paths` 单独比较 `extract_paths` 的实际组合与源码允许的组合。存在截断或未解析部分时不能算作完全正确。三组 2.0 实测中分别有 36、36 和 64 条路径的可行性尚未验证。组合符合这些样例的真值仍不能证明一般路径的可行性。三组均无错误确定值、额外整数候选或错误组合。
+- 默认模式恢复了原有的 17 条不支持指令记录。`pass_call` 的 10 条第一参数仍为符号。`--suite returns` 提供辅助函数签名并启用标量返回值替换后，这 10 条均得到 13。GCC x64 `frame` 仍有两个位置找不到定义。独立留出组中，MSVC 两种位数的 `frame` 与 `release` 共 4 条 `select_format` 观察未能恢复完整候选，缺失部分保留在分母中。
+
+使用下文列出的编译器环境，在独立进程中运行各组命令。工具链有变化时请另建基线。`--fail-on-extra-candidate` 无需基线，发现额外整数候选或错误组合时即返回失败。参考文件包含组合数据时，`--fail-on-regression` 还会核对已覆盖的组合以及完整性。
+
+```sh
+python -m benchmarks.accuracy --suite compiled --baseline benchmarks/baselines/v2/compiled.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite returns --baseline benchmarks/baselines/v2/returns.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite holdout --baseline benchmarks/baselines/v2/holdout.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+```
+
+### 独立离线检查
+
+```sh
+python -m pytest -q tests/unit/test_v2_baselines.py tests/unit/test_joint_scoring.py
+python -m benchmarks.interpretation --fail-on-regression --fail-on-false-concrete
+python -m benchmarks.discovery
+python -m benchmarks.matching
+python -m benchmarks.scale --sites 32
+```
+
+- [内存解释](../document/interpretation_metrics.zh-CN.md)分开计算地址、完整字节和类型结果。14 个场景中，三层已知答案分别恢复 13/13、8/8 和 6/6，应当未知的 1、6 和 8 项均保持未知。
+- [调用发现](../document/discovery_metrics.zh-CN.md)识别 11/11 个参考调用点、9/12 条目标边，无额外目标边。4 个调用点仍有部分或全部目标未解析。
+- [跨构建匹配](../document/matching.zh-CN.md)在纯重定位下自动正确匹配 4/4 条。二进制发生变化时，16 条候选覆盖 14 个真实配对中的 13 个，并含 3 条错误候选，仍需人工确认。
+- [配对复核实验](../document/review_study.zh-CN.md)提供首次定位证据时间、完成时间、重复操作和复核错误的记录与计分方法。本版尚无人工计时数据。
+
+### 用 idalib 实测生成的批次
+
+```sh
+python -m benchmarks.scale --sites 1000 --native --hexrays
+python -m benchmarks.scale --sites 10000 --native --hexrays
+```
+
+[六次原始记录](baselines/v2/scale.json)使用上述 Windows 环境、Intel Core Ultra 9 285K、NASM 2.16.03 和 LLD 22.1.2。每次都在新进程中生成临时的 x64 ELF，每次调用含一个整数实参，每个调用者至多包含 32 次调用。测量前在临时数据库声明已知的 `marker` 原型。千次和万次调用下，打开数据库、自动分析和设置原型合计耗时的中位数分别为 950.85 和 1,209.02 毫秒，单列于批次耗时之外。
+
+每个模式都先新建提取器测冷缓存，再用同一提取器测热缓存。整个过程共享已打开的数据库，系统和反编译器内部缓存可能保留。`compare` 含 Hex-Rays 对照，本组所有调用的两套引擎结果一致。总耗时包含引用枚举，表中列出三轮中位数和范围。成对的列按冷缓存 / 热缓存排列，时间单位为毫秒。
+
+| 调用数 | 模式 | 冷缓存总耗时（范围） | 热缓存总耗时（范围） | 单步 P95 | Python 峰值 MiB | 取消耗时 |
+|---:|---|---:|---:|---:|---:|---:|
+| 1,000 | raw | 72.22 (69.82–74.77) | 18.92 (18.62–19.03) | 0.104 / 0.021 | 2.03 / 0.43 | 0.010 / 0.005 |
+| 1,000 | raw + trace | 85.49 (82.43–86.08) | 33.21 (33.03–33.97) | 0.121 / 0.041 | 3.19 / 1.63 | 0.009 / 0.006 |
+| 1,000 | compare + trace | 332.29 (329.44–334.40) | 136.99 (134.86–137.12) | 0.296 / 0.178 | 3.97 / 2.21 | 0.009 / 0.009 |
+| 10,000 | raw | 697.84 (693.83–710.33) | 188.68 (187.60–196.06) | 0.102 / 0.021 | 20.51 / 4.24 | 0.044 / 0.024 |
+| 10,000 | raw + trace | 870.90 (855.70–878.25) | 342.99 (340.42–344.40) | 0.124 / 0.042 | 34.17 / 17.80 | 0.033 / 0.025 |
+| 10,000 | compare + trace | 3,362.11 (3,348.05–3,455.81) | 1,445.86 (1,380.29–1,529.04) | 0.291 / 0.203 | 37.80 / 21.16 | 0.035 / 0.029 |
+
+峰值由单独的 `tracemalloc` 测量给出，只统计额外的 Python 内存分配，不含 IDA 原生分配。取消耗时从两步之间发出取消请求算到取得部分报告。耗时较长的一步可能延后这个时机，全部测量中最长单步为 35.91 毫秒。这里未测量桌面事件调度。
+
+六次带追踪的原始分析均在中途取消，恢复结果与完整重算一致。千次与万次调用分别复用 500 和 5,000 项，保存耗时中位数为 14.39 和 154.83 毫秒，含加载和校验的恢复耗时中位数为 115.95 和 933.61 毫秒。此项验证恢复正确性，对于分析成本很低的调用，恢复未必更快。
+
+### 单调用时延与离线对照
+
+在相同的 Windows 环境复测[原生单调用](baselines/v2/ida_latency.json)，每种模式 200 次。x86 样例的冷缓存、冷缓存加追踪、热缓存、热缓存加追踪 P95 依次为 0.5313、0.5543、0.0824 和 0.1102 毫秒，x64 样例依次为 0.7057、0.8053、0.1666 和 0.2181 毫秒。
+
+[离线性能记录](baselines/v2/performance.json)每行运行 500 次，批次大小为 32。与 [1.0 固定基线](baselines/performance.json)相比，最终一轮 12 行均符合 20% 相对增幅和 100 毫秒绝对限制，最大增幅为 5.33%。前两轮中的第二轮，带追踪的分支查询在冷、热缓存下都曾超过相对限制。
+
+[配对记录](baselines/v2/paired.json)按顺序保留上述前两轮 P95，以及优化批次和原始查询前后各五组对照。每组都在同一台机器上用独立进程运行 1.0 与工作区版本，逐轮交换先后顺序。最后五轮 2.0 均符合历史限制。与同期实测的 1.0 相比，无追踪的单次冷查询 P95 中位数由 28.0 增至 35.5 微秒（+26.8%），五组中有两组的增幅超过 20%。同一场景的 P50 中位数由 25.6 增至 25.9 微秒。系统负载会影响尾部时延，请在自己的工作负载上复测。
+
+```sh
+python -m benchmarks.ida_latency --iterations 200 --max-p95-ms 100 --json
+python -m benchmarks.run --iterations 500 --batch-size 32 --baseline benchmarks/baselines/performance.json --max-slowdown-pct 20 --fail-on-regression --max-p95-ms 100
+```
+
 ## 1.0.0 参考结果
 
 修改分析引擎后，先运行两组可离线复核的检查。命令逐个参数与版本库中的参考结果比较，能发现旧候选丢失和新增错误候选。测试改动时请保留原文件，逐项审阅差异后再决定是否更新基线。
@@ -62,7 +139,7 @@ python -m benchmarks.accuracy --suite compiled --json > matrix.json
 python -m benchmarks.accuracy --suite compiled --baseline matrix.json --fail-on-regression --fail-on-false-concrete
 ```
 
-本机需配置 IDA Pro 的 `idapro` 和 idalib，并将编译器加入 `PATH`。使用 MSVC 时请在能找到 `cl.exe` 的 Visual Studio 开发人员命令行中运行。Windows 上的 GCC 优先使用相应的 MinGW 交叉编译器。请使用独立的 Python 进程。每种配置均将仓库内的 `benchmarks/callers.c` 编译为临时目标文件，在独立的无界面 IDA 数据库中评测 12 个参数位置，然后丢弃数据库。整个过程不链接或执行样例程序。
+本机需配置 IDA Pro 的 `idapro` 和 idalib，并将编译器加入 `PATH`。使用 MSVC 时请在能找到 `cl.exe` 的 Visual Studio 开发人员命令行中运行。Windows 上的 GCC 优先使用相应的 MinGW 交叉编译器。请使用独立的 Python 进程。每种配置均将对应的 `benchmarks/callers.c` 或 `benchmarks/holdout.c` 编译为临时目标文件，在独立的无界面 IDA 数据库中评测 12 个参数位置，然后丢弃数据库。整个过程不链接或执行样例程序。
 
 | 选项 | 取值 |
 |---|---|

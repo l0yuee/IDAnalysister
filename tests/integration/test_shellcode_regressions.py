@@ -22,7 +22,10 @@ def shellcode():
         import ida_segment
         import ida_ua
 
-        ida_segment.set_segm_addressing(ida_segment.get_first_seg(), 1)
+        if hasattr(ida_segment, "set_segment_addressing") and hasattr(ida_segment, "get_first_segment_ea"):
+            assert ida_segment.set_segment_addressing(ida_segment.get_first_segment_ea(), 1)
+        else:
+            ida_segment.set_segm_addressing(ida_segment.get_first_seg(), 1)
         for ea in (0, TARGET):
             ida_ua.create_insn(ea)
             ida_funcs.add_func(ea)

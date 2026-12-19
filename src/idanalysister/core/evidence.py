@@ -142,6 +142,19 @@ class TraceRecorder:
             return
         self._candidates.append(Candidate(value, origins))
 
+    def refine_return(self, original: ValueLattice, value: ValueLattice, origins: tuple[int, ...]) -> bool:
+        """Replace only a uniquely traced, complete direct-return candidate."""
+        if (
+            not self._complete or self._truncated or len(self._candidates) != 1
+            or self._candidates[0].value != original
+        ):
+            return False
+        combined = tuple(dict.fromkeys(self._candidates[0].origins + origins))
+        if len(combined) > self._limit:
+            self._truncated = True
+        self._candidates[0] = Candidate(value, combined[:self._limit])
+        return True
+
     def explore(self, primary: ValueLattice, run: Callable[[], ValueLattice]) -> None:
         """Breadth first, with an independent cap on attempts and queued work."""
         self.record("raw", detail=describe(primary))

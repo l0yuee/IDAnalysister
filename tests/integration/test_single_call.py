@@ -4,7 +4,7 @@ import pytest
 
 from idanalysister import CDECL, ParamExtractor
 
-from .conftest import function_ea, open_fixture
+from .conftest import function_ea, function_items, open_fixture
 
 pytestmark = pytest.mark.requires_ida
 
@@ -24,12 +24,11 @@ def calls():
     ],
 )
 def test_extract_single_call_without_xrefs(calls, caller, mnemonic, values, monkeypatch):
-    import idautils
     import idc
 
     ex = ParamExtractor()
     monkeypatch.setattr(ex.port, "code_refs_to", lambda _: pytest.fail("unexpected xref scan"))
-    (ea,) = (ea for ea in idautils.FuncItems(function_ea(caller)) if idc.print_insn_mnem(ea) == mnemonic)
+    (ea,) = (ea for ea in function_items(function_ea(caller)) if idc.print_insn_mnem(ea) == mnemonic)
     site = ex.extract_call(ea, convention=CDECL, num_args=2, trace=True)
     assert site.func_ea == function_ea("target")
     assert [arg.raw_value.value for arg in site.arguments] == values
@@ -42,10 +41,9 @@ def test_extract_single_call_without_xrefs(calls, caller, mnemonic, values, monk
 
 
 def test_loop_back_edge_is_not_a_tail_call(calls):
-    import idautils
     import idc
 
     entry = function_ea("self_loop")
-    (ea,) = (ea for ea in idautils.FuncItems(entry) if idc.print_insn_mnem(ea) == "jmp")
+    (ea,) = (ea for ea in function_items(entry) if idc.print_insn_mnem(ea) == "jmp")
     with pytest.raises(ValueError, match="tail jump"):
         ParamExtractor().extract_call(ea, convention=CDECL, num_args=1)

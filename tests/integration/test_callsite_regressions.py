@@ -16,7 +16,7 @@ from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown
 
-from .conftest import function_ea, open_fixture, sites_in, symbol_ea
+from .conftest import function_ea, function_items, open_fixture, sites_in, symbol_ea
 
 pytestmark = pytest.mark.requires_ida
 
@@ -96,12 +96,10 @@ def test_indexed_global_is_not_flattened_to_element_zero(callers, caller):
 def test_indexed_global_operand_keeps_its_index(callers):
     from idanalysister.adapters.ida_port_impl import IdaPortImpl
 
-    import idautils
-
     port = IdaPortImpl()
     operands = [
         op
-        for ea in idautils.FuncItems(function_ea("index_load"))
+        for ea in function_items(function_ea("index_load"))
         for op in port.decode_at(ea).operands
         if op.addr == symbol_ea("table")
     ]
@@ -237,19 +235,26 @@ def test_other_locals_survive_a_call(callers, caller):
     assert number(arg_of(caller)) == 0x77
 
 
-def test_field_of_a_passed_struct_is_not_assumed_unchanged(callers):
+def _declare_local_int(caller, name):
     import ida_frame
     import ida_funcs
     import ida_typeinf
 
+    entry = function_ea(caller)
+    an_int = ida_typeinf.tinfo_t()
+    ida_typeinf.parse_decl(an_int, None, "int x;", ida_typeinf.PT_SIL)
+    if hasattr(ida_frame, "define_stkvar_ea"):
+        assert ida_frame.define_stkvar_ea(entry, name, -0x10, an_int)
+    else:
+        assert ida_frame.define_stkvar(ida_funcs.get_func(entry), name, -0x10, an_int)
+
+
+def test_field_of_a_passed_struct_is_not_assumed_unchanged(callers):
     assert isinstance(arg_of("local_field_passed"), Unknown)
 
     # Once the database says that what was passed is a single `int`, the
     # value next to it is known to be out of the callee's reach.
-    pfn = ida_funcs.get_func(function_ea("local_field_passed"))
-    an_int = ida_typeinf.tinfo_t()
-    ida_typeinf.parse_decl(an_int, None, "int x;", ida_typeinf.PT_SIL)
-    assert ida_frame.define_stkvar(pfn, "passed", -0x10, an_int)
+    _declare_local_int("local_field_passed", "passed")
     assert number(arg_of("local_field_passed")) == 0x77
 
 
@@ -293,14 +298,7 @@ def test_pop_into_the_stack_lands_where_the_processor_puts_it(callers):
 
 
 def test_address_of_an_array_element_is_not_that_of_the_variable_at_its_displacement(callers):
-    import ida_frame
-    import ida_funcs
-    import ida_typeinf
-
-    pfn = ida_funcs.get_func(function_ea("element_passed"))
-    an_int = ida_typeinf.tinfo_t()
-    ida_typeinf.parse_decl(an_int, None, "int x;", ida_typeinf.PT_SIL)
-    assert ida_frame.define_stkvar(pfn, "first", -0x10, an_int)
+    _declare_local_int("element_passed", "first")
     assert isinstance(arg_of("element_passed"), Unknown)
 
 

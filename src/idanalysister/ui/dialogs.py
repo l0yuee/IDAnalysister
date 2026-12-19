@@ -47,6 +47,7 @@ def settings(mode, defaults):
     fields = []
     if mode == "batch":
         fields.append(("addresses", "Target addresses (hex, comma separated)", None))
+        fields.append(("progress", "Local checkpoint", ("Off", "Save", "Resume", "Resume and save as")))
     elif mode == "call":
         fields.append(("target", "Target (hex, required for indirect calls)", None))
     elif mode in ("track", "origin"):
@@ -70,7 +71,10 @@ def settings(mode, defaults):
     elif mode not in ("track", "summary"):
         note += "\nTypes by index, e.g. 0:buffer@1, 1:u32, 2:f64, 3:utf8, 4:named=Item."
         fields.append(("engine", "Engine mode", ("raw", "fallback", "compare")))
+        fields.append(("returns", "Resolve scalar returns", ("Off", "On")))
         fields.append(("types", "Argument types", None))
+        if mode == "batch":
+            note += "\nSave writes a private checkpoint when done or cancelled. Resume reads a local file."
     return _ask("Analysis settings", note, fields, defaults)
 
 
@@ -98,6 +102,10 @@ def filters(defaults):
         ("arg_index", "Argument index (zero based)", None),
         ("kind", "Value kind", ("Any", "concrete", "symbolic", "unknown")),
         ("evidence_level", "Evidence level", ("Any", *(level.name for level in EvidenceLevel))),
+        ("coverage", "Raw coverage", ("Any", "complete", "partial", "truncated", "uncollected")),
+        ("assumption", "Exact assumption code", None),
+        ("limit", "Limit reason contains", None),
+        ("stop_ea", "Stop instruction (hex)", None),
         ("reason", "Unknown reason", ("Any", *(reason.name for reason in UnknownReason))),
         ("comparison", "Engine comparison", ("Any", *(s.value for s in ComparisonStatus))),
         (
@@ -145,3 +153,56 @@ def filters(defaults):
             value = value == "Raw"
         options[key] = value
     return data, options
+
+
+def annotation(previous):
+    from idanalysister.api.workbench import DECISIONS
+
+    defaults = {} if previous is None else dict(decision=previous.decision, comment=previous.comment,
+                                                 tags=", ".join(previous.tags))
+    return _ask("Review decision", "Saved in the review session. The database is unchanged.", [
+        ("decision", "Decision", DECISIONS), ("comment", "Note", None), ("tags", "Tags (comma separated)", None),
+    ], defaults)
+
+
+def memory_range():
+    return _ask("Inspect memory", "Read the selected pointer before the call. Choose bytes or a length argument.", [
+        ("size", "Byte count", None), ("length", "Length argument index", None),
+        ("element", "Element width in bytes", None),
+    ], {"size": "16", "element": "1"})
+
+
+def signature(defaults):
+    return _ask("Save target signature", "Use this preset for this target in batch queries.", [
+        ("abi", "Calling convention", ("Auto", *BUILTIN_TEMPLATES)),
+        ("count", "Argument count", None), ("types", "Types by index", None),
+        ("width", "Return size in bytes (zero for void)", ("Auto", "0", "1", "2", "4", "8")),
+    ], defaults)
+
+
+def history(book):
+    choices = tuple(f"{i+1} · {f.report.call_count} calls · {f.request[0] if f.request else 'imported'}"
+                    for i, f in enumerate(book.history))
+    return _ask("Review history", "Switch between saved snapshots.", [
+        ("entry", "Snapshot", choices),
+    ], {"entry": choices[book.cursor]})
+
+
+def build_settings(defaults):
+    return _ask("Capture build context",
+                "Use one stable module key and a distinct ID for each binary.\n"
+                "This saves local hints for the full report. Symbols may contain private names.", [
+                    ("module", "Stable module key", None),
+                    ("identifier", "Exact binary identifier", None),
+                    ("base", "Image base (hex)", None),
+                    ("size", "Optional image size in bytes (hex)", None),
+                    ("symbols", "Function symbols", ("Omit", "Include")),
+                ], defaults)
+
+
+def changes():
+    return _ask("Evidence changes", "Keep new rows matching the previous snapshot.", [
+        ("field", "Changed field", ("Any", "raw", "processed", "engines", "level", "coverage", "assumptions",
+                                    "candidates", "origins", "evidence", "returns", "metadata", "configuration",
+                                    "caller", "added", "removed")),
+    ], {})

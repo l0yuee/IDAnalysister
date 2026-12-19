@@ -14,7 +14,7 @@ from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.merge import join
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import Concrete, ValueKind, unknown
-from idanalysister.locators._common import MOVE_MNEMONICS, moved_value, read_operand
+from idanalysister.locators._common import MOVE_MNEMONICS, moved_literal, moved_value, read_operand
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
 
@@ -50,7 +50,7 @@ class MovRegRegLocator(Locator):
 
 
 class MovRegImmLocator(Locator):
-    """`mov reg, imm` — the immediate is the resolved value directly."""
+    """`mov reg, imm` — apply the instruction's effective immediate width."""
 
     name = "mov_reg_imm"
 
@@ -66,15 +66,14 @@ class MovRegImmLocator(Locator):
         )
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        src = instr.operand(1)
-        return LocatorOutcome.resolved(Concrete(src.imm_value, ValueKind.INT))
+        return LocatorOutcome.resolved(Concrete(moved_literal(instr), ValueKind.INT))
 
     def copied_value(self, instr: Instruction, read):
-        return read(instr.operand(1))
+        return Concrete(moved_literal(instr), ValueKind.INT)
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
-        dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, Concrete(src.imm_value, ValueKind.INT), dst.dtype_size)
+        dst = instr.operand(0)
+        state.set_register(dst.reg, Concrete(moved_literal(instr), ValueKind.INT), dst.dtype_size)
         return state
 
 

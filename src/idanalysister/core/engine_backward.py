@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Callable
 
+from idanalysister.core.architecture import architecture_name
 from idanalysister.core.bitslice import int_of, slice_value
 from idanalysister.core.cfg_model import CfgModel, build_cfg
 from idanalysister.core.diagnostics import UnknownReason
@@ -37,6 +38,7 @@ from idanalysister.core.merge import join_all
 from idanalysister.core.stack_positions import STACK, StackRange
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.locators.base import LocatorOutcome, LocatorRegistry, ResolutionContext
+from idanalysister.locators.scalar_locators import is_byte_set
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -78,7 +80,7 @@ def _is_transparent_to_push_sequence(instr: Instruction, sp_reg: int | None) -> 
     it's itself adjusting/using the stack in a way `collect_push_sequence`
     doesn't model, e.g. a `mov [esp+N], reg` argument write — the
     STACK_OFFSET convention path handles that shape, not this one)."""
-    if instr.is_control_transfer:
+    if instr.is_control_transfer or instr.may_write_other_memory:
         return False
     if sp_reg is None:
         return True
@@ -234,10 +236,19 @@ class BackwardResolver:
         self._frame_cache: dict[int, FrameModel] = {}
         self._cache_generation = cache.generation
         self._registry_generation = registry.generation
+        self._arm = architecture_name(port) == "aarch64"
         self._trace: TraceRecorder | None = None
         self._begin_query()
 
     # -- public API -----------------------------------------------------------------
+    def _stop(self, reason: UnknownReason, ea: int | None, detail: str) -> Unknown:
+        """Keep the failure site structured, including exits before a match."""
+        failure = unknown(reason, detail)
+        if self._trace:
+            kind = "limit" if reason is UnknownReason.BUDGET_EXCEEDED else "stop"
+            self._trace.record(kind, ea, describe(failure))
+        return failure
+
     def trace_resolution(self, recorder: TraceRecorder, resolve: Callable[[], ValueLattice]) -> ValueLattice:
         """Instrument one slot, keeping the unmodified first answer authoritative."""
         def run() -> ValueLattice:
@@ -298,6 +309,8 @@ class BackwardResolver:
         before a nested call (`g(f(2), 1)`), pushed differently on each side
         of a branch (`f(x ? 1 : 2)`), or overwritten after the `push`. Only
         without stack deltas are the pushes themselves counted."""
+        if self._arm:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "no push slots in AAPCS64")
         if size is not None and (type(size) is not int or not 0 < size <= self.port.pointer_size()):
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="invalid pushed argument width")
         if position < 0:
@@ -315,7 +328,7 @@ class BackwardResolver:
             for index, ea in enumerate(pushes):
                 instr = self.cache.get(ea)
                 if instr is None:
-                    return unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode push at {ea:#x}")
+                    return self._stop(UnknownReason.ADAPTER_ERROR, ea, f"failed to decode push at {ea:#x}")
                 required = word if index < position else size
                 if required is not None and instr.push_width(word) < required:
                     return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=f"narrow push at {ea:#x}")
@@ -329,7 +342,10 @@ class BackwardResolver:
 
     def dereference(self, addr: int, size: int) -> ValueLattice:
         if not self._budget.step():
-            return unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"step limit reading {size} byte(s) at {addr:#x}")
+            return self._stop(
+                UnknownReason.BUDGET_EXCEEDED, self._trace.current_ea if self._trace else None,
+                f"step limit reading {size} byte(s) at {addr:#x}",
+            )
         raw = self.port.read_int(addr, size)
         if self._trace:
             self._trace.record(
@@ -339,8 +355,9 @@ class BackwardResolver:
             if raw is not None:
                 self._trace.assume("static_memory_snapshot", self._trace.current_ea)
         if raw is None:
-            return MemoryRef(addr=addr, value=unknown(
-                UnknownReason.MEMORY_READ_FAILED, detail=f"cannot read {size} byte(s) at {addr:#x}"
+            return MemoryRef(addr=addr, value=self._stop(
+                UnknownReason.MEMORY_READ_FAILED, self._trace.current_ea if self._trace else None,
+                f"cannot read {size} byte(s) at {addr:#x}",
             ))
         return MemoryRef(addr=addr, value=Concrete(raw, ValueKind.INT))
 
@@ -390,17 +407,19 @@ class BackwardResolver:
                 if not predecessors or predecessors[0].start_ea in visited:
                     break
                 if not self._budget.step_block():
-                    return pushes, unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"push scan before {block.start_ea:#x}")
+                    return pushes, self._stop(
+                        UnknownReason.BUDGET_EXCEEDED, block.start_ea, f"push scan before {block.start_ea:#x}"
+                    )
                 block = predecessors[0]
                 visited.add(block.start_ea)
                 boundary = block.end_ea
                 entered_from_below = True
                 continue
             if not self._budget.step():
-                return pushes, unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"push scan at {ea:#x}")
+                return pushes, self._stop(UnknownReason.BUDGET_EXCEEDED, ea, f"push scan at {ea:#x}")
             instr = self.cache.get(ea)
             if instr is None:
-                return pushes, unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")
+                return pushes, self._stop(UnknownReason.ADAPTER_ERROR, ea, f"failed to decode {ea:#x}")
             if instr.is_push:
                 pushes.append(ea)
             elif entered_from_below and instr.is_control_transfer and not instr.is_call:
@@ -414,9 +433,10 @@ class BackwardResolver:
         return pushes, None
 
     # -- walking ------------------------------------------------------------------------
-    @staticmethod
-    def _missing_predecessor(block: BasicBlockInfo) -> Unknown:
-        return unknown(UnknownReason.INDIRECT_CONTROL_FLOW, detail=f"missing predecessor of {block.start_ea:#x}")
+    def _missing_predecessor(self, block: BasicBlockInfo) -> Unknown:
+        return self._stop(
+            UnknownReason.INDIRECT_CONTROL_FLOW, block.start_ea, f"missing predecessor of {block.start_ea:#x}"
+        )
 
     def _predecessors(self, cfg: CfgModel, block: BasicBlockInfo) -> tuple[BasicBlockInfo, ...] | None:
         preds = cfg.predecessors(block)
@@ -466,12 +486,12 @@ class BackwardResolver:
             outcome = None
             while ea is not None:
                 if not self._budget.step():
-                    return [unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"step limit scanning {ea:#x}")]
+                    return [self._stop(UnknownReason.BUDGET_EXCEEDED, ea, f"step limit scanning {ea:#x}")]
                 instr = self.cache.get(ea)
                 if instr is None:
                     # prev_head identified an instruction here. Its writes
                     # are unknown, so no older definition is safe to use.
-                    return [unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")]
+                    return [self._stop(UnknownReason.ADAPTER_ERROR, ea, f"failed to decode {ea:#x}")]
                 outcome = match(instr, current)
                 if type(outcome) is type(current):
                     current, outcome = outcome, None
@@ -498,7 +518,9 @@ class BackwardResolver:
                     continue
                 visited.add(key)
                 if not self._budget.step_block():
-                    return [unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"block limit before {block.start_ea:#x}")]
+                    return [self._stop(
+                        UnknownReason.BUDGET_EXCEEDED, block.start_ea, f"block limit before {block.start_ea:#x}"
+                    )]
                 pending.append((predecessor, predecessor.end_ea, current))
         return results
 
@@ -516,11 +538,18 @@ class BackwardResolver:
         if reg is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="no register to resolve")
         if not self._budget.step():
-            return unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"step limit resolving reg{reg} before {before_ea:#x}")
+            return self._stop(
+                UnknownReason.BUDGET_EXCEEDED, before_ea, f"step limit resolving reg{reg} before {before_ea:#x}"
+            )
         func_ea = self._func_ea_for(before_ea)
         if func_ea is None:
-            return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="no owning function")
+            return self._stop(UnknownReason.NO_DEFINITION_FOUND, before_ea, "no owning function")
         view = self.port.register_view(reg, size)
+        if self._arm:
+            if view is None:
+                return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "unsupported AArch64 register")
+            if reg == self.port.register_by_name("xzr"):
+                return Concrete(0)
         if view is None:
             query = _RegisterQuery(reg)
         else:
@@ -529,9 +558,11 @@ class BackwardResolver:
             query, before_ea, func_ea, lambda instr, q: self._match_register_definition(instr, q, func_ea)
         )
         if not results:
-            return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="every path into this block loops back")
+            return self._stop(UnknownReason.NO_DEFINITION_FOUND, before_ea, "every path into this block loops back")
         if _NOT_FOUND in results:
-            return unknown(UnknownReason.NO_DEFINITION_FOUND, detail=f"reg{reg} undefined on entry before {before_ea:#x}")
+            return self._stop(
+                UnknownReason.NO_DEFINITION_FOUND, func_ea, f"reg{reg} undefined on entry before {before_ea:#x}"
+            )
         return join_all(results)
 
     def _match_register_definition(
@@ -575,10 +606,10 @@ class BackwardResolver:
                 value = self._interpret_definition(instr, op.number, func_ea, lane)
                 value = slice_value(value, 0, write.bit_size)
                 return query.combine(slice_value(value, query.low - low, width))
-            # Only scalar MOV preserves all other lanes here. Keep the
+            # Scalar MOV and SETcc preserve all other lanes. Keep the
             # newest definition of each bit until every bit is accounted for.
             if (
-                instr.mnem == "mov" and op.number == 0 and not instr.is_repeated
+                (instr.mnem == "mov" or is_byte_set(instr)) and op.number == 0 and not instr.is_repeated
                 and identity not in instr.implicit_reg_writes
                 and 0 <= query.low <= low < high <= query.high <= 64
                 and write.bit_size in (8, 16) and write.parent_bit_size <= 64
@@ -642,7 +673,9 @@ class BackwardResolver:
         if size <= 0:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="invalid memory read width")
         if not self._budget.step():
-            return unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"step limit resolving memory before {before_ea:#x}")
+            return self._stop(
+                UnknownReason.BUDGET_EXCEEDED, before_ea, f"step limit resolving memory before {before_ea:#x}"
+            )
         func_ea = self._func_ea_for(before_ea)
         if base_reg is None:
             query = _MemoryQuery(size, address=self._wrap_address(disp))
@@ -654,7 +687,7 @@ class BackwardResolver:
             if stack is not None:
                 query = _MemoryQuery(size, stack=stack, is_argument_slot=is_argument_slot, allow_padding=allow_padding)
             elif base_reg == self.port.stack_pointer_reg():
-                return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="stack pointer position is unknown here")
+                return self._stop(UnknownReason.NO_DEFINITION_FOUND, before_ea, "stack pointer position is unknown here")
             else:
                 base_value = self._base_value(base_reg, before_ea)
                 base_int = int_of(base_value)
@@ -703,6 +736,8 @@ class BackwardResolver:
         return result
 
     def _match_memory_definition(self, instr: Instruction, query: _MemoryQuery, func_ea: int):
+        if instr.may_write_other_memory:
+            return self._possible_alias(instr)
         if self._trace and instr.lowers_destination and query.stack is not None:
             dst = instr.operand(0)
             if dst is not None and dst.reg == self.port.stack_pointer_reg():
@@ -1105,10 +1140,10 @@ class BackwardResolver:
     # -- shared instruction interpretation -----------------------------------------------
     def _resolve_at_instruction_impl(self, ea: int, dest_operand: int) -> ValueLattice:
         if not self._budget.step():
-            return unknown(UnknownReason.BUDGET_EXCEEDED, detail=f"step limit interpreting {ea:#x}")
+            return self._stop(UnknownReason.BUDGET_EXCEEDED, ea, f"step limit interpreting {ea:#x}")
         instr = self.cache.get(ea)
         if instr is None:
-            return unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")
+            return self._stop(UnknownReason.ADAPTER_ERROR, ea, f"failed to decode {ea:#x}")
         func_ea = self._func_ea_for(ea)
         return self._interpret_definition(instr, dest_operand, func_ea)
 
@@ -1119,7 +1154,7 @@ class BackwardResolver:
         if self._trace:
             op = instr.operand(dest_operand)
             self._trace.record(
-                "definition", instr.ea, f"{instr.mnem} operand {dest_operand}",
+                "definition", instr.ea, f"{getattr(instr, 'native_mnem', instr.mnem)} operand {dest_operand}",
                 width=op.dtype_size if op and op.dtype_size else None,
             )
         if key in self._interpreted:
@@ -1130,7 +1165,7 @@ class BackwardResolver:
                 UnknownReason.LOOP_NON_CONVERGENT, detail=f"{instr.mnem} at {instr.ea:#x} depends on its own result"
             )
         if len(self._in_progress) >= _MAX_DEFINITION_DEPTH:
-            return unknown(UnknownReason.BUDGET_EXCEEDED, detail="chain of definitions is too long")
+            return self._stop(UnknownReason.BUDGET_EXCEEDED, instr.ea, "chain of definitions is too long")
         self._in_progress.add(key)
         if self._trace:
             previous_ea = self._trace.current_ea
@@ -1237,6 +1272,7 @@ class BackwardResolver:
     # -- caching ----------------------------------------------------------------------------
     def _drop_stale_caches(self) -> None:
         if self._cache_generation != self.cache.generation:
+            self._arm = architecture_name(self.port) == "aarch64"
             self._cache_generation = self.cache.generation
             self._func_cache.clear()
             self._cfg_cache.clear()

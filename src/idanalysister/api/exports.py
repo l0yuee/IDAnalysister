@@ -135,6 +135,15 @@ _COLUMNS = (
     "instruction_value",
     "hexrays_value",
     "evidence_level",
+    "query_scope",
+    "raw_coverage",
+    "raw_unique",
+    "interpretation",
+    "stop_ea",
+    "last_definition",
+    "limits",
+    "suggestion",
+    "return_trace",
 )
 
 
@@ -168,6 +177,7 @@ def _csv_cell(value) -> str:
 def _argument_columns(arg: dict) -> dict:
     raw_kind, raw, raw_reason = _display(arg["raw_value"])
     kind, processed, reason = _display(arg["processed_value"])
+    review = arg["review"]
     fields = dict(
         record="argument",
         arg_index=arg["index"],
@@ -181,6 +191,14 @@ def _argument_columns(arg: dict) -> dict:
         processed_type=kind,
         processed_value=processed,
         reason=reason,
+        raw_coverage=review["coverage"],
+        raw_unique=review["unique"],
+        interpretation=review["interpretation"],
+        stop_ea=review["stop_ea"],
+        last_definition=review["last_definition"],
+        limits=_compact(review["limits"]) if review["limits"] else "",
+        suggestion=review["suggestion"],
+        return_trace=_compact(arg["return_trace"]) if "return_trace" in arg else "",
     )
     if pair := arg.get("comparison"):
         fields.update(
@@ -215,6 +233,8 @@ def export_csv(report: _Report, path: str | PathLike[str]) -> None:
 
         for target in selection.targets:
             context = dict(func_ea=hex(target.func_ea), target_cancelled=target.cancelled)
+            if target.scope:
+                context["query_scope"] = _compact(target.scope.to_dict())
             if not target.call_sites:
                 row(**context, record="target")
             for site, status in _sites(target):
@@ -360,6 +380,23 @@ def _site_html(site: dict, status: str) -> str:
             )
         chunks.append("</tbody></table>")
         for arg in site["arguments"]:
+            review = arg["review"]
+            info = [f'Raw coverage {review["coverage"]}', f'interpretation {review["interpretation"]}']
+            if review["unique"] is not None:
+                info.append("unique" if review["unique"] else "uniqueness unconfirmed")
+            for key, label in (("stop_ea", "stop"), ("last_definition", "last definition")):
+                if review[key] is not None:
+                    info.append(f"{label} {review[key]}")
+            info.extend(review["limits"])
+            if review["suggestion"]:
+                info.append(review["suggestion"])
+            chunks.append(f'<p>Arg {arg["index"]} · {_html(" · ".join(info))}</p>')
+            if chain := arg.get("return_trace"):
+                chunks.append(f'<details><summary>Arg {arg["index"]} · Return substitutions</summary>')
+                for step in chain["steps"]:
+                    chunks.append(f'<p><code>{step["call_ea"]}</code> · {_html(step["expression"])} → '
+                                  f'{_value_html(step["value"])}</p>')
+                chunks.append(_value_html(chain["value"]) + "</details>")
             if pair := arg.get("comparison"):
                 chunks.append(
                     f'<details open><summary>Arg {arg["index"]} · {pair["status"]}</summary>'
@@ -386,6 +423,9 @@ def export_html(report: _Report, path: str | PathLike[str]) -> None:
         for target in selection.targets:
             state = " · cancelled" if target.cancelled else ""
             stream.write(f"<h2>Target {target.func_ea:#x} · {target.call_count} call sites{state}</h2>\n")
+            if target.scope:
+                scope = _html(_compact(target.scope.to_dict()))
+                stream.write(f"<details><summary>Query scope</summary><code>{scope}</code></details>\n")
             for site, status in _sites(target):
                 stream.write(_site_html(site, status))
         stream.write("</main></body></html>\n")

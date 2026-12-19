@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Sequence
 
+from idanalysister.core.architecture import stack_return_size
 from idanalysister.core.ida_types import ArgPart
 from idanalysister.errors import ConventionError
 
@@ -86,7 +87,8 @@ class EntrySlot:
     """One scalar at function entry, before the first instruction.
 
     Exactly one of `reg` and `stack_offset` holds a location. Offset zero
-    at the entry SP names the return address. Width is measured in bytes.
+    names the return address on x86 and the first stack slot on AArch64.
+    Width is measured in bytes.
     """
 
     index: int
@@ -98,11 +100,12 @@ class EntrySlot:
 def _reserved_ranges(slots: Sequence[ArgSlot], port: "IdaPort", *, caller: bool):
     """Reserve each physical fragment even when its value cannot be tracked.
 
-    Both layouts use the stack namespace above the return address. A custom
+    Both layouts use the stack namespace above any return address. A custom
     entry offset applies only on the callee side. Otherwise, reserve the
     location after a near call, without seeding a symbolic value there.
     """
     word = port.pointer_size()
+    bias = stack_return_size(port)
     for index, slot in enumerate(slots):
         if slot.kind is SlotKind.COMPOSITE:
             if not isinstance(slot.parts, tuple) or len(slot.parts) > 16:
@@ -114,7 +117,7 @@ def _reserved_ranges(slots: Sequence[ArgSlot], port: "IdaPort", *, caller: bool)
             else:
                 offset = slot.stack_offset
                 if not caller and type(slot.entry_stack_offset) is int:
-                    offset = slot.entry_stack_offset - word
+                    offset = slot.entry_stack_offset - bias
                 elif slot.kind is SlotKind.STACK_PUSH and type(slot.stack_push_position) is int:
                     offset = slot.stack_push_position * word
                 parts = (ArgPart(0, slot.size, stack_offset=offset),)
@@ -124,7 +127,7 @@ def _reserved_ranges(slots: Sequence[ArgSlot], port: "IdaPort", *, caller: bool)
             if not isinstance(part, ArgPart) or type(part.size) is not int or part.size not in (1, 2, 4, 8):
                 continue
             if type(part.stack_offset) is int and part.stack_offset >= 0:
-                parent, start = -1, (word + part.stack_offset) * 8
+                parent, start = -1, (bias + part.stack_offset) * 8
             else:
                 reg = port.register_by_name(part.reg_name) if isinstance(part.reg_name, str) else part.reg
                 if type(reg) is not int or not 0 <= reg < 1 << 32:
@@ -160,6 +163,7 @@ def validate_entry_slots(
     if slots and len(slots) != num_args:
         raise ConventionError("expected one ordered slot per argument")
     ranges = list(_reserved_ranges(slots, port, caller=caller))
+    bias = stack_return_size(port)
     for index, entry in enumerate(entries):
         if entry is None:
             continue
@@ -169,7 +173,7 @@ def validate_entry_slots(
             raise ConventionError(f"invalid entry size for argument {index}")
         if entry.reg is None:
             offset = entry.stack_offset
-            if type(offset) is not int or offset < word or offset + entry.size > 1 << (8 * word):
+            if type(offset) is not int or offset < bias or offset + entry.size > 1 << (8 * word):
                 raise ConventionError(f"invalid entry stack offset for argument {index}")
             # A separate namespace from all nonnegative register numbers.
             parent, start = -1, offset * 8
@@ -182,6 +186,9 @@ def validate_entry_slots(
             ):
                 raise ConventionError(f"invalid entry register for argument {index}")
             view = port.register_view(entry.reg, entry.size)
+            if view is None and not bias:
+                result[index] = None
+                continue
             parent, start = (entry.reg, 0) if view is None else (view.parent, view.bit_offset)
             if view is not None and (
                 view.bit_size != entry.size * 8 or start + view.bit_size > view.parent_bit_size
@@ -233,6 +240,7 @@ class CallingConvention(ABC):
         # The facade can call this default implementation on a legacy
         # duck-typed convention which has no ABI translation hook.
         translate = getattr(self, "_entry_stack_offset", None)
+        bias = stack_return_size(port)
         for slot in slots:
             if slot.floating or slot.kind is SlotKind.COMPOSITE:
                 # Forward and interprocedural tracking only seed integer slots.
@@ -251,7 +259,7 @@ class CallingConvention(ABC):
                 offset = (
                     translate(slot, port) if translate is not None else getattr(slot, "entry_stack_offset", None)
                 )
-                if type(offset) is int and word <= offset and offset + size <= 1 << (8 * word):
+                if type(offset) is int and bias <= offset and offset + size <= 1 << (8 * word):
                     entries[slot.index] = EntrySlot(slot.index, None, offset, size)
         return validate_entry_slots(entries, num_args, port, slots=slots)
 

@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from os import PathLike
+from typing import TYPE_CHECKING
 
 from idanalysister.api.analysis import ReportQueries
 from idanalysister.api.assessment import EvidenceLevel, assess
 from idanalysister.api.comparison import ComparisonStatus, EngineComparison
 from idanalysister.api.exports import ExportMixin
+from idanalysister.api.review import ArgumentReview, QueryScope, review_argument
 from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
 from idanalysister.core.values import Unknown, ValueLattice
+
+if TYPE_CHECKING:
+    from idanalysister.api.returns import ReturnTrace
 
 
 class _JsonResult:
@@ -77,6 +82,11 @@ class ArgumentResult(_JsonResult):
     #: The declared interpretation, independent of the value actually found.
     type_name: str | None = None
     comparison: EngineComparison | None = None
+    return_trace: ReturnTrace | None = None
+
+    @property
+    def review(self) -> ArgumentReview:
+        return review_argument(self)
 
     @property
     def evidence_level(self) -> EvidenceLevel:
@@ -94,7 +104,8 @@ class ArgumentResult(_JsonResult):
     @property
     def path_evidence(self) -> tuple[EvidenceStep, ...]:
         """Control-flow choices and outcomes, in exploration order."""
-        kinds = {"merge", "conditional_move", "path", "alternative", "loop", "incomplete_cfg", "limit"}
+        kinds = {"merge", "conditional_move", "conditional_set", "conditional_carry", "path", "alternative",
+                 "loop", "incomplete_cfg", "limit"}
         return tuple(event for event in self.evidence if event.kind in kinds)
 
     @property
@@ -141,13 +152,15 @@ class ExtractionReport(_JsonResult, ReportQueries, ExportMixin):
     func_ea: int
     call_sites: tuple[CallSiteResult, ...]
     cancelled: bool = False
+    scope: QueryScope | None = field(default=None, compare=False, kw_only=True)
 
     @property
     def complete(self) -> bool:
         return not self.cancelled
 
-    def _with_sites(self, sites: tuple[CallSiteResult, ...]) -> ExtractionReport:
-        return replace(self, call_sites=sites)
+    def _with_sites(self, sites: tuple[CallSiteResult, ...], selection: str = "selection") -> ExtractionReport:
+        scope = self.scope or QueryScope("unknown")
+        return replace(self, call_sites=sites, scope=scope.selected(selection))
 
     @property
     def call_count(self) -> int:
@@ -186,7 +199,7 @@ class BatchReport(_JsonResult, ReportQueries, ExportMixin):
             and (not self.requested_targets or self.requested_targets == tuple(r.func_ea for r in self.reports))
         )
 
-    def _with_sites(self, sites: tuple[CallSiteResult, ...]) -> BatchReport:
+    def _with_sites(self, sites: tuple[CallSiteResult, ...], selection: str = "selection") -> BatchReport:
         # Queries return an ordered subsequence of the original objects.
         # Keep target boundaries even in hand-assembled, repeated reports.
         selected = iter(sites)
@@ -198,5 +211,5 @@ class BatchReport(_JsonResult, ReportQueries, ExportMixin):
                 if site is current:
                     kept.append(site)
                     current = next(selected, None)
-            reports.append(report._with_sites(tuple(kept)))
+            reports.append(report._with_sites(tuple(kept), selection))
         return replace(self, reports=tuple(reports))

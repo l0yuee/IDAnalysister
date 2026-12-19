@@ -3,8 +3,7 @@
 Each is a small declarative `RegisterThenStackConvention`: a fixed list of
 register names for the first N arguments, then either a `push` sequence
 (cdecl/stdcall/fastcall/thiscall on x86) or a fixed stack-pointer offset per
-remaining argument (the x86-64 ABIs, which pass overflow arguments at a
-known `[rsp+K]` rather than via `push`).
+remaining argument (`[rsp+K]` on x86-64 and `[sp+K]` on AArch64).
 """
 
 from __future__ import annotations
@@ -13,6 +12,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind
+from idanalysister.core.architecture import architecture_name, stack_return_size
+from idanalysister.errors import ConventionError
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -35,6 +36,7 @@ class RegisterThenStackConvention(CallingConvention):
     positional: bool = False
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
+        validate_architecture(self.name, port)
         result: list[ArgSlot] = []
         for index in range(num_args):
             if index < len(self.register_names):
@@ -58,7 +60,7 @@ class RegisterThenStackConvention(CallingConvention):
         return entries
 
     def _entry_stack_offset(self, slot: ArgSlot, port: "IdaPort") -> int | None:
-        """A near call pushes the return address below the caller's SP.
+        """A near x86 call pushes the return address. AArch64 stores it in LR.
 
         Explicit argument-area offsets already account for any shadow space.
         An inferred layout pointing into that space is unsafe to seed.
@@ -73,13 +75,14 @@ class RegisterThenStackConvention(CallingConvention):
         elif slot.kind is SlotKind.STACK_OFFSET:
             offset = slot.stack_offset
             if type(offset) is int and offset >= self.stack_base_offset:
-                return word + offset
+                return stack_return_size(port) + offset
         return None
 
     def slots_after(self, known: list[ArgSlot], num_args: int, port: "IdaPort") -> list[ArgSlot] | None:
         """Slots for the arguments from `len(known)` up to `num_args`, each
         of pointer size, given where the ones before them are. `None` if
         `known` isn't a list this convention would produce."""
+        validate_architecture(self.name, port)
         size = port.pointer_size()
         registers = [port.register_by_name(name) for name in self.register_names]
         taken = []
@@ -166,7 +169,16 @@ SYSV_X64 = RegisterThenStackConvention(
     stack_arg_size=8,
 )
 
+#: AAPCS64 scalar integer and pointer layout. BL writes LR without pushing.
+AAPCS64 = RegisterThenStackConvention(
+    name="aapcs64",
+    register_names=tuple(f"x{i}" for i in range(8)),
+    stack_mode="offset",
+    stack_arg_size=8,
+)
+
 BUILTIN_TEMPLATES: dict[str, CallingConvention] = {
+    "aapcs64": AAPCS64,
     "cdecl": CDECL,
     "stdcall": STDCALL,
     "fastcall": FASTCALL,
@@ -174,6 +186,18 @@ BUILTIN_TEMPLATES: dict[str, CallingConvention] = {
     "ms_x64": MS_X64,
     "sysv_x64": SYSV_X64,
 }
+
+
+def validate_architecture(name: str, port: "IdaPort") -> None:
+    """Keep built-in ABI families separate even when register numbers overlap."""
+    if name not in BUILTIN_TEMPLATES:
+        return
+    arch = architecture_name(port)
+    if name == "aapcs64":
+        if arch != "aarch64" or port.pointer_size() != 8:
+            raise ConventionError("aapcs64 requires a 64-bit AArch64 database")
+    elif arch not in ("x86", "x86_64"):
+        raise ConventionError(f"{name} requires an x86 or x64 database")
 
 
 def by_name(name: str) -> CallingConvention:

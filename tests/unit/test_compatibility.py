@@ -72,6 +72,16 @@ def test_unsupported_architecture_or_incomplete_port(modules):
     }
 
 
+def test_address_interfaces_work_without_legacy_function_pointers(modules):
+    modules["ida_funcs"] = SimpleNamespace(get_func_start=bool, get_func_entry_info=bool, func_entry_info_t=bool)
+    modules["ida_frame"] = SimpleNamespace(get_func_spd=bool)
+    modules["ida_gdl"] = SimpleNamespace(qflow_chart_ea_t=bool)
+    assert check_compatibility().compatible
+    modules["ida_frame"] = SimpleNamespace(get_spd=bool)
+    modules["ida_gdl"] = SimpleNamespace(FlowChart=bool)
+    assert set(check_compatibility().issues) == {"missing_api:ida_frame", "missing_api:ida_gdl"}
+
+
 def test_absent_kernel_and_raising_probes_are_safe(monkeypatch):
     monkeypatch.setitem(sys.modules, "ida_kernwin", None)
     report = check_compatibility()

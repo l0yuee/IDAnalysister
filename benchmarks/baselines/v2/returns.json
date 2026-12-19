@@ -1,0 +1,3898 @@
+{
+  "suite": "returns",
+  "idanalysister": "2.0.0",
+  "python": "3.13.9",
+  "system": "Windows",
+  "source_sha256": "52378a984ff061629bf865eb39a79c2819c22a0511dab6c9bb752b8cec19abd3",
+  "ida_version": "9.4",
+  "configurations": [
+    {
+      "build": "gcc/32/debug",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/32/frame",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/32/release",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/debug",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/frame",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 11
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 0.8461538461538461,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/release",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/debug",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/frame",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/release",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/debug",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/frame",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/release",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/debug",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/Od",
+        "/Ob0",
+        "/Oy-",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/frame",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob0",
+        "/Oy-",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/release",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob2",
+        "/Oy",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/debug",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/Od",
+        "/Ob0",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/frame",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob0",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/release",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob2",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 11,
+        "correct": 11,
+        "false_concrete": 0,
+        "unknown": 1,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 13,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.9166666666666666,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.08333333333333333,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    }
+  ],
+  "joint_paths": {
+    "exact_calls": 18,
+    "calls": 18,
+    "covered": 36,
+    "expected": 36,
+    "extra": 0,
+    "missing": 0,
+    "regressions": [],
+    "samples": {
+      "gcc/32/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/debug/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/frame/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/release/pass_select": {
+        "observed": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            29,
+            12,
+            34
+          ],
+          [
+            31,
+            12,
+            34
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      }
+    }
+  },
+  "measured": {
+    "counts": {
+      "total": 216,
+      "concrete": 196,
+      "correct": 196,
+      "false_concrete": 0,
+      "unknown": 20,
+      "symbolic": 0,
+      "missing": 0,
+      "expected_candidates": 234,
+      "covered_candidates": 232
+    },
+    "metrics": {
+      "precision": 1.0,
+      "resolution_rate": 0.9074074074074074,
+      "false_concrete_rate": 0.0,
+      "unknown_rate": 0.09259259259259259,
+      "candidate_coverage": 0.9914529914529915,
+      "regression_count": null
+    }
+  },
+  "schema_version": 1,
+  "counts": {
+    "total": 216,
+    "concrete": 196,
+    "correct": 196,
+    "false_concrete": 0,
+    "unknown": 20,
+    "symbolic": 0,
+    "missing": 0,
+    "expected_candidates": 234,
+    "covered_candidates": 232
+  },
+  "metrics": {
+    "precision": 1.0,
+    "resolution_rate": 0.9074074074074074,
+    "false_concrete_rate": 0.0,
+    "unknown_rate": 0.09259259259259259,
+    "candidate_coverage": 0.9914529914529915,
+    "regression_count": null
+  },
+  "regressions": [],
+  "unexpected_candidates": [],
+  "samples": [
+    {
+      "key": "clang/32/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "NO_DEFINITION_FOUND"
+    },
+    {
+      "key": "gcc/64/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "NO_DEFINITION_FOUND"
+    },
+    {
+      "key": "gcc/64/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/debug/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/frame/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_call/0",
+      "expected": [
+        "0xd"
+      ],
+      "status": "correct",
+      "actual": "0xd",
+      "candidates": [
+        "0xd"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_call/1",
+      "expected": [
+        "0x21"
+      ],
+      "status": "correct",
+      "actual": "0x21",
+      "candidates": [
+        "0x21"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_call/2",
+      "expected": [
+        "0x4d"
+      ],
+      "status": "correct",
+      "actual": "0x4d",
+      "candidates": [
+        "0x4d"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_direct/0",
+      "expected": [
+        "0x11"
+      ],
+      "status": "correct",
+      "actual": "0x11",
+      "candidates": [
+        "0x11"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_direct/1",
+      "expected": [
+        "0x17"
+      ],
+      "status": "correct",
+      "actual": "0x17",
+      "candidates": [
+        "0x17"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_direct/2",
+      "expected": [
+        "0x29"
+      ],
+      "status": "correct",
+      "actual": "0x29",
+      "candidates": [
+        "0x29"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_local/0",
+      "expected": [
+        "0x14"
+      ],
+      "status": "correct",
+      "actual": "0x14",
+      "candidates": [
+        "0x14"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_local/1",
+      "expected": [
+        "0x26"
+      ],
+      "status": "correct",
+      "actual": "0x26",
+      "candidates": [
+        "0x26"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_local/2",
+      "expected": [
+        "0x1f4"
+      ],
+      "status": "correct",
+      "actual": "0x1f4",
+      "candidates": [
+        "0x1f4"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_select/0",
+      "expected": [
+        "0x1d",
+        "0x1f"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x1d",
+        "0x1f"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/release/pass_select/1",
+      "expected": [
+        "0xc"
+      ],
+      "status": "correct",
+      "actual": "0xc",
+      "candidates": [
+        "0xc"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/pass_select/2",
+      "expected": [
+        "0x22"
+      ],
+      "status": "correct",
+      "actual": "0x22",
+      "candidates": [
+        "0x22"
+      ],
+      "reason": null
+    }
+  ],
+  "analyst": {
+    "unique_recovered": {
+      "count": 196,
+      "total": 198,
+      "rate": 0.98989898989899
+    },
+    "multiple_exact": {
+      "count": 18,
+      "total": 18,
+      "rate": 1.0
+    },
+    "calls_exact": {
+      "count": 71,
+      "total": 72,
+      "rate": 0.9861111111111112
+    },
+    "calls_observed": {
+      "count": 72,
+      "total": 72,
+      "rate": 1.0
+    },
+    "extra_candidates": 0
+  }
+}

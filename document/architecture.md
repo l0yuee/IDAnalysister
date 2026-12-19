@@ -519,6 +519,7 @@ and zero-based argument indices.
 | x86 thiscall | 1 | 0 | 4 |
 | Microsoft x64 | 4 | 0x20 | 0x28 |
 | System V AMD64 | 6 | 0 | 8 |
+| AAPCS64 integer subset | 8 | 0 | 8 |
 
 The Microsoft x64 caller reserves 32 bytes of home space before the
 first stack argument. A typed argument may occupy only part of a slot.
@@ -770,7 +771,28 @@ the original candidates. Comparison conflicts retain both inputs. A missing
 trace cannot confer proof. The native review list, filters, counts and
 exports use the same argument classification.
 
-## 16. Testing strategy
+## 16. Processor backends and review state in 2.0
+
+### Separate observations
+
+The instruction adapter exposes architecture as well as pointer width. Legacy adapters with only bitness retain the x86 interpretation. `core.architecture` separates the x86 stack return slot from the AArch64 link register. The [AArch64 adapter](aarch64.md) normalizes register views, immediates, direct and indirect branches and supported scalar and pair transfers. Unknown write extent invalidates facts that might overlap. Processor-specific decoding stays outside the generic query and reporting code.
+
+The default single-site API returns a call. `extract_call_report` wraps the same calculation in a restricted, single-site scope. A target query records its enumerated scope, selected convention, policy and bounded settings. [Evidence comparison](review.md) tracks values and the supporting observations separately. The comparison ignores trace order, repeated visits and timing. Selected subsets retain their limitations. Checkpoints can reuse a completed prefix only after checking the live environment, site and any changed dependencies.
+
+### Bounded queries
+
+- [Joint paths](paths.md) enumerate common incoming routes and conditional instruction choices. They retain definitions and branch decisions for the full tuple. Unsupported conditions and budget limits remain in the result.
+- [Return substitution](returns.md) binds scalar inputs to one invocation at a time before engine comparison. It does not execute instructions from the database. Preserve the symbolic expression and the failure when a contract is incomplete.
+- [Object memory](memory.md) replays byte ranges, invalidates possible aliases and distinguishes initialization, observed writes and declared call effects. The ordinary type processor reads a static snapshot. Choose object replay to ask about a possible intervening modification.
+- [Call discovery](discovery.md) starts at the caller, retaining each target's own signature and the unresolved routes. Normal incoming-reference queries do not silently expand to speculative edges.
+
+### Review and persistence
+
+[ReviewSession](review.md) stores immutable report snapshots and explicit selection data. Notes are linked to the snapshot they describe. Derived review status checks settings, evidence, module identity and relative addresses. [Cross-build matching](builds.md) automatically projects same-image addresses. For different binaries, at least two hints must agree for a proposal. Only a one-to-one accepted mapping is eligible for an explicit note transfer. Imported notes require review.
+
+The local reader accepts only data and named types. [Portable configuration](migration.md) uses built-ins or an explicitly supplied extension registry. Session and configuration version 2 coexist with call schema 1. Sharing builds a new allowlisted projection, so unknown raw fields and extensions cannot flow through by default. Raw reports, checkpoints and sessions are private outputs. All desktop file choices and IDB calls stay on the UI thread.
+
+## 17. Testing strategy
 
 - [Accuracy evaluation](../benchmarks/README.md) uses an independent integer oracle and stable sample identifiers. Synthetic cases run offline. A separate C corpus exercises compiler, bitness and profile combinations in IDA. Missing builds stay visible in the denominator. A baseline comparison checks individual cases to detect a lost candidate or a newly incorrect constant even when totals improve.
 - Real IDA fixtures cover mixed locations, low scalar lanes, local type layouts and decompiler constants. Adapter tests isolate unavailable licenses and malformed results. UI tests simulate the form, chooser and timer APIs.
@@ -801,3 +823,4 @@ exports use the same argument classification.
   references, plugin loading and native form compilation. Headless tests
   cannot exercise interactive rendering. Tests marked `requires_hexrays`
   also need a decompiler license.
+- `workflow64.asm` exercises common paths, scalar substitution, overlapping writes, indirect targets, restart and saved history. `arguments_a64.S` covers AAPCS64 registers and stack positions, narrow and paired memory operations, returns and control transfers on real idalib. [Benchmark results](../benchmarks/README.md) separate synthetic cases, shared-source compiler variants and a second source family.

@@ -1,0 +1,4494 @@
+{
+  "suite": "holdout",
+  "idanalysister": "2.0.0",
+  "python": "3.13.9",
+  "system": "Windows",
+  "source_sha256": "3f05c88678f7df93e8b37e15fb4714c356f4dc20394f9e438f5a7d8189340ab7",
+  "ida_version": "9.4",
+  "configurations": [
+    {
+      "build": "gcc/32/debug",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/32/frame",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/32/release",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/debug",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/frame",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "gcc/64/release",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "13.4.0",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/debug",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/frame",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/32/release",
+      "status": "measured",
+      "flags": [
+        "-m32",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/debug",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O0",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/frame",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "-fno-inline",
+        "-fno-omit-frame-pointer",
+        "-fno-optimize-sibling-calls",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "clang/64/release",
+      "status": "measured",
+      "flags": [
+        "-m64",
+        "-c",
+        "-ffreestanding",
+        "-O2",
+        "callers.c",
+        "-o",
+        "callers.obj"
+      ],
+      "compiler_version": "19.1.7",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/debug",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/Od",
+        "/Ob0",
+        "/Oy-",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/frame",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob0",
+        "/Oy-",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 0.8666666666666667,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/32/release",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob2",
+        "/Oy",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 0.8666666666666667,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/debug",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/Od",
+        "/Ob0",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 15
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 1.0,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/frame",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob0",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 0.8666666666666667,
+        "regression_count": null
+      }
+    },
+    {
+      "build": "msvc/64/release",
+      "status": "measured",
+      "flags": [
+        "/nologo",
+        "/c",
+        "/O2",
+        "/Ob2",
+        "callers.c"
+      ],
+      "compiler_version": "19.52.37032",
+      "counts": {
+        "total": 12,
+        "concrete": 9,
+        "correct": 9,
+        "false_concrete": 0,
+        "unknown": 3,
+        "symbolic": 0,
+        "missing": 0,
+        "expected_candidates": 15,
+        "covered_candidates": 13
+      },
+      "metrics": {
+        "precision": 1.0,
+        "resolution_rate": 0.75,
+        "false_concrete_rate": 0.0,
+        "unknown_rate": 0.25,
+        "candidate_coverage": 0.8666666666666667,
+        "regression_count": null
+      }
+    }
+  ],
+  "joint_paths": {
+    "exact_calls": 32,
+    "calls": 36,
+    "covered": 64,
+    "expected": 72,
+    "extra": 0,
+    "missing": 0,
+    "regressions": [],
+    "samples": {
+      "gcc/32/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/frame/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/32/release/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/frame/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "gcc/64/release/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/frame/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/32/release/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/frame/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "clang/64/release/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/frame/select_format": {
+        "observed": [],
+        "complete": false,
+        "unresolved": 1,
+        "truncated": false,
+        "unverified": 0,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": false,
+        "missing": false
+      },
+      "msvc/32/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/32/release/select_format": {
+        "observed": [],
+        "complete": false,
+        "unresolved": 1,
+        "truncated": false,
+        "unverified": 0,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": false,
+        "missing": false
+      },
+      "msvc/64/debug/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/debug/select_format": {
+        "observed": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/frame/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/frame/select_format": {
+        "observed": [],
+        "complete": false,
+        "unresolved": 1,
+        "truncated": false,
+        "unverified": 0,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": false,
+        "missing": false
+      },
+      "msvc/64/release/dimensions": {
+        "observed": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "complete": true,
+        "unresolved": 0,
+        "truncated": false,
+        "unverified": 2,
+        "expected": [
+          [
+            7,
+            360,
+            640
+          ],
+          [
+            7,
+            640,
+            360
+          ]
+        ],
+        "exact": true,
+        "missing": false
+      },
+      "msvc/64/release/select_format": {
+        "observed": [],
+        "complete": false,
+        "unresolved": 1,
+        "truncated": false,
+        "unverified": 0,
+        "expected": [
+          [
+            9,
+            8,
+            24
+          ],
+          [
+            9,
+            12,
+            24
+          ]
+        ],
+        "exact": false,
+        "missing": false
+      }
+    }
+  },
+  "measured": {
+    "counts": {
+      "total": 216,
+      "concrete": 162,
+      "correct": 162,
+      "false_concrete": 0,
+      "unknown": 54,
+      "symbolic": 0,
+      "missing": 0,
+      "expected_candidates": 270,
+      "covered_candidates": 262
+    },
+    "metrics": {
+      "precision": 1.0,
+      "resolution_rate": 0.75,
+      "false_concrete_rate": 0.0,
+      "unknown_rate": 0.25,
+      "candidate_coverage": 0.9703703703703703,
+      "regression_count": null
+    }
+  },
+  "schema_version": 1,
+  "counts": {
+    "total": 216,
+    "concrete": 162,
+    "correct": 162,
+    "false_concrete": 0,
+    "unknown": 54,
+    "symbolic": 0,
+    "missing": 0,
+    "expected_candidates": 270,
+    "covered_candidates": 262
+  },
+  "metrics": {
+    "precision": 1.0,
+    "resolution_rate": 0.75,
+    "false_concrete_rate": 0.0,
+    "unknown_rate": 0.25,
+    "candidate_coverage": 0.9703703703703703,
+    "regression_count": null
+  },
+  "regressions": [],
+  "unexpected_candidates": [],
+  "samples": [
+    {
+      "key": "clang/32/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/32/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/32/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "clang/64/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "clang/64/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/32/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/32/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "gcc/64/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "gcc/64/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "UNSUPPORTED_INSTRUCTION"
+    },
+    {
+      "key": "msvc/32/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/32/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/32/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "UNSUPPORTED_INSTRUCTION"
+    },
+    {
+      "key": "msvc/32/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/debug/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/debug/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/debug/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x8",
+        "0xc"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/debug/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/frame/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/frame/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/frame/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "UNSUPPORTED_INSTRUCTION"
+    },
+    {
+      "key": "msvc/64/frame/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/colors/0",
+      "expected": [
+        "0x12"
+      ],
+      "status": "correct",
+      "actual": "0x12",
+      "candidates": [
+        "0x12"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/colors/1",
+      "expected": [
+        "0x34"
+      ],
+      "status": "correct",
+      "actual": "0x34",
+      "candidates": [
+        "0x34"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/colors/2",
+      "expected": [
+        "0x56"
+      ],
+      "status": "correct",
+      "actual": "0x56",
+      "candidates": [
+        "0x56"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/constants/0",
+      "expected": [
+        "0x0"
+      ],
+      "status": "correct",
+      "actual": "0x0",
+      "candidates": [
+        "0x0"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/constants/1",
+      "expected": [
+        "0x80000000"
+      ],
+      "status": "correct",
+      "actual": "0x80000000",
+      "candidates": [
+        "0x80000000"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/constants/2",
+      "expected": [
+        "0xffffffff"
+      ],
+      "status": "correct",
+      "actual": "0xffffffff",
+      "candidates": [
+        "0xffffffff"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/dimensions/0",
+      "expected": [
+        "0x7"
+      ],
+      "status": "correct",
+      "actual": "0x7",
+      "candidates": [
+        "0x7"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/dimensions/1",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/release/dimensions/2",
+      "expected": [
+        "0x168",
+        "0x280"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [
+        "0x168",
+        "0x280"
+      ],
+      "reason": "DIVERGENT_PATHS"
+    },
+    {
+      "key": "msvc/64/release/select_format/0",
+      "expected": [
+        "0x9"
+      ],
+      "status": "correct",
+      "actual": "0x9",
+      "candidates": [
+        "0x9"
+      ],
+      "reason": null
+    },
+    {
+      "key": "msvc/64/release/select_format/1",
+      "expected": [
+        "0x8",
+        "0xc"
+      ],
+      "status": "unknown",
+      "actual": null,
+      "candidates": [],
+      "reason": "UNSUPPORTED_INSTRUCTION"
+    },
+    {
+      "key": "msvc/64/release/select_format/2",
+      "expected": [
+        "0x18"
+      ],
+      "status": "correct",
+      "actual": "0x18",
+      "candidates": [
+        "0x18"
+      ],
+      "reason": null
+    }
+  ],
+  "analyst": {
+    "unique_recovered": {
+      "count": 162,
+      "total": 162,
+      "rate": 1.0
+    },
+    "multiple_exact": {
+      "count": 50,
+      "total": 54,
+      "rate": 0.9259259259259259
+    },
+    "calls_exact": {
+      "count": 68,
+      "total": 72,
+      "rate": 0.9444444444444444
+    },
+    "calls_observed": {
+      "count": 72,
+      "total": 72,
+      "rate": 1.0
+    },
+    "extra_candidates": 0
+  }
+}

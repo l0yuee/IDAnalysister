@@ -130,9 +130,15 @@ def runtime():
         "ida_nalt": NS(get_input_file_path=Mock(return_value=None)),
     }
     # A combined idalib + unit run may have real modules imported already.
-    with patch.dict(sys.modules, modules), patch.dict(vars(package)):
+    # Restore just the UI adapters. Restoring every sys.modules entry can
+    # reload lazy locator classes between tests and invalidate their identities.
+    with pytest.MonkeyPatch.context() as stubs, patch.dict(vars(package)):
+        for name, module in modules.items():
+            stubs.setitem(sys.modules, name, module)
         for name in ("dialogs", "plugin"):
-            sys.modules.pop(f"idanalysister.ui.{name}", None)
+            fullname = f"idanalysister.ui.{name}"
+            stubs.setitem(sys.modules, fullname, None)
+            sys.modules.pop(fullname)
             vars(package).pop(name, None)
         module = importlib.import_module("idanalysister.ui.plugin")
         port = FakeIdaPort(pointer_size=4)
@@ -182,10 +188,11 @@ def app(runtime):
 
 
 def test_popup_only_in_disassembly_and_lifecycle(runtime, app):
-    _, ui = runtime
+    module, ui = runtime
     assert set(app.actions) == {
         f"idanalysister:{key}"
-        for key in ("call", "function", "batch", "track", "summary", "origin", "return", "last", "export")
+        for key in ("call", "function", "batch", "track", "summary", "origin", "return", "last", "open_session",
+                    "discover", "export")
     }
     app.hooks.finish_populating_widget_popup(0, "popup")
     ui.attach_action_to_popup.assert_not_called()
@@ -198,7 +205,7 @@ def test_popup_only_in_disassembly_and_lifecycle(runtime, app):
     assert handler.activate(NS(cur_ea=0x1005)) == 1
     assert app.report is None
     app.term()
-    assert ui.unregister_action.call_count == 9
+    assert ui.unregister_action.call_count == len(module._ACTIONS)
 
 
 def test_registration_collision_does_not_remove_another_plugins_command(runtime):
@@ -1095,13 +1102,13 @@ def test_database_changed_while_wait_box_was_closing_rejects_completed_job(runti
 
 
 def test_unhook_failure_still_detaches_choosers_observers_and_actions(runtime, app, monkeypatch):
-    _, ui = runtime
+    module, ui = runtime
     table = _callers(runtime, app)
     handler = app.actions["idanalysister:call"]
     monkeypatch.setattr(app.hooks, "unhook", Mock(side_effect=RuntimeError("native failure")))
     with pytest.raises(RuntimeError, match="native failure"):
         app.term()
-    assert ui.unregister_action.call_count == 9
+    assert ui.unregister_action.call_count == len(module._ACTIONS)
     assert not app.tables and app.current is None and app.extractor is None
     table.command("Analyze again…")
     handler.activate(NS(cur_ea=0x1005))
@@ -1135,3 +1142,299 @@ def test_missing_native_selection_cannot_opt_in_to_a_different_engine(runtime, a
     assert "Engine mode" in ui.warning.call_args.args[0]
     assert app.report is None and module._RESULTS not in app.tables
     probe.assert_not_called()
+
+
+def test_preserve_batch_filter_focus_and_compare_single(runtime, app):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(caller_ea="1100", coverage="complete"))
+    table.command("Filter calls…")
+    assert table.OnGetSize() == 1
+    ui.Form.pending.append(dict(types="0:hex"))
+    table.command("Analyze this call…")
+    table.command("Compare with previous report")
+    rows = app.tables[module._DETAILS].rows
+    assert any(row.kind.startswith("Arg0") and "processed" in row.kind for row in rows)
+    assert any(row.kind == "Not covered" for row in rows)
+    ui.Form.pending.append(dict(field="processed"))
+    table.command("Show changed calls…")
+    assert app.current.call_count == 1
+    table.command("Return to parent report")
+    assert app.report.call_count == 2 and app.current.call_count == 1
+    assert app.filters["caller_ea"] == "1100"
+    assert app.book.current.position == (0x2000, 0x1105, 0)
+    table.command("Clear filter")
+    assert table.OnGetSize() == 2
+    ui.warning.assert_not_called()
+
+
+def test_session_save_load_and_protect_unmatched_database(runtime, app, tmp_path):
+    module, ui = runtime
+    module.ida_loader.get_path.return_value = str(tmp_path / "first.i64")
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(decision="confirmed", comment="one", tags="tag, second"))
+    table.command("Review decision…")
+    assert app.book.notes[0].tags == ("tag", "second")
+    path = tmp_path / "saved.json"
+    ui.ask_file.return_value = str(path)
+    table.command("Save review session…")
+    app.dispatch("open_session", 0)
+    assert app.book.notes[0].comment == "one" and not app.book.readonly
+    table.command("Show review notes")
+    assert "one" in app.tables[module._DETAILS].rows[0].text
+    module.ida_loader.get_path.return_value = str(tmp_path / "second.i64")
+    app.dispatch("open_session", 0)
+    ui.warning.assert_not_called()
+    assert app.book.readonly
+    assert table.OnGetLine(0)[1] == "0x1000"
+    table.OnSelectLine(0)
+    table.command("Analyze again…")
+    table.command("Save review session…")
+    assert ui.warning.call_count == 3
+    ui.jumpto.assert_not_called()
+    table.command("Show review notes")
+    assert ui.warning.call_count == 3
+
+
+def test_preview_and_export_exact_projection(runtime, app, tmp_path):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    table.command("Preview redacted export")
+    preview = app.tables[module._SHARE]
+    ui.ask_file.assert_not_called()
+    path = tmp_path / "shared.json"
+    ui.ask_file.return_value = str(path)
+    preview.command("Save redacted preview…")
+    assert json.loads(path.read_text("utf-8")) == preview.snapshot.to_dict()
+    assert "0x1005" not in path.read_text("utf-8")
+    assert app.current.call_count == 2
+    ui.warning.assert_not_called()
+
+
+def test_joint_paths_and_memory_input_from_result(runtime, app, tmp_path):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    table.command("Show argument combinations")
+    ui.warning.assert_not_called()
+    paths = app.tables[module._PATHS]
+    assert any("0xa" in row.text for row in paths.rows)
+    path = tmp_path / "paths.json"
+    ui.ask_file.return_value = str(path)
+    paths.command("Export paths JSON…")
+    assert json.loads(path.read_text("utf-8")) == paths.snapshot.to_dict()
+    ui.Form.pending.append(dict(size="4"))
+    table.command("Inspect pointer memory…")
+    ui.warning.assert_not_called()
+    assert app.tables[module._MEMORY].snapshot.target_ea == 0x1005
+
+
+def test_batch_accepts_individual_signature(runtime, app):
+    _, ui = runtime
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(abi="cdecl", count="1", types="0:hex"))
+    table.command("Save target signature…")
+    ui.Form.pending.append(dict(addresses="2000,1100", abi="cdecl", count="0"))
+    app.dispatch("batch", 0)
+    while app.task:
+        app.task.tick()
+    assert app.current.reports[0].call_sites[0].argument(0).processed_value.value == "0xa"
+    assert app.current.reports[1].scope.num_args == 0
+    ui.warning.assert_not_called()
+
+
+def test_discover_uses_current_signature_and_keeps_previous(runtime, app):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    previous = app.current
+    ui.Form.pending.append(dict(abi="cdecl", count="1", width="4"))
+    table.command("Save target signature…")
+    app.dispatch("discover", 0x1005)
+    rows = app.tables[module._DISCOVERY]
+    (site,) = rows.snapshot.call_sites
+    assert not site.indirect and site.is_unique
+    assert site.targets[0].result.argument(0).raw_value == Concrete(10)
+    assert any(r.kind == "Arguments" for r in rows.rows)
+    assert app.current is previous and app.book.presets[0].as_spec().return_size == 4
+    ui.warning.assert_not_called()
+
+
+def test_scalar_returns_toggle_and_comparable_single_scope(runtime, app):
+    module, ui = runtime
+    ui.Form.pending.append(dict(abi="cdecl", count="1", returns="On"))
+    app.dispatch("call", 0x1005)
+    report = app.current
+    assert report.scope.source == "single" and report.scope.returns
+    assert any(s.startswith("signatures=") for s in report.scope.settings)
+    ui.Form.pending.append(dict(returns="Off"))
+    app.tables[module._RESULTS].command("Analyze again…")
+    assert not app.current.scope.returns and app.extractor.return_policy is None
+    assert app.book.compare().configuration_changed
+    ui.warning.assert_not_called()
+
+
+def test_stop_and_resume_a_private_checkpoint(runtime, app, tmp_path):
+    _, ui = runtime
+    path = tmp_path / "first.json"
+    ui.ask_file.return_value = str(path)
+    options = dict(addresses="2000", abi="cdecl", count="1")
+    ui.Form.pending.append(dict(options, progress="Save"))
+    app.dispatch("batch", 0)
+    assert app.task.job.step_many(2)
+    ui.user_cancelled.return_value = True
+    app.task.tick()
+    assert app.current.cancelled and app.current.call_count == 1
+    initial = path.read_bytes()
+    assert str(tmp_path).encode() not in initial
+    ui.user_cancelled.return_value = False
+    next_path = tmp_path / "second.json"
+    ui.ask_file.side_effect = [str(path), str(next_path)]
+    ui.Form.pending.append(dict(options, progress="Resume and save as"))
+    app.dispatch("batch", 0)
+    job = app.task.job
+    while app.task:
+        app.task.tick()
+    assert job.reused_sites == 1 and app.current.call_count == 2, job.reuse_status
+    assert next_path.is_file() and path.read_bytes() == initial
+    ui.ask_file.side_effect = [str(next_path)]
+    ui.Form.pending.append(dict(options, progress="Resume"))
+    app.dispatch("batch", 0)
+    job = app.task.job
+    while app.task:
+        app.task.tick()
+    assert job.reused_sites == 2 and app.current.complete
+    ui.warning.assert_not_called()
+
+
+def test_cancelled_or_invalid_progress_choice_does_not_run(runtime, app, tmp_path):
+    module, ui = runtime
+    _callers(runtime, app)
+    old = app.current
+    opts = dict(progress="Save", addresses="2000", abi="cdecl", count="1")
+    ui.Form.pending.extend([opts, opts, opts])
+    ui.ask_file.return_value = None
+    app.dispatch("batch", 0)
+    assert not app.task and app.current is old
+    ui.warning.assert_not_called()
+    ui.ask_file.return_value = str(tmp_path / "not.json")
+    module.ida_nalt.get_input_file_path.return_value = ui.ask_file.return_value
+    app.dispatch("batch", 0)
+    assert "input" in ui.warning.call_args.args[0]
+    assert not app.task and app.current is old
+    ui.ask_file.return_value = str(tmp_path / "wrong.ext")
+    app.dispatch("batch", 0)
+    assert ".json" in ui.warning.call_args.args[0]
+    assert not app.task and app.current is old
+
+
+def test_build_choices_are_explicit_and_only_new_addresses_can_jump(runtime, app, tmp_path):
+    from dataclasses import replace
+
+    from idanalysister import BuildIdentity, ReviewSession
+
+    module, ui = runtime
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(module="shapes", identifier="second", base="1000", symbols="Include"))
+    table.command("Capture build context…")
+    assert app.book.current.build == BuildIdentity("shapes", "second", 0x1000)
+    assert len(app.book.current.fingerprints) == 2
+    old = ReviewSession("old-id", architecture="x86")
+    old.record(replace(app.current.reports[0],
+                       call_sites=tuple(replace(s, call_ea=s.call_ea+0x8000) for s in app.current.call_sites)))
+    old.annotate(0x2000, 0x9005, 0, decision="confirmed", comment="prior note")
+    old.set_build(BuildIdentity("shapes", "first", 0x1000),
+                  {(a, b+0x8000): fp for (a, b), fp in app.book.current.fingerprints})
+    old_path = tmp_path / "first.json"
+    old.save(old_path)
+    ui.ask_file.return_value = str(old_path)
+    table.command("Compare saved build…")
+    chooser = app.tables[module._BUILDS]
+    diff = chooser.snapshot.diff
+    assert not diff.matches and len(diff.candidates) == 4
+    assert not app.book.notes and "2 ambiguous" in chooser.rows[0].text
+    row = next(i for i, row in enumerate(chooser.rows) if row.kind == "Unmatched old")
+    chooser.OnSelectLine(row)
+    ui.jumpto.assert_not_called()
+    chooser.OnSelectLine(1)
+    ui.jumpto.assert_called_once_with(0x1005)
+    chooser.command("Reject this match", 1)
+    assert len(diff.candidates) == 3 and len(diff.rejected) == 1
+    chooser.command("Undo last match decision")
+    assert len(diff.candidates) == 4 and not diff.rejected
+    chooser.command("Confirm this match", 1)
+    assert diff.mapping == {(0x2000, 0x9005): (0x2000, 0x1005)}
+    assert not app.book.notes
+    ui.ask_file.return_value = str(tmp_path / "matches.json")
+    chooser.command("Export build comparison JSON…")
+    assert json.loads((tmp_path / "matches.json").read_bytes()) == diff.to_dict()
+    chooser.command("Transfer matched notes and close")
+    assert module._BUILDS not in app.tables
+    assert app.book.note(0x2000, 0x1005, 0).comment == "prior note"
+    assert app.book.status(0x2000, 0x1005, 0) == "needs_review"
+    table.command("Review arguments")
+    review = app.tables[module._REVIEW]
+    assert review.OnGetLine(0)[4] == "NEEDS_REVIEW"
+    assert "raw complete" in review.OnGetLine(0)[6]
+    ui.Form.pending.append({"decision": "confirmed"})
+    review.command("Review decision…")
+    assert all(row[2] != "NEEDS_REVIEW" for row in review.rows.rows)
+    assert app.book.status(0x2000, 0x1005, 0) == "confirmed"
+    ui.warning.assert_not_called()
+
+
+def test_build_decisions_reject_stale_data(runtime, app, tmp_path):
+    module, ui = runtime
+    table = _callers(runtime, app)
+    table.command("Compare saved build…")
+    assert "Capture" in ui.warning.call_args.args[0]
+    ui.Form.pending.append(dict(module="a", identifier="same"))
+    table.command("Capture build context…")
+    path = tmp_path / "build.json"
+    app.book.save(path)
+    ui.ask_file.return_value = str(path)
+    table.command("Compare saved build…")
+    chooser = app.tables[module._BUILDS]
+    assert len(chooser.snapshot.diff.matches) == 2
+    app.extractor.port.set_function(0x9000, 0x9002, ())
+    chooser.command("Reject this match", 1)
+    assert "Database changed" in ui.warning.call_args.args[0]
+    assert len(chooser.snapshot.diff.matches) == 2
+
+
+def test_same_database_edit_keeps_parent_locked_and_notes_reviewable(runtime, app, tmp_path):
+    module, ui = runtime
+    module.ida_loader.get_path.return_value = str(tmp_path / "tracked.i64")
+    table = _callers(runtime, app)
+    ui.Form.pending.append(dict(decision="confirmed", comment="evidence checked"))
+    table.command("Review decision…")
+    old_book = app.book
+    path = tmp_path / "prior.json"
+    ui.ask_file.return_value = str(path)
+    table.command("Save review session…")
+    assert "tracked.i64" not in path.read_text("utf-8")
+    app.extractor.port.set_memory(0x8000, b"new")
+    table = _callers(runtime, app)
+    assert app.book is old_book and app.book.cursor == 1
+    assert app.book.status(0x2000, 0x1005, 0) == "needs_review"
+    table.command("Return to parent report")
+    assert app.book.readonly
+    table.OnSelectLine(0)
+    ui.jumpto.assert_not_called()
+    assert "Read-only" in ui.warning.call_args.args[0]
+    ui.warning.reset_mock()
+    ui.Form.pending.append({"entry": "2 · 2 calls · function"})
+    table.command("Review history…")
+    assert app.book.cursor == 1 and not app.book.readonly
+    table.OnSelectLine(0)
+    ui.jumpto.assert_called_once_with(0x1005)
+    app.dispatch("open_session", 0)
+    assert app.book.readonly
+    table = _callers(runtime, app)
+    assert not app.book.readonly and app.book.cursor == 1
+    assert app.book.status(0x2000, 0x1005, 0) == "needs_review"
+    assert app.book.notes[0].comment == "evidence checked"
+    table.command("Save review session…")
+    app.dispatch("open_session", 0)
+    assert not app.book.readonly and app.book.cursor == 1
+    table.command("Return to parent report")
+    assert app.book.readonly and app.book.current.position == (0x2000, 0x1005, 0)
+    ui.warning.assert_not_called()

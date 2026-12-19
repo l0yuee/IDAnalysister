@@ -8,12 +8,16 @@ from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, EntrySlot, SlotKind, validate_entry_slots
 from idanalysister.conventions.inference import PrototypeConvention
-from idanalysister.conventions.templates import RegisterThenStackConvention
+from idanalysister.conventions.templates import (
+    BUILTIN_TEMPLATES, MS_X64, RegisterThenStackConvention, validate_architecture,
+)
+from idanalysister.core.architecture import architecture_name, stack_return_size
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP
 from idanalysister.core.values import Unknown, unknown
 from idanalysister.errors import ConventionError
 from idanalysister.interproc.models import FunctionSpec, FunctionSummary, ValueRelation
+from idanalysister.interproc.transport import valid_specials
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -33,6 +37,7 @@ class Layout:
     convention_name: str | None = None
     returns_void: bool = False
     stack_complete: bool = False
+    has_home_space: bool = False
 
 
 def _caller_range(slot: ArgSlot, port: IdaPort) -> EntrySlot | None:
@@ -55,9 +60,11 @@ def _caller_range(slot: ArgSlot, port: IdaPort) -> EntrySlot | None:
         return EntrySlot(slot.index, slot.reg, None, size)
     if slot.kind in (SlotKind.STACK_PUSH, SlotKind.STACK_OFFSET):
         push = slot.kind is SlotKind.STACK_PUSH
+        if push and architecture_name(port) == "aarch64":
+            return None
         position = slot.stack_push_position if push else slot.stack_offset
         if type(position) is int and position >= 0:
-            offset = word + position * (word if push else 1)
+            offset = stack_return_size(port) + position * (word if push else 1)
             if offset + size <= 1 << (word * 8):
                 return EntrySlot(slot.index, None, offset, size)
     return None
@@ -106,8 +113,6 @@ class AnalysisSession:
         return self._xrefs[func_ea]
 
     def _layout(self, ea: int) -> Layout:
-        from idanalysister.api.facade import _convention_name
-
         ex = self.extractor
         spec = self._specs.get(ea, FunctionSpec())
         specified = spec.num_args is not None and spec.return_size is not None and spec.convention is not None
@@ -155,6 +160,8 @@ class AnalysisSession:
                 convention = ex._default_convention(ea, count)
             if isinstance(convention, RegisterThenStackConvention) and convention.stack_arg_size != self._word:
                 raise ConventionError("convention does not match the database word size")
+            if isinstance(convention, RegisterThenStackConvention):
+                validate_architecture(convention.name, ex.port)
             # A requested prefix may overlap a later parameter in the declaration.
             total = max(limits)
             raw = ex._argument_slots(convention, total)
@@ -164,7 +171,10 @@ class AnalysisSession:
                 [_caller_range(s, ex.port) for s in raw], total, ex.port, slots=raw, caller=True
             )
             entries = ex._entry_slots(convention, count)
-            name = _convention_name(convention)
+            # Extension display names cannot grant register preservation
+            # or caller-cleanup guarantees.
+            name = next((k for k, template in BUILTIN_TEMPLATES.items() if convention is template), None)
+            has_home_space = convention is MS_X64
             # A prefix suffices to observe a requested argument. It does
             # not bound what the callee could overwrite on the stack.
             complete = not hinted and all(ranges)
@@ -172,6 +182,7 @@ class AnalysisSession:
                 complete = complete and not convention.prototype.is_variadic and count >= convention.arg_count
                 template = convention._template(ex.port)
                 name = template.name if template is not None else None
+                has_home_space = template is MS_X64
                 # A recognized ABI can reject a seemingly valid caller
                 # offset, e.g. an MS x64 argument inside the home space.
                 if template is not None:
@@ -183,7 +194,13 @@ class AnalysisSession:
                     complete = False
             elif proto is not None and spec.num_args is None:
                 complete = complete and not proto.is_variadic
-            slots = tuple(s if ranges[i] else ArgSlot(i, SlotKind.REGISTER) for i, s in enumerate(raw[:count]))
+            # A split or floating input has no ordinary scalar entry seed.
+            # Preserve only independently validated physical locations.
+            specials = valid_specials(ex.port, raw, ranges)
+            slots = tuple(
+                s if ranges[i] or i in specials else ArgSlot(i, SlotKind.REGISTER)
+                for i, s in enumerate(raw[:count])
+            )
             return Layout(
                 entries,
                 slots,
@@ -192,6 +209,7 @@ class AnalysisSession:
                 convention_name=name,
                 returns_void=returns_void,
                 stack_complete=complete,
+                has_home_space=has_home_space and architecture_name(ex.port) == "x86_64",
             )
         except ConventionError:
             return Layout(
@@ -216,9 +234,12 @@ class AnalysisSession:
                 )
         return self._layouts[ea]
 
-    def summary(self, func_ea: int) -> FunctionSummary:
+    def _analyze(self, func_ea: int) -> FunctionSummary:
         from idanalysister.interproc.summary import analyze
 
+        return analyze(self, func_ea)
+
+    def summary(self, func_ea: int) -> FunctionSummary:
         if func_ea in self._summaries:
             return self._summaries[func_ea]
         if len(self._summaries) >= self._max_functions:
@@ -233,7 +254,7 @@ class AnalysisSession:
                     self._word,
                 )
             else:
-                result = analyze(self, func_ea)
+                result = self._analyze(func_ea)
         except Exception:
             _logger.exception("Failed to summarize %#x", func_ea)
             result = failed_summary(

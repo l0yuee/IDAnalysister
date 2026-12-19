@@ -83,12 +83,23 @@ def check_compatibility(*, probe_hexrays: bool = False) -> CompatibilityReport:
     name = _call(ida, "inf_get_procname")
     processor = name if type(name) is str and re.fullmatch(r"[a-zA-Z0-9_+-]{1,32}", name) else None
     bits = 64 if _call(ida, "inf_is_64bit") else 32 if _call(ida, "inf_is_32bit_exactly") else None
-    if processor != "metapc":
+    arm64 = (processor or "").lower() in ("arm", "aarch64") and bits == 64
+    if processor != "metapc" and not arm64:
         issues.append("unsupported_processor")
+    if arm64 and _call(ida, "inf_is_be"):
+        issues.append("unsupported_endianness")
     if bits is None:
         issues.append("unsupported_bitness")
+    alternatives = {
+        "ida_funcs": ("get_func_start", "func_entry_info_t", "get_func_entry_info"),
+        "ida_frame": ("get_func_spd",),
+        "ida_gdl": ("qflow_chart_ea_t",),
+    }
+    pointers = _supports(_module("ida_funcs"), ("get_func",))
     for module, names in _REQUIRED.items():
-        if not _supports(_module(module), names):
+        sdk = _module(module)
+        legacy = (pointers or module not in ("ida_frame", "ida_gdl")) and _supports(sdk, names)
+        if not legacy and not (module in alternatives and _supports(sdk, alternatives[module])):
             issues.append("missing_api:" + module)
     ui = bool(_call(kernel, "is_idaq")) and _supports(
         kernel, ("Form", "Choose", "UI_Hooks", "register_action", "register_timer")

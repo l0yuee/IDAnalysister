@@ -28,6 +28,12 @@ class OperandKind(Enum):
 #: Operand kinds that represent *some* form of memory reference.
 MEMORY_KINDS = frozenset({OperandKind.MEM_DIRECT, OperandKind.MEM_PHRASE, OperandKind.MEM_DISPL})
 
+_IMPLICIT_STORES = frozenset({
+    "maskmovq", "maskmovdqu", "vmaskmovdqu",
+    "stos", "stosb", "stosw", "stosd", "stosq", "movs", "movsb", "movsw", "movsq",
+    "ins", "insb", "insw", "insd",
+})
+
 
 @dataclass(frozen=True)
 class Operand:
@@ -135,6 +141,27 @@ class Instruction:
     def is_push(self) -> bool:
         """A single-value `push`: operand 0 is written to a new stack slot."""
         return self.mnem == "push"
+
+    @property
+    def may_write_other_memory(self) -> bool:
+        """A write whose footprint escapes the explicit memory operands.
+
+        Calls, pushes and stack growth have dedicated transfer functions.
+        An indexed bit-string update can reach either side of the stated
+        address. A masked store or string operation can hide the destination
+        entirely. Scalar SSE MOVSD always has a register operand.
+        """
+        name = self.mnem
+        if name.startswith(("rep ", "repe ", "repne ", "repz ", "repnz ", "lock ")):
+            name = name.partition(" ")[2].lstrip()
+        if name in _IMPLICIT_STORES:
+            return True
+        if name == "movsd":
+            return not any(op.kind is OperandKind.REG for op in self.operands)
+        if name in ("btc", "btr", "bts"):
+            dst, bit = self.operand(0), self.operand(1)
+            return bool(dst and dst.is_memory and (bit is None or bit.kind is not OperandKind.IMMEDIATE))
+        return False
 
     def push_width(self, word: int) -> int:
         """A narrow register or memory push can move less than a word.

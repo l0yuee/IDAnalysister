@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -175,6 +175,34 @@ def _regressions(current: dict[str, _Sample], baseline: dict, require_full_basel
     return changes
 
 
+def analyst_metrics(data: dict) -> dict:
+    """Recompute call-level outcomes on v1 snapshots without changing old denominators."""
+    rows = _baseline(data)
+    calls = defaultdict(list)
+    single, multiple = [], []
+    extras = 0
+    for sample in rows.values():
+        prefix, sep, index = sample.key.rpartition("/")
+        calls[prefix if sep and index.isdecimal() else sample.key].append(sample)
+        (single if len(sample.expected) == 1 else multiple).append(sample)
+        extras += len(set(sample.candidates).difference(sample.expected))
+
+    def exact(row):
+        return row.expected == row.candidates and row.status not in ("missing", "false_concrete")
+
+    def metric(n, total):
+        return {"count": n, "total": total, "rate": _ratio(n, total)}
+
+    return {
+        "unique_recovered": metric(sum(s.status == "correct" for s in single), len(single)),
+        "multiple_exact": metric(sum(map(exact, multiple)), len(multiple)),
+        "calls_exact": metric(sum(all(map(exact, group)) for group in calls.values()), len(calls)),
+        "calls_observed": metric(sum(any(s.status != "missing" for s in group) for group in calls.values()),
+                                 len(calls)),
+        "extra_candidates": extras,
+    }
+
+
 def evaluate(
     expected: Oracle,
     observed: Mapping[str, ArgumentResult],
@@ -196,7 +224,7 @@ def evaluate(
     hits = sum(len(s.hits) for s in samples.values())
     alternatives = sum(len(s.expected) for s in samples.values())
     regressions = _regressions(samples, baseline, require_full_baseline) if baseline is not None else []
-    return {
+    result = {
         "schema_version": 1,
         "counts": {
             "total": total,
@@ -221,3 +249,5 @@ def evaluate(
         ],
         "samples": [samples[key].record() for key in sorted(samples)],
     }
+    result["analyst"] = analyst_metrics(result)
+    return result

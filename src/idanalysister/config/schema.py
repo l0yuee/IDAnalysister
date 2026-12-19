@@ -170,6 +170,12 @@ def build_from_config(
     """
     if not isinstance(config, dict):
         raise ValueError("expected a configuration dictionary")
+    if "schema_version" in config or config.get("type") == "AnalysisConfig":
+        from idanalysister.config.portable import unwrap_config
+
+        config = unwrap_config(config)
+        if extensions is None:
+            extensions = ExtensionRegistry()
     if extensions is not None and not isinstance(extensions, ExtensionRegistry):
         raise TypeError("extensions must be an ExtensionRegistry")
     if extensions is not None and "extensions" in config:

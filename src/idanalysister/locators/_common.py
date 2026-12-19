@@ -9,6 +9,7 @@ local-write-shadowing search.
 
 from __future__ import annotations
 
+from idanalysister.core.aarch64_model import AArch64Instruction
 from idanalysister.core.bitslice import extend_argument, sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -36,6 +37,22 @@ def wrap_to_width(value: int, size_bytes: int) -> int:
     of two."""
     width = size_bytes if size_bytes and 0 < size_bytes <= 8 else _DEFAULT_REGISTER_WIDTH
     return value & ((1 << (width * 8)) - 1)
+
+
+def immediate_bits(src: Operand, width: int) -> int:
+    """Normalize a decoded x86 integer immediate to its consuming width."""
+    n = wrap_to_width(src.imm_value, src.dtype_size)
+    if src.dtype_size < width and n & (1 << (8 * src.dtype_size - 1)):
+        n -= 1 << (src.dtype_size * 8)
+    return wrap_to_width(n, width)
+
+
+def moved_literal(instr: Instruction) -> int:
+    """x86 MOV r/m64, imm32 sign-extends. AArch64 MOV has a materialized literal."""
+    dst, src = instr.operand(0), instr.operand(1)
+    if dst.dtype_size == 8 and src.dtype_size == 4 and not isinstance(instr, AArch64Instruction):
+        return immediate_bits(src, dst.dtype_size)
+    return src.imm_value
 
 
 def unsupported_address_shape(op: Operand) -> ValueLattice | None:

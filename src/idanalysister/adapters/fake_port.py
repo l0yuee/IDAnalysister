@@ -9,6 +9,9 @@ import anywhere in this module — that is the entire point.
 
 from __future__ import annotations
 
+from bisect import bisect_left
+
+from idanalysister.adapters import aarch64
 from idanalysister.adapters.ida_port import IdaPort
 from idanalysister.core.ida_types import BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction
@@ -51,10 +54,21 @@ class FakeIdaPort(IdaPort):
         20: (0, 8), 21: (1, 8), 22: (2, 8), 23: (3, 8),
     }
 
-    def __init__(self, *, pointer_size: int = 8, registers: dict[str, int] | None = None):
+    def __init__(
+        self, *, pointer_size: int = 8, registers: dict[str, int] | None = None, architecture: str | None = None,
+    ):
+        if architecture is not None and (
+            architecture not in ("x86", "x86_64", "aarch64")
+            or pointer_size != (4 if architecture == "x86" else 8)
+        ):
+            raise ValueError("architecture and pointer_size are inconsistent")
         self._revision = 0
         self._pointer_size = pointer_size
-        self._registers = dict(registers) if registers is not None else dict(self.DEFAULT_REGISTERS)
+        self._architecture = architecture or ("x86_64" if pointer_size == 8 else "x86")
+        if self._architecture == "aarch64":
+            self._registers = aarch64.registers(registers.get if registers is not None else None)
+        else:
+            self._registers = dict(registers) if registers is not None else dict(self.DEFAULT_REGISTERS)
         self._vectors = {
             reg: (self._registers.get("xmm" + name[3:], reg), {"x": 16, "y": 32, "z": 64}[name[0]])
             for name, reg in self._registers.items()
@@ -62,7 +76,12 @@ class FakeIdaPort(IdaPort):
         }
         self._volatile_vectors = frozenset(parent for parent, _ in self._vectors.values())
         self._instructions: dict[int, Instruction] = {}
+        self._heads: list[int] | None = None
         self._memory: dict[int, int] = {}  # byte-addressable: addr -> 0..255
+        self._read_only: set[int] = set()
+        self._tables: dict[int, int] = {}
+        self._imports: dict[int, str] = {}
+        self._thunks: dict[int, tuple[int | None, int | None]] = {}
         self._func_bounds: dict[int, tuple[int, int]] = {}  # func_ea -> (start, end)
         self._blocks: dict[int, tuple[BasicBlockInfo, ...]] = {}  # func_ea -> blocks
         self._prototypes: dict[int, FunctionPrototype] = {}
@@ -72,9 +91,14 @@ class FakeIdaPort(IdaPort):
         self._default_convention: str | None = None
 
     # -- fixture-building API -----------------------------------------------------
-    def add_instruction(self, insn: Instruction) -> None:
+    def add_instruction(self, insn: Instruction, *, pre: bool = False, post: bool = False) -> None:
+        if self._architecture == "aarch64":
+            insn = aarch64.normalize(insn, self._registers, pre=pre, post=post)
+        elif pre or post:
+            raise ValueError("indexed writeback requires AArch64")
         self._revision += 1
         self._instructions[insn.ea] = insn
+        self._heads = None
 
     def add_instructions(self, insns: list[Instruction]) -> None:
         for insn in insns:
@@ -94,6 +118,41 @@ class FakeIdaPort(IdaPort):
         self._revision += 1
         for offset, byte_value in enumerate(data):
             self._memory[addr + offset] = byte_value
+
+    def set_read_only(self, addr: int, size: int, enabled: bool = True) -> None:
+        """Declare segment permissions independently from fixture bytes."""
+        if (
+            type(addr) is not int or addr < 0 or type(size) is not int or not 0 < size <= 1 << 20
+            or addr + size > 1 << (8 * self.pointer_size()) or type(enabled) is not bool
+        ):
+            raise ValueError("expected a valid address, bounded span and boolean permission")
+        span = range(addr, addr + size)
+        if enabled:
+            self._read_only.update(span)
+        else:
+            self._read_only.difference_update(span)
+        self._revision += 1
+
+    def set_pointer_table(self, addr: int, targets: tuple[int, ...] | list[int], *, read_only: bool = True) -> None:
+        """Declare the exact array bounds. Ordinary set_memory writes no metadata."""
+        word = self.pointer_size()
+        if not isinstance(targets, (list, tuple)) or not 1 <= len(targets) <= 65536:
+            raise ValueError("expected 1 to 65536 pointer entries")
+        if any(type(ea) is not int or not 0 <= ea < 1 << (8 * word) for ea in targets):
+            raise ValueError("pointer does not fit the database")
+        self.set_read_only(addr, word * len(targets), read_only)
+        self.set_memory(addr, b"".join(ea.to_bytes(word, "little") for ea in targets))
+        self._tables[addr] = len(targets)
+
+    def set_import(self, slot_ea: int, name: str) -> None:
+        if type(name) is not str or not name:
+            raise ValueError("expected a nonempty import name")
+        self._imports[slot_ea] = name
+        self._revision += 1
+
+    def set_thunk(self, func_ea: int, target: int | None = None, *, slot_ea: int | None = None) -> None:
+        self._thunks[func_ea] = (target, slot_ea)
+        self._revision += 1
 
     def set_named_type(self, name: str, declaration: DataType) -> None:
         self._named_types[name] = declaration
@@ -119,6 +178,9 @@ class FakeIdaPort(IdaPort):
         self._default_convention = name
 
     # -- IdaPort implementation ----------------------------------------------------
+    def architecture(self) -> str:
+        return self._architecture
+
     def database_revision(self) -> int:
         return self._revision
 
@@ -126,8 +188,10 @@ class FakeIdaPort(IdaPort):
         return self._instructions.get(ea)
 
     def prev_head(self, ea: int, min_ea: int) -> int | None:
-        candidates = [e for e in self._instructions if min_ea <= e < ea]
-        return max(candidates) if candidates else None
+        if self._heads is None:
+            self._heads = sorted(self._instructions)
+        i = bisect_left(self._heads, ea)
+        return self._heads[i - 1] if i and self._heads[i - 1] >= min_ea else None
 
     #: Mnemonics treated as genuine call sites, mirroring
     #: IdaPortImpl.code_refs_to's fl_CN/fl_CF/fl_JN/fl_JF: ordinary calls,
@@ -153,6 +217,21 @@ class FakeIdaPort(IdaPort):
             if start <= ea < end:
                 return start
         return None
+
+    def is_read_only(self, addr: int, size: int) -> bool:
+        return (
+            type(addr) is int and type(size) is int and 0 < size <= 1 << 20
+            and all(ea in self._read_only and ea in self._memory for ea in range(addr, addr + size))
+        )
+
+    def pointer_table_count(self, addr: int) -> int | None:
+        return self._tables.get(addr)
+
+    def import_name(self, slot_ea: int) -> str | None:
+        return self._imports.get(slot_ea)
+
+    def thunk_target(self, func_ea: int) -> tuple[int | None, int | None] | None:
+        return self._thunks.get(func_ea)
 
     def get_func_end(self, ea: int) -> int | None:
         for start, end in self._func_bounds.values():
@@ -231,15 +310,21 @@ class FakeIdaPort(IdaPort):
         return addr in self._memory
 
     def stack_pointer_reg(self) -> int | None:
+        if self._architecture == "aarch64":
+            return self._registers.get("sp")
         return self._registers.get("rsp" if self._pointer_size == 8 else "esp")
 
     def frame_pointer_reg(self) -> int | None:
+        if self._architecture == "aarch64":
+            return self._registers.get("fp")
         return self._registers.get("rbp" if self._pointer_size == 8 else "ebp")
 
     def register_by_name(self, name: str) -> int | None:
         return self._registers.get(name.lower())
 
     def register_size_by_name(self, name: str) -> int | None:
+        if self._architecture == "aarch64":
+            return aarch64.register_size(self._registers, name)
         name = name.lower()
         if name not in self._registers or name not in self.DEFAULT_REGISTERS:
             return None
@@ -252,6 +337,8 @@ class FakeIdaPort(IdaPort):
         return 8 if name.startswith("r") else 2
 
     def call_clobbered_registers(self) -> frozenset[int]:
+        if self._architecture == "aarch64":
+            return aarch64.volatile(self._registers)
         names = ("eax", "ecx", "edx")
         if self._pointer_size == 8:
             names = ("rax", "rcx", "rdx", "r8", "r9", "r10", "r11")
@@ -260,6 +347,8 @@ class FakeIdaPort(IdaPort):
         return self._volatile_vectors | frozenset(r for r in (self._registers.get(n) for n in names) if r is not None)
 
     def register_view(self, reg: int, size_bytes: int = 0) -> RegisterView | None:
+        if self._architecture == "aarch64":
+            return aarch64.register_view(self._registers, reg, size_bytes)
         parent_bits = self._pointer_size * 8
         if reg in self.SUB_REGISTERS:
             parent, bit_offset = self.SUB_REGISTERS[reg]
@@ -288,4 +377,6 @@ class FakeIdaPort(IdaPort):
         )
 
     def return_value_reg(self) -> int | None:
+        if self._architecture == "aarch64":
+            return self._registers.get("x0")
         return self._registers.get("rax" if self._pointer_size == 8 else "eax")

@@ -8,7 +8,58 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 1.0.0 新功能
+## 2.0.0 新功能
+
+可以从单次调用、目标函数或调用者开始分析，核对原始证据和同一路径上的参数组合，将判断保存在本地，再与下次运行比较。指令引擎覆盖 x86、x86-64 和小端 AArch64 的部分指令，Hex-Rays 为可选组件。
+
+| 里程碑 | 分析员可以完成的工作 |
+|---|---|
+| 1.1 | [筛查证据变化](document/review.zh-CN.md)，即使显示值相同也能定位变化，分别核对覆盖、假设与类型解释。 |
+| 1.2 | [按路径查看参数组合](document/paths.zh-CN.md)，区分排除、未验证和未覆盖的路径。 |
+| 1.3 | [解释标量返回值](document/returns.zh-CN.md)，按需配置签名与预算，追踪直接调用和包装层。 |
+| 1.4 | [追踪对象内存](document/memory.zh-CN.md)，核对重叠写入、对象边界和已声明的调用效果。 |
+| 1.5 | [恢复本地复核](document/ui.zh-CN.md)，保留备注、签名预设、筛选和选中位置，预览后再导出脱敏内容。 |
+| 1.6 | [发现调用目标](document/discovery.zh-CN.md)，追踪跳板、寄存器和只读表槽，同时列出未解析部分。 |
+| 1.7 | [跨构建比较与批次续跑](document/builds.zh-CN.md)，核实候选配对后再转入备注。 |
+| 2.0 | [分析 AAPCS64 整数参数](document/aarch64.zh-CN.md)，[迁移第一版数据](document/migration.zh-CN.md)。 |
+
+以上里程碑合并交付。当前 API 版本为 `(2, 0)`，保留第一版调用报告读取能力。复核会话和可移植配置各自采用第 2 版格式。
+
+[2.0 实测与复现方法](benchmarks/README.zh-CN.md)中，原编译矩阵各位置候选均准确的调用从 46/72 提高至默认模式的 62/72，启用辅助函数签名和返回值替换后为 71/72。使用另一份源码的留出组为 68/72。这些数字只覆盖自建样例。
+
+在打开的 AArch64 数据库中，把地址替换为一次传递两个整数的直接调用，选择私有输出位置。保存的会话包含完整证据，预览中只展示类别和计数。
+
+```python
+from idanalysister import AAPCS64, ParamExtractor, ReviewSession, redacted_preview
+
+with ParamExtractor() as ex:
+    report = ex.extract_call_report(0x401050, convention=AAPCS64, num_args=2, trace=True)
+    paths = ex.extract_paths(0x401050, convention=AAPCS64, num_args=2)
+
+for group in paths.combinations:
+    print(group.values, [p.path_id for p in group.paths])
+print(paths.complete, paths.truncated)
+
+book = ReviewSession("example-build", architecture="aarch64")
+book.record(report)
+book.save("local-review.json")
+preview = redacted_preview(report, session=book)
+print(preview.to_dict())
+```
+
+[评测说明](benchmarks/README.zh-CN.md)分别统计唯一答案、多答案完整性、整条调用、目标发现、内存和中断恢复。历史编译样例与独立留出样例分开计分。
+
+### 离线体验复核流程
+
+安装本包后，在源码目录使用 Python 3.13 或更高版本运行[离线示例](examples/review_offline.py)。请选择新目录。示例使用模拟的 x86 调用者，无需安装 IDA 或准备输入文件。
+
+```sh
+python examples/review_offline.py review-demo
+```
+
+打开 `report.html` 并与 `redacted.html` 比较。`paths.json` 中只有 `(0x3000, 4)` 和 `(0x4000, 8)` 两组组合，`memory.json` 显示两段不同的内容。`history.json` 保留原判断。`changes.json` 展示显式调用约定改为依赖平台假设后，参数值未变仍需重审的原因。此处报告和历史均使用模拟数据。
+
+## 1.0.0 引入的证据复核
 
 **哪些参数还需要复核？** 在打开的 x86 数据库中，将下面的目标地址、调用约定和参数个数换成实际值。示例自动收集证据，在反编译器可用时比较两个引擎，并列出有多个候选或引擎结论冲突的参数。
 
@@ -27,10 +78,10 @@ report.export_json("review.json")
 ```
 
 - [查看证据并选择分析策略](document/user_manual.zh-CN.md#318-证据等级与分析策略)。默认沿用均衡模式，关闭追踪。严格模式会将依赖未验证假设的答案标记为未知。
-- [检查公开 API 和运行环境](document/compatibility.zh-CN.md)。包顶层与 `idanalysister.extensions` 提供 1.x 稳定接口，报告沿用第 1 版数据格式。
+- [检查公开 API 和运行环境](document/compatibility.zh-CN.md)。包顶层与 `idanalysister.extensions` 保留第一版公开接口的原有用法，报告沿用第 1 版数据格式。
 - [复用扩展包](document/extensions.zh-CN.md)，按会话组合指令定位器、参数处理器和调用约定。
 - [打开 IDA 复核列表](document/ui.zh-CN.md)，从总览比较调用点，展开单次调用并单独导出。
-- [复现准确率和性能评测](benchmarks/README.zh-CN.md)。自建编译器样本的 216 个参数中，179 个正确常量、27 个未知值、10 个符号值，未出现错误常量。该结果只覆盖本次整数样本。
+- [复现准确率和性能评测](benchmarks/README.zh-CN.md)。1.0.0 版自建编译器样本的 216 个参数中，179 个正确常量、27 个未知值、10 个符号值，未出现错误常量。该结果只覆盖本次整数样本。
 
 ## 0.6.0 类型与结果验证
 
@@ -147,12 +198,12 @@ print(site.to_json())
 
 ## 核心能力
 
-- **调用点参数提取**，覆盖需求文档中列出的每一种 x86/x86-64 参数传递形式：寄存器直接传递、立即数直接传递、内存间接传递（永远解引用到真实值，而不是仅返回地址）、`push` 序列传参（正确处理从右到左的顺序）、通过 `mov` 写栈传参、寄存器间接寻址/结构体字段访问、全局变量访问，以及"前一次调用的返回值被用作参数"这种跨调用的数据流；`xchg`、`cmov`、`movsx`、`movzx`、`lea`、`add`、`sub` 等形式开箱即支持，其他任何形式都可以在不修改核心代码的前提下自行添加。
-- **三种方式处理调用约定**：内置模板（cdecl、stdcall、fastcall、thiscall、Microsoft x64、System V x64）、从 IDA 已识别的函数原型自动推断,或者用一个链式构建器描述任意自定义/非标准调用约定。没有原型时，使用该平台惯用的调用约定。
-- **带类型、带后处理的输出**：声明"第 1 个参数是一个 C 字符串"、"第 2 个参数是一个以十六进制显示的整数"，或者绑定你自己写的后处理器（解密例程、结构体字段读取器,或任何其他逻辑）到指定的参数序号。
-- **函数内部的正向值解析（3.3）**：给定一个函数、一个参数序号和函数体内某条目标指令地址，得到该参数**在这一点**的值——典型场景是一个指针参数在经过解密循环后指针本身没有变化，即便它所指向的内容已经被修改。
-- **诚实的"不知道"**：任何无法解析的值都是一个带有具体、可检查原因的 `Unknown` 类型（预算耗尽、控制流路径分叉不一致、指令不受支持、内存读取失败……)——框架不会编造数值,公开 API 也绝不会抛出未处理的异常。如果某个局部变量的地址被传给了一次可能修改它的调用，其值同样会被报告为 `Unknown`。仍然保留的少数假设（不做通用别名分析；假定全局变量在调用前后保持不变）列在 [`document/architecture.md`](document/architecture.md#what-is-still-assumed) 中。
-- **可选的 Hex-Rays 比较模式**会逐个核对实参并保留双方结果。兜底模式只填补未知值。默认只使用指令引擎。
+- **提取参数**。从支持的寄存器赋值、栈写入、压栈和内存访问中恢复实参，检查定义位置、分支歧义和未解析读取。
+- **选择调用约定**。可使用 IDA 原型、自定义布局或内置模板。模板包括 x86 的 cdecl、stdcall、fastcall、thiscall，以及 Microsoft x64、System V AMD64 和 AAPCS64 整数布局。
+- **追踪数据流**。在函数内部和有界的直接调用链中查看数据的来源、被覆盖的字节、标量返回值和原符号表达式。
+- **解释类型**。支持字符串、数组、结构体、不同宽度的整数、标志位和已注册的处理器，分开展示地址、内容与证据。
+- **检查不确定性**。查看 `Unknown` 原因、候选、假设和预算限制。参见[分析边界](document/architecture.md#what-is-still-assumed)和[ABI 说明](document/abi.zh-CN.md)。
+- **对照双引擎**。可选用 Hex-Rays 兜底或比较模式，默认使用指令分析。
 
 ## 项目结构与模块职责
 
@@ -189,7 +240,7 @@ src/idanalysister/
 | `locators.base` | `Locator` 接口与按会话隔离的 `LocatorRegistry`——整个框架的扩展机制。 |
 | `locators.register_locators` / `.memory_locators` / `.immediate_locators` / `.stack_locators` / `.arithmetic_locators` / `.call_return_locators` | 内置的各类指令形式处理器,每个文件对应一个家族。 |
 | `locators.extension_points` | 一个完整、可直接运行的示例，演示如何自行添加一种新的指令形式。 |
-| `conventions.templates` | 内置调用约定常量：`CDECL`、`STDCALL`、`FASTCALL`、`THISCALL`、`MS_X64`、`SYSV_X64`。 |
+| `conventions.templates` | 内置调用约定常量：`CDECL`、`STDCALL`、`FASTCALL`、`THISCALL`、`MS_X64`、`SYSV_X64`、`AAPCS64`。 |
 | `conventions.inference` | 从 IDA 已识别的函数原型自动构建调用约定。 |
 | `conventions.custom_builder` | `ConventionBuilder`——以链式声明方式描述任意非标准调用约定的 API。 |
 | `postproc.base` / `.builtins` / `.registry` | 后处理器接口、内置后处理器（C 字符串、宽字符串、十六进制、整数转换、结构体字段读取），以及供自定义后处理器使用的按名称注册表。 |
@@ -197,6 +248,9 @@ src/idanalysister/
 | `config.schema` | 把一个纯 `dict`（例如从 JSON/YAML 加载而来）转换为调用约定 + 参数类型配置。 |
 | `adapters.ida_port` | 负责分析所需的数据库访问和变更通知。 |
 | `api.batch`、`api.analysis`、`api.exports` | 批量任务、报告查询、CSV 和 HTML 导出。 |
+| `api.paths`、`interproc.substitution`、`memory`、`discovery` | 同路径组合、跨函数返回值、对象内存回放和候选调用目标。 |
+| `api.review`、`api.workbench`、`api.sharing`、`api.reading` | 证据比较、复核历史、脱敏摘要和离线读取。 |
+| `api.builds`、`api.incremental`、`adapters.aarch64` | 调用点匹配、批次进度保存和 AArch64 解码。 |
 | `ui.plugin` | 反汇编窗口菜单、参数列表与证据跳转。 |
 | `adapters.ida_port_impl` | 基于 `ida_ua`、`idautils`、`ida_gdl`、`ida_bytes`、`ida_funcs`、`ida_frame`、`ida_typeinf`、`ida_nalt`、`ida_idp` 的真实实现。 |
 | `adapters.ida_operand_decode` / `.x86_implicit` | 补全 IDA 操作数所缺信息的纯函数：SIB 字节中真正的基址与变址，以及指令在未写明的情况下修改的内容。 |
@@ -236,7 +290,7 @@ pytest tests/unit                          # 不需要安装 IDA
 pytest tests/integration -m requires_ida   # 需要本地已安装 IDA Pro 及 idalib
 ```
 
-`tests/unit` 通过内存中的模拟 IDA 适配器测试分析核心。`tests/integration` 用无界面 IDA 会话分析手写的 NASM 样例，每个会话都在独立的临时目录中创建数据库。编译 ELF 样例需要 `nasm` 和 `ld` 或 `ld.lld`。少数测试需要 Hex-Rays 授权，可用 `-m "requires_ida and not requires_hexrays"` 排除。
+`tests/unit` 通过内存中的模拟 IDA 适配器测试分析核心。`tests/integration` 用无界面 IDA 会话分析手写的 NASM 样例，每个会话都在独立的临时目录中创建数据库。编译 ELF 样例需要 `nasm` 和 `ld` 或 `ld.lld`。AArch64 测试使用 Clang 集成汇编器。少数测试需要 Hex-Rays 授权，可用 `-m "requires_ida and not requires_hexrays"` 排除。
 
 ## 环境要求
 

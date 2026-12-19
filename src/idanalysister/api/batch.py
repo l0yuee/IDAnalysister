@@ -7,12 +7,14 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from idanalysister.api.results import BatchFailure, BatchReport, CallSiteResult, ExtractionReport
+from idanalysister.conventions.templates import RegisterThenStackConvention
 from idanalysister.errors import ConventionError
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
     from idanalysister.api.facade import ParamExtractor, _CallPlan
     from idanalysister.conventions.base import CallingConvention
+    from idanalysister.core.insn_model import Instruction
     from idanalysister.typespec.argtype import ArgTypeSpec
 
 _logger = get_logger("api.batch")
@@ -60,6 +62,18 @@ def requests(
     return tuple(unique.values())
 
 
+def _input_signature(request: BatchTarget) -> str | None:
+    """Watch mutable declarations without re-reading a prototype on every step."""
+    conv = request.convention
+    if request.arg_types is None and (
+        conv is None or type(conv) is RegisterThenStackConvention and type(conv.register_names) is tuple
+    ):
+        return None
+    from idanalysister.api.checkpoints import signature
+
+    return signature((conv, request.arg_types))
+
+
 def _uses_local_types(specs: dict[int, ArgTypeSpec] | None) -> bool:
     from idanalysister.postproc.base import PostProcessorChain
     from idanalysister.postproc.typed import Interpret
@@ -91,7 +105,10 @@ class BatchJob:
             raise ValueError("trace must be a boolean")
         self._extractor = extractor
         self._engine_mode = extractor._mode(engine_mode)
+        self._return_policy = extractor.return_policy
+        self._limits = self._live_settings()
         self._targets = targets
+        self._inputs = tuple(map(_input_signature, targets))
         self._strict = strict
         self._trace = trace
         self._reports: list[ExtractionReport] = []
@@ -99,6 +116,7 @@ class BatchJob:
         self._index = 0
         self._completed_sites = 0
         self._plan: _CallPlan | None = None
+        self._query_scope = None
         self._refs: tuple[int, ...] = ()
         self._cursor = 0
         self._sites: list[CallSiteResult] = []
@@ -136,7 +154,25 @@ class BatchJob:
             self._stepping = False
         return not self.done
 
+    def _live_settings(self) -> tuple:
+        ex = self._extractor
+        return (
+            ex.max_steps, ex.max_blocks, ex.max_arguments, ex.max_evidence, ex.max_candidates,
+            ex.analysis_mode, id(ex.registry), id(ex.port),
+        )
+
+    def _settings_changed(self) -> bool:
+        if self._extractor.return_policy is not self._return_policy or self._live_settings() != self._limits:
+            return True
+        if self._index < len(self._inputs) and self._inputs[self._index] is not None:
+            return self._inputs[self._index] != _input_signature(self._targets[self._index])
+        return False
+
     def _consistent(self, ea: int) -> bool:
+        if self._settings_changed():
+            self._failures.append(BatchFailure(ea, "Analysis settings changed during the batch. Run again."))
+            self.cancel()
+            return False
         revision = self._extractor._sync_database()
         if self._revision is None:
             self._revision = revision
@@ -152,6 +188,10 @@ class BatchJob:
         self.cancel()
         return False
 
+    def _resolve_site(self, ref: int, ea: int, call: Instruction | None) -> CallSiteResult:
+        """Subclasses may reuse an individual verified site within the same consistency checks."""
+        return self._extractor._extract_one_call_safe(ref, ea, self._plan, call)
+
     def _advance(self, request: BatchTarget) -> None:
         ex = self._extractor
         ea = request.func_ea
@@ -162,6 +202,7 @@ class BatchJob:
                 plan = ex._prepare_call(
                     ea, request.convention, request.num_args, request.arg_types, self._trace, self._engine_mode
                 )
+                scope = ex._scope(plan)
                 refs = tuple(sorted(set(ex.cache.code_refs_to(ea))))
             except Exception as exc:
                 if self._strict:
@@ -179,14 +220,14 @@ class BatchJob:
                 return
             if self.done or not self._consistent(ea):
                 return
-            self._plan, self._refs = plan, refs
+            self._plan, self._refs, self._query_scope = plan, refs, scope
         else:
             ref = self._refs[self._cursor]
             call = ex._transfer_at(ref)
             site = None
             # Ignore conditional jumps. Keep undecodable references for diagnostics.
             if not self.done and ex._matches_reference(call, ea):
-                site = ex._extract_one_call_safe(ref, ea, self._plan, call)
+                site = self._resolve_site(ref, ea, call)
             if self.done or not self._consistent(ea):
                 return
             if site is not None:
@@ -199,10 +240,10 @@ class BatchJob:
                 self._completed_sites += 1
             self._cursor += 1
         if self._cursor == len(self._refs):
-            self._reports.append(ExtractionReport(ea, tuple(self._sites)))
+            self._reports.append(ExtractionReport(ea, tuple(self._sites), scope=self._query_scope))
             self._index += 1
             self._sites.clear()
-            self._plan, self._refs, self._cursor = None, (), 0
+            self._plan, self._refs, self._cursor, self._query_scope = None, (), 0, None
 
     def run(
         self,
@@ -226,7 +267,8 @@ class BatchJob:
         reports = tuple(self._reports)
         if self._cancelled and self._plan is not None:
             reports += (
-                ExtractionReport(self._targets[self._index].func_ea, tuple(self._sites), cancelled=True),
+                ExtractionReport(self._targets[self._index].func_ea, tuple(self._sites), cancelled=True,
+                                 scope=self._query_scope),
             )
         return BatchReport(
             reports, tuple(self._failures), self._cancelled, tuple(t.func_ea for t in self._targets)

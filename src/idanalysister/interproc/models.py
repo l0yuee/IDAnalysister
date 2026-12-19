@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from idanalysister.api.results import _JsonResult
@@ -15,11 +16,21 @@ from idanalysister.core.values import (
     SplitRegister,
     Symbolic,
     Unknown,
+    ValueKind,
     ValueLattice,
     unknown,
 )
 
 _WIDTHS = (1, 2, 4, 8)
+
+
+def is_finite_float(value: ValueLattice) -> bool:
+    return (
+        type(value) is Concrete
+        and value.kind is ValueKind.FLOAT
+        and type(value.value) is float
+        and math.isfinite(value.value)
+    )
 
 
 @dataclass(frozen=True)
@@ -111,6 +122,13 @@ class ValueRelation(_JsonResult):
         if self.arg_index is not None and self.return_call_ea is not None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "ambiguous source")
         width = self.size if self.source_size is None else self.source_size
+        if self.is_forwarded and type(width) is type(self.size) is int and width == self.size:
+            # Complete floating and wide split values have identity semantics
+            # only. They never enter the integer transformation machinery.
+            if width in (4, 8) and is_finite_float(source):
+                return source
+            if 1 <= width <= 16 and width not in _WIDTHS and type(int_of(source)) is int:
+                return slice_value(source, 0, width * 8)
         return _apply(source, width, self.transforms, self.size)
 
 

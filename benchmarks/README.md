@@ -6,6 +6,83 @@ Use Python 3.13+ from the checkout root. The commands import this checkout's
 `src` and the benchmark modules live outside the wheel. The default suites run
 offline with `FakeIdaPort`.
 
+## Version 2.0.0 results
+
+### Integer arguments and correlated branches
+
+Each run used Windows x64, CPython 3.13.9, IDA 9.4, GCC 13.4.0, Clang 19.1.7 and MSVC 19.52.37032. All 18 compiler, bitness and optimization combinations completed for each suite. The 72 calls in each row repeat four source cases. The first three rows share [callers.c](callers.c). All variants of [holdout.c](holdout.c) form a separate family. Do not combine them into an estimate of accuracy on arbitrary databases.
+
+| Reference | Unique correct | Multiple complete | All positions exact | Branch calls with exact tuples | Tuples covered |
+|---|---:|---:|---:|---:|---:|
+| [1.0 frozen](baselines/compiled.json) | 179/198 | 8/18 | 46/72 | unavailable | unavailable |
+| [2.0 default](baselines/v2/compiled.json) | 186/198 | 18/18 | 62/72 | 18/18 | 36/36 |
+| [2.0 with helper signatures](baselines/v2/returns.json) | 196/198 | 18/18 | 71/72 | 18/18 | 36/36 |
+| [2.0 independent source](baselines/v2/holdout.json) | 162/162 | 50/54 | 68/72 | 32/36 | 64/72 |
+
+- `analyst.unique_recovered` counts correct definite answers for single-answer arguments. `multiple_exact` requires every legitimate alternative and no extras. `calls_exact` requires exact candidate sets at every argument position. `calls_observed` was 72/72 for every row and only covers known transfers in this fixture.
+- `joint_paths` measures actual combinations from `extract_paths` against the source-level tuple sets. Truncated or unresolved results cannot be exact. In the three 2.0 runs, 36, 36 and 64 paths respectively still had unverified feasibility. Exact agreement with these fixtures does not prove general path feasibility. No 2.0 run returned an incorrect definite integer, unexpected integer candidate or extra tuple.
+- The default run recovered all 17 formerly unsupported observations. The ten symbolic first arguments of `pass_call` remained symbolic until `--suite returns` enabled scalar substitution with the helper signatures. All ten then yielded 13. Two other positions still lacked a definition on GCC x64 `frame`. Four MSVC `frame` and `release` observations of `select_format` stayed incomplete on the held-out source. Their missing alternatives remain in the denominators.
+
+Reproduce the runs in separate processes with the toolchain described below. A changed toolchain requires a separate reference. `--fail-on-extra-candidate` rejects any additional integer candidate or joint tuple even without a baseline. `--fail-on-regression` also checks previously observed branch tuples and completeness when present in the reference.
+
+```sh
+python -m benchmarks.accuracy --suite compiled --baseline benchmarks/baselines/v2/compiled.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite returns --baseline benchmarks/baselines/v2/returns.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite holdout --baseline benchmarks/baselines/v2/holdout.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+```
+
+### Independent offline checks
+
+```sh
+python -m pytest -q tests/unit/test_v2_baselines.py tests/unit/test_joint_scoring.py
+python -m benchmarks.interpretation --fail-on-regression --fail-on-false-concrete
+python -m benchmarks.discovery
+python -m benchmarks.matching
+python -m benchmarks.scale --sites 32
+```
+
+- [Memory interpretation](../document/interpretation_metrics.md) scores addresses, complete byte ranges and typed results separately. In 14 cases the three layers recovered 13/13, 8/8 and 6/6 known answers. They retained all 1, 6 and 8 expected unknowns.
+- [Discovery](../document/discovery_metrics.md) found 11/11 reference sites and 9/12 target edges with zero extra edges. Four sites remained partly or fully unresolved.
+- [Build matching](../document/matching.md) matched all four rebased calls automatically. Across changed binaries the 16 suggestions included 13 of 14 true pairs and three incorrect suggestions. They require confirmation.
+- [Paired review study](../document/review_study.md) records first evidence, completion time, repeated operations and review errors. There are no human timing results in this release.
+
+### Generated batches with idalib
+
+```sh
+python -m benchmarks.scale --sites 1000 --native --hexrays
+python -m benchmarks.scale --sites 10000 --native --hexrays
+```
+
+The [six trials](baselines/v2/scale.json) used the Windows environment above on an Intel Core Ultra 9 285K, NASM 2.16.03 and LLD 22.1.2. Each trial ran in a new process on a temporary x64 ELF with one integer argument and up to 32 calls per sender. Setup declared the known `marker` prototype in the disposable database. Median database opening, analysis and prototype setup were 950.85 and 1,209.02 ms for 1,000 and 10,000 calls respectively, excluded from batch time.
+
+Cold starts a new extractor per profile. Warm repeats the query on that extractor. Both share the opened database. Internal decompiler and OS caches may persist. `compare` includes Hex-Rays and reported agreement at every site. Totals include reference enumeration and show the median and range of three runs in milliseconds. Paired columns show medians for cold / warm.
+
+| Sites | Profile | Cold ms (range) | Warm ms (range) | Step P95 ms | Python peak MiB | Cancel ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 1,000 | raw | 72.22 (69.82–74.77) | 18.92 (18.62–19.03) | 0.104 / 0.021 | 2.03 / 0.43 | 0.010 / 0.005 |
+| 1,000 | raw + trace | 85.49 (82.43–86.08) | 33.21 (33.03–33.97) | 0.121 / 0.041 | 3.19 / 1.63 | 0.009 / 0.006 |
+| 1,000 | compare + trace | 332.29 (329.44–334.40) | 136.99 (134.86–137.12) | 0.296 / 0.178 | 3.97 / 2.21 | 0.009 / 0.009 |
+| 10,000 | raw | 697.84 (693.83–710.33) | 188.68 (187.60–196.06) | 0.102 / 0.021 | 20.51 / 4.24 | 0.044 / 0.024 |
+| 10,000 | raw + trace | 870.90 (855.70–878.25) | 342.99 (340.42–344.40) | 0.124 / 0.042 | 34.17 / 17.80 | 0.033 / 0.025 |
+| 10,000 | compare + trace | 3,362.11 (3,348.05–3,455.81) | 1,445.86 (1,380.29–1,529.04) | 0.291 / 0.203 | 37.80 / 21.16 | 0.035 / 0.029 |
+
+Peak counts additional Python allocations in a separate `tracemalloc` run and excludes IDA’s native allocations. Cancellation measures the time from requesting cancellation between steps to obtaining a partial report. Long steps can delay this opportunity. The maximum individual step across all measurements took 35.91 ms. Desktop event dispatch was outside this test.
+
+All six traced raw batches resumed after cancellation halfway through and matched a fresh complete extraction. At 1,000 / 10,000 sites they reused 500 / 5,000 results. Median save times were 14.39 / 154.83 ms and median resume times were 115.95 / 933.61 ms including loading and validation. The recovery test establishes correctness. It does not promise a speedup for small, inexpensive calls.
+
+### Small queries and the offline reference
+
+The [native single-site run](baselines/v2/ida_latency.json) used 200 queries per profile in the same Windows environment. P95 times for cold, cold with trace, warm and warm with trace were 0.5313, 0.5543, 0.0824 and 0.1102 ms on the x86 fixture, and 0.7057, 0.8053, 0.1666 and 0.2181 ms on x64.
+
+The [offline run](baselines/v2/performance.json) used 500 queries per row and batches of 32 against the [1.0 reference](baselines/performance.json). All 12 rows met the 20% relative and 100 ms absolute limits in the final run. The largest increase was 5.33%. The second of two earlier runs exceeded the relative limit for both traced branch profiles.
+
+The [paired measurements](baselines/v2/paired.json) retain those two earlier P95 readings in order, then five pairs before and five after the batch and raw-query optimizations. Each pair ran 1.0 and the working tree in separate processes on the same machine, alternating which version ran first. All five final 2.0 runs met the historical limits. Against the concurrent 1.0 measurements, a single cold query without tracing had a median P95 of 35.5 versus 28.0 µs (+26.8%). Two of five pairs exceeded 20% on this row. Median P50 was 25.9 versus 25.6 µs. System load affects the tail. Repeat the measurements on your workload.
+
+```sh
+python -m benchmarks.ida_latency --iterations 200 --max-p95-ms 100 --json
+python -m benchmarks.run --iterations 500 --batch-size 32 --baseline benchmarks/baselines/performance.json --max-slowdown-pct 20 --fail-on-regression --max-p95-ms 100
+```
+
 ## Version 1.0.0 reference measurements
 
 Run the two portable checks after changing the analysis engine. Each command
@@ -108,7 +185,7 @@ Configure a local IDA Pro installation with `idapro`/idalib and put the
 compilers on `PATH`. For MSVC use a Visual Studio developer prompt with
 `cl.exe`. Windows GCC probes the corresponding MinGW cross-compiler first.
 Run in a separate Python process. Each configuration compiles the bundled
-`benchmarks/callers.c` to a temporary object, opens a private database in
+`benchmarks/callers.c` or `benchmarks/holdout.c` to a temporary object, opens a private database in
 headless IDA, measures 12 argument positions and discards the database.
 The program is never linked or executed.
 

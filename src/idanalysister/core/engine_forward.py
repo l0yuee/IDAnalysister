@@ -368,6 +368,11 @@ class ForwardSymbolicEngine:
                 # of the old contents behind, not the source operand.
                 stored = moved if instr.is_pure_definition_of(op.number) else None
                 self._store(instr, op, stored, state, func_ea)
+        if instr.may_write_other_memory:
+            # An implicit store can also hit a previously tracked stack
+            # location outside any one declared destination.
+            for cell in state.stack:
+                state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
         self._apply_stack_growth(instr, moved, state, func_ea)
         for reg in instr.implicit_reg_writes:
             state.invalidate_register(reg, UnknownReason.UNSUPPORTED_INSTRUCTION)

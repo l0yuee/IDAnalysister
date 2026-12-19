@@ -17,13 +17,13 @@ from idanalysister.conventions.templates import CDECL
 from idanalysister.core.insn_model import OperandKind
 from idanalysister.core.values import Concrete
 
+from .conftest import function_bounds
+
 pytestmark = pytest.mark.requires_ida
 
 
 def _instructions_of(port, func_ea):
-    import ida_funcs
-
-    pfn = ida_funcs.get_func(func_ea)
+    pfn = function_bounds(func_ea)
     out = []
     ea = pfn.start_ea
     while ea < pfn.end_ea:
@@ -36,9 +36,7 @@ def _instructions_of(port, func_ea):
 
 
 def _sites_in(report, port, func_ea):
-    import ida_funcs
-
-    pfn = ida_funcs.get_func(func_ea)
+    pfn = function_bounds(func_ea)
     return [s for s in report.call_sites if pfn.start_ea <= s.call_ea < pfn.end_ea]
 
 

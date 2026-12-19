@@ -114,7 +114,8 @@ class ZeroIdiomLocator(Locator):
     name = "zero_idiom"
 
     def matches(self, instr: Instruction) -> bool:
-        if instr.mnem not in ("xor", "sub"):
+        # Three-operand SUB compares its two sources, never its destination.
+        if instr.mnem not in ("xor", "sub") or len(instr.operands) != 2:
             return False
         dst, src = instr.operand(0), instr.operand(1)
         return (

@@ -31,6 +31,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.16 Tracing values across functions](#316-tracing-values-across-functions)
    - [3.17 Types and engine comparison](#317-types-and-engine-comparison)
    - [3.18 Evidence and analysis policies](#318-evidence-and-analysis-policies)
+   - [3.19 From discovery to handoff](#319-from-discovery-to-handoff)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -131,6 +132,7 @@ FASTCALL, THISCALL, MS_X64, SYSV_X64`):
 | `THISCALL` | MSVC `__thiscall`: `this` in `ecx`; rest pushed. |
 | `MS_X64` | Microsoft x64 ABI: first four args in `rcx`, `rdx`, `r8`, `r9`; rest at `[rsp+0x20]`, `[rsp+0x28]`, ... |
 | `SYSV_X64` | System V AMD64 ABI (Linux/macOS): first six args in `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`; rest at `[rsp+0]`, `[rsp+8]`, ... |
+| `AAPCS64` | Little-endian AArch64 integers and pointers in `X0` through `X7`, then eight-byte slots starting at `[SP]`. |
 
 `num_args` is required here — a template alone has no way to know how many
 arguments a specific call actually has.
@@ -160,10 +162,11 @@ you find out immediately rather than getting silently wrong results):
 
 | Database | Convention without a prototype |
 |---|---|
-| 32-bit | `CDECL` |
-| 64-bit PE | `MS_X64` |
-| 64-bit ELF, Mach-O | `SYSV_X64` |
-| any other 64-bit file (raw binary, shellcode) | none — pass `convention`, or a `ConventionError` is raised |
+| 32-bit x86 | `CDECL` |
+| x86-64 PE | `MS_X64` |
+| x86-64 ELF, Mach-O | `SYSV_X64` |
+| other x86-64 files | Pass `convention` explicitly to avoid `ConventionError`. |
+| little-endian AArch64 | `AAPCS64` |
 
 If IDA's prototype says the function takes no arguments but you pass a
 non-zero `num_args`, yours wins and the same table applies.
@@ -961,6 +964,42 @@ Even `PROVEN` depends on the supplied convention, the code and control flow visi
 Use `report.filter(func_ea=0x402000, arg_index=0, evidence_level="PARTIAL")` to select matching calls and `report.statistics().evidence_levels` to count individual arguments. JSON and CSV include `evidence_level`. HTML shows the levels alongside the source. In the [native UI](ui.md), choose **Review arguments** to inspect non-proven answers and **Show call overview** to compare sites.
 
 See [runtime checks and API compatibility](compatibility.md), [session-local extensions](extensions.md) and [reproducing the evaluation](../benchmarks/README.md).
+
+## 3.19 From discovery to handoff
+
+In an x86-64 System V database substitute the entries of a caller, a receiver and a helper. This example assumes both callees accept two eight-byte integers and return an eight-byte scalar. Choose a private working directory before saving.
+
+```python
+from idanalysister import FunctionSpec, ParamExtractor, ReturnPolicy, ReviewSession, SYSV_X64
+
+caller = 0x401000
+target = 0x402000
+helper = 0x403000
+signature = FunctionSpec(SYSV_X64, 2, 8)
+policy = ReturnPolicy({helper: signature}, max_depth=3, max_paths=32)
+book = ReviewSession("sample-r1", architecture="x86_64")
+with ParamExtractor(return_policy=policy) as ex:
+    outgoing = ex.discover_calls(caller, signatures={target: signature}, analyze=True)
+    print(outgoing.target_count, outgoing.unresolved_count)
+    report = ex.extract_calls(target, SYSV_X64, 2, trace=True)
+    book.record(report)
+    for site in report.call_sites:
+        first = site.argument(0)
+        if first and first.return_trace:
+            print(first.return_trace.original, first.return_trace.steps)
+        if first and len(first.candidates) > 1:
+            paths = ex.extract_paths(site.call_ea, target, SYSV_X64, 2)
+            print(paths.complete, [item.values for item in paths.combinations])
+book.save("review-local.json")
+```
+
+1. [Discover outgoing calls](discovery.md) and inspect gaps, target origins and per-target contracts. `extract_calls` separately enumerates known incoming references. Completeness for one scope does not imply completeness for the other.
+2. Check [return bindings](returns.md), the original expression and stopping reason. [Object replay](memory.md) attributes bytes when interpreting a pointer. Use [common paths](paths.md) to determine which alternatives can occur together.
+3. Record decisions with [evidence comparison and redacted previews](review.md). The [native plugin](ui.md) can save the current view, restore a parent report and select matching calls. Keep the unredacted history private.
+4. For large queries see [resumable batches and build matching](builds.md). Verify module and image identities before accepting a match. Use separate denominators for arguments, combinations and discovery in the [benchmarks](../benchmarks/README.md).
+5. For [little-endian AArch64](aarch64.md), use `AAPCS64` and verify widths and prototypes. Before porting scripts consult [migration and parallel validation](migration.md) and the [compatibility matrix](compatibility.md).
+
+---
 
 ## 4. Module-by-module reference
 

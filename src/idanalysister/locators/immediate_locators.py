@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.values import Concrete, ValueKind
+from idanalysister.locators._common import moved_literal
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
 
@@ -26,11 +27,10 @@ class MovMemImmLocator(Locator):
         return dst is not None and src is not None and dst.is_memory and src.kind is OperandKind.IMMEDIATE
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
-        src = instr.operand(1)
-        return LocatorOutcome.resolved(Concrete(src.imm_value, ValueKind.INT))
+        return LocatorOutcome.resolved(Concrete(moved_literal(instr), ValueKind.INT))
 
     def copied_value(self, instr: Instruction, read):
-        return read(instr.operand(1))
+        return Concrete(moved_literal(instr), ValueKind.INT)
 
 
 def register_builtins(registry: LocatorRegistry) -> None:

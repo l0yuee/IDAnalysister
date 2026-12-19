@@ -45,7 +45,7 @@ def inspect_call(call_ea, convention=abi):
 
 - `reg_pair(index, low, high, part_size=4)` 先写低位寄存器，再写高位寄存器。两个 64 位寄存器需要设置 `part_size=8`。
 - `split(index, *parts)` 至少需要两个 `ArgPart(offset, size, ...)`。偏移从结果的最低字节开始。每片只能指定一个来源，可用寄存器名 `reg_name`、适配器提供的寄存器编号 `reg` 或栈偏移 `stack_offset`。每片宽度可为 1、2、4 或 8 字节。所有分片须从偏移 0 起连续覆盖整个参数，不能重叠，总宽度不超过 16 字节。
-- 栈偏移以普通调用前的 SP 为基准。尾跳时，提取器会自动跳过已有的返回地址。x86 上分两次压栈的 double 应使用 `stack_offset`，单个 `stack_push` 槽最多容纳一个机器字。
+- 栈偏移以普通调用前的 SP 为基准。x86 与 x64 尾跳时，提取器会跳过已有的返回地址。[AAPCS64 整数调用](returns.zh-CN.md#aapcs64-整数调用)使用链接寄存器，无需额外栈偏移。x86 上分两次压栈的 double 应使用 `stack_offset`，单个 `stack_push` 槽最多容纳一个机器字。
 - `floating=True` 表示按 IEEE 754 的 binary32 或 binary64 格式解码。单个寄存器或栈槽需指定 `size=4` 或 `size=8`。使用 `reg_pair` 或 `split` 时，拼接后的总宽度决定格式。位置声明指定取值来源，[数据类型](types.zh-CN.md)控制后续解读。
 
 ## 解读结果
@@ -54,4 +54,4 @@ def inspect_call(call_ea, convention=abi):
 
 提取器能跟踪常见 MOVSS、MOVSD、MOVD、MOVQ 和寄存器复制指令的低位标量，包括支持的 VEX 形式，也能识别相同来源的向量异或清零。遇到不支持的算术运算、x87、掩码写入、寄存器被覆盖或缺少分片时，结果可能未知。只有低位已知时不会将其当作完整参数。
 
-同一参数的分片共享搜索预算和分支选择。开启 `trace=True` 后可查看 `fragment` 事件和候选路径。分片与浮点位置目前用于调用点分析，在 `entry_layout` 和跨函数摘要中不追踪这些位置的参数来源。
+同一参数的分片共享搜索预算和分支选择。开启 `trace=True` 后可查看 `fragment` 事件和候选路径。分片与浮点位置在 `entry_layout` 中没有对应的单一标量槽。在 x86 和 x64 上，若所有分片保持不变，函数摘要和来源查询可追踪[已核实的直接转发](returns.zh-CN.md#追踪未经改写的分片和浮点入参)。

@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 
 
 class IdaPort(ABC):
+    def architecture(self) -> str:
+        """Instruction family. Existing x86 adapters only need to expose bitness."""
+        return "x86_64" if self.pointer_size() == 8 else "x86"
+
     def database_revision(self) -> int | None:
         """Monotone IDB change counter. Legacy ports can still invalidate manually.
 
@@ -66,6 +70,23 @@ class IdaPort(ABC):
         another function: calls, and jumps to its entry point (a tail call
         or a thunk). A jump to `ea` from within the function that starts
         there is a loop, not a call site, and is left out."""
+
+    # -- optional call-target facts -----------------------------------------------
+    def is_read_only(self, addr: int, size: int) -> bool:
+        """True only for a fully loaded span with known read-only permissions."""
+        return False
+
+    def pointer_table_count(self, addr: int) -> int | None:
+        """Number of entries in one declared pointer array at its first byte."""
+        return None
+
+    def import_name(self, slot_ea: int) -> str | None:
+        """The declared import at this slot, independent of its runtime contents."""
+        return None
+
+    def thunk_target(self, func_ea: int) -> tuple[int | None, int | None] | None:
+        """For a marked thunk, return (direct target, pointer slot). A slot wins."""
+        return None
 
     # -- functions / control flow ------------------------------------------------
     @abstractmethod
@@ -117,6 +138,8 @@ class IdaPort(ABC):
         prototype, or `None` if the database doesn't say which ABI applies.
         On 32-bit x86 that is `"cdecl"`. On x86-64 it depends on the
         operating system, so this default implementation doesn't guess."""
+        if self.architecture() == "aarch64" and self.pointer_size() == 8:
+            return "aapcs64"
         return "cdecl" if self.pointer_size() == 4 else None
 
     # -- stack frame ----------------------------------------------------------------

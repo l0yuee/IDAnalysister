@@ -27,10 +27,18 @@ jobs:
       - name: Build and install the distribution
         run: python -m pip install ".[dev]"
       - name: Import the installed package without IDA
-        run: python -I -c "import idanalysister as api; assert api.API_VERSION[0] == 1; assert api.check_compatibility().ida_version is None"
+        run: python -I -c "import idanalysister as api; assert api.API_VERSION[0] == 2; assert api.check_compatibility().ida_version is None"
       - name: Check Python contracts, simulated UI and the offline engine
         run: python -m pytest -q tests/unit
       - name: Verify original cases
-        run: python -m benchmarks.accuracy --baseline benchmarks/baselines/synthetic.json --fail-on-regression --fail-on-false-concrete
+        run: python -m benchmarks.accuracy --baseline benchmarks/baselines/synthetic.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
       - name: Verify extended cases
-        run: python -m benchmarks.accuracy --suite extended --baseline benchmarks/baselines/extended.json --fail-on-regression --fail-on-false-concrete
+        run: python -m benchmarks.accuracy --suite extended --baseline benchmarks/baselines/extended.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+      - name: Verify incremental restart
+        run: python -m benchmarks.scale --sites 32
+      - name: Check memory interpretation against independent expectations
+        run: python -m benchmarks.interpretation --fail-on-regression --fail-on-false-concrete
+      - name: Measure call discovery and review suggestions
+        run: |
+          python -m benchmarks.discovery
+          python -m benchmarks.matching

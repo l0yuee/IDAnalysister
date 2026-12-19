@@ -17,6 +17,7 @@ from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import OperandKind
 from idanalysister.core.merge import join, join_all
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueLattice, unknown
+from idanalysister.interproc.models import is_finite_float
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -35,6 +36,8 @@ def _candidate_key(value: ValueLattice) -> object:
         return MemoryRef, value.addr, _candidate_key(value.value)
     if isinstance(value, Concrete):
         raw = value.value
+        if type(raw) is float:
+            return Concrete, float, raw.hex()  # preserve both signs of zero
         return Concrete, type(raw), bytes(raw) if type(raw) is bytearray else raw
     return value
 
@@ -191,7 +194,7 @@ class _Traversal:
     def _finish(self, ctx: _Context, value: ValueLattice) -> None:
         if len(self.paths) >= self.max_paths:
             raise _LimitReached
-        if type(int_of(value)) is not int:
+        if type(int_of(value)) is not int and not is_finite_float(value):
             # In particular, do not treat a string from an extension such
             # as Symbolic("ret(...)") as an interprocedural fact.
             value = opaque(value, "no scalar origin")

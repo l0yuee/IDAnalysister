@@ -27,6 +27,7 @@
    - [3.16 跨函数追溯参数和返回值](#316-跨函数追溯参数和返回值)
    - [3.17 类型解释与双引擎比较](#317-类型解释与双引擎比较)
    - [3.18 证据等级与分析策略](#318-证据等级与分析策略)
+   - [3.19 从调用发现到复核交接](#319-从调用发现到复核交接)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -110,6 +111,7 @@ for site in report.call_sites:
 | `THISCALL` | MSVC `__thiscall`：`this` 指针在 `ecx` 中；其余参数入栈。 |
 | `MS_X64` | Microsoft x64 ABI：前四个参数分别在 `rcx`、`rdx`、`r8`、`r9` 中；其余参数依次位于 `[rsp+0x20]`、`[rsp+0x28]`…… |
 | `SYSV_X64` | System V AMD64 ABI（Linux/macOS）：前六个参数分别在 `rdi`、`rsi`、`rdx`、`rcx`、`r8`、`r9` 中；其余参数依次位于 `[rsp+0]`、`[rsp+8]`…… |
+| `AAPCS64` | 小端 AArch64 的整数和指针，前八个使用 `X0` 至 `X7`，其余从 `[SP]` 起每槽 8 字节。 |
 
 这里必须提供 `num_args`——仅凭一个模板本身无法知道某次具体调用到底有多少个参数。
 
@@ -127,10 +129,11 @@ report = extractor.extract_calls(func_ea)  # 调用约定和参数个数都从 I
 
 | 数据库 | 没有原型时使用的调用约定 |
 |---|---|
-| 32 位 | `CDECL` |
-| 64 位 PE | `MS_X64` |
-| 64 位 ELF、Mach-O | `SYSV_X64` |
-| 其他 64 位文件（裸二进制、shellcode） | 无——必须传入 `convention`，否则抛出 `ConventionError` |
+| 32 位 x86 | `CDECL` |
+| x86-64 PE | `MS_X64` |
+| x86-64 ELF、Mach-O | `SYSV_X64` |
+| 其他 x86-64 文件 | 显式传入 `convention`。缺少约定时抛出 `ConventionError`。 |
+| 小端 AArch64 | `AAPCS64` |
 
 如果 IDA 的原型显示该函数没有参数，而你传入了非零的 `num_args`，则以你的为准，同样按上表选择调用约定。
 
@@ -808,6 +811,42 @@ report.export_json("review.json")
 用 `report.filter(func_ea=0x402000, arg_index=0, evidence_level="PARTIAL")` 筛选调用，用 `report.statistics().evidence_levels` 按参数统计。JSON 和 CSV 均提供 `evidence_level`，HTML 在来源旁显示等级。在[原生界面](ui.zh-CN.md)中，选择 **Review arguments** 可查看需要复核的参数，选择 **Show call overview** 可对照多个调用点。
 
 另见[运行环境与 API 兼容性](compatibility.zh-CN.md)、[按会话使用扩展包](extensions.zh-CN.md)及[评测复现指南](../benchmarks/README.zh-CN.md)。
+
+## 3.19 从调用发现到复核交接
+
+在 x86-64 System V 数据库中，把下面的地址分别替换为调用者、接收两个整数的目标函数和返回整数的辅助函数入口。示例假定两个函数都接收两个 8 字节整数并返回 8 字节标量。保存文件前请切换到私有工作目录。
+
+```python
+from idanalysister import FunctionSpec, ParamExtractor, ReturnPolicy, ReviewSession, SYSV_X64
+
+caller = 0x401000
+target = 0x402000
+helper = 0x403000
+signature = FunctionSpec(SYSV_X64, 2, 8)
+policy = ReturnPolicy({helper: signature}, max_depth=3, max_paths=32)
+book = ReviewSession("sample-r1", architecture="x86_64")
+with ParamExtractor(return_policy=policy) as ex:
+    outgoing = ex.discover_calls(caller, signatures={target: signature}, analyze=True)
+    print(outgoing.target_count, outgoing.unresolved_count)
+    report = ex.extract_calls(target, SYSV_X64, 2, trace=True)
+    book.record(report)
+    for site in report.call_sites:
+        first = site.argument(0)
+        if first and first.return_trace:
+            print(first.return_trace.original, first.return_trace.steps)
+        if first and len(first.candidates) > 1:
+            paths = ex.extract_paths(site.call_ea, target, SYSV_X64, 2)
+            print(paths.complete, [item.values for item in paths.combinations])
+book.save("review-local.json")
+```
+
+1. [从调用者发现目标](discovery.zh-CN.md)时先看未解析路径、来源与逐目标签名。`extract_calls` 单独枚举已知引用。两者覆盖范围不同，不能用一个结果推断另一个结果已经完整。
+2. [检查返回值](returns.zh-CN.md)的实参替换、原始表达式和停止原因。需要解释指针时用[对象内存回放](memory.zh-CN.md)核实字节来源。多个参数有备选值时，使用[同路径组合](paths.zh-CN.md)检查它们能否配对。
+3. 使用[证据比较、复核和脱敏](review.zh-CN.md)记录人工判断。可通过[原生插件](ui.zh-CN.md)保存当前视图、恢复父报告和选择移动后的调用点。保存原始会话前请考虑文件中可能包含的敏感内容。
+4. 千级以上批次可参考[进度恢复与跨构建复核](builds.zh-CN.md)。先核实模块与构建身份，再确认需要保留的配对。查阅[评测](../benchmarks/README.zh-CN.md)时区分实参、组合和发现率的分母。
+5. [小端 AArch64](aarch64.zh-CN.md) 采用 `AAPCS64`，应核对实际宽度与原型。移植现有脚本前参阅[升级与并行验证](migration.zh-CN.md)和[兼容性矩阵](compatibility.zh-CN.md)。
+
+---
 
 ## 4. 逐模块参考
 

@@ -13,6 +13,7 @@ import functools
 from dataclasses import replace
 from typing import Callable, TypeVar
 
+from idanalysister.adapters import aarch64, ida_sdk
 from idanalysister.adapters.ida_operand_decode import (
     direct_operand_index,
     memory_operand_addressing,
@@ -85,6 +86,30 @@ class IdaPortImpl(IdaPort):
         self._call_clobbered: frozenset[int] | None = None
         self._implicit_writes: dict[tuple, tuple[int, ...]] = {}
         self._segment_names: dict[int, str] | None = None
+        self._import_names: dict[int, str] | None = None
+        self._architecture: str | None = None
+        self._arm_registers: dict[str, int] | None = None
+
+    @_safe(default="unknown")
+    def architecture(self) -> str:
+        if self._architecture is None:
+            import ida_ida
+
+            processor = ida_ida.inf_get_procname().lower()
+            if processor == "metapc":
+                self._architecture = "x86_64" if ida_ida.inf_is_64bit() else "x86"
+            elif processor in ("arm", "aarch64") and ida_ida.inf_is_64bit() and not ida_ida.inf_is_be():
+                self._architecture = "aarch64"
+            else:
+                self._architecture = "unknown"
+        return self._architecture
+
+    def _arm_gpr(self) -> dict[str, int]:
+        if self._arm_registers is None:
+            import ida_idp
+
+            self._arm_registers = aarch64.registers(ida_idp.str2reg)
+        return self._arm_registers
 
     @_safe(default=None)
     def database_revision(self) -> int | None:
@@ -102,6 +127,8 @@ class IdaPortImpl(IdaPort):
         self._call_clobbered = None
         self._implicit_writes.clear()
         self._segment_names = None
+        self._import_names = None
+        self._architecture = self._arm_registers = None
 
     # -- instruction decoding -------------------------------------------------
     @_safe(default=None)
@@ -156,18 +183,97 @@ class IdaPortImpl(IdaPort):
         return tuple(sorted(set(refs)))
 
     # -- functions / control flow ------------------------------------------------
+    @_safe(default=False)
+    def is_read_only(self, addr: int, size: int) -> bool:
+        import ida_bytes
+        import ida_segment
+
+        if type(addr) is not int or addr < 0 or type(size) is not int or not 0 < size <= 1 << 20:
+            return False
+        segment = ida_sdk.segment_info(addr)
+        perm = ida_sdk.permissions(segment)
+        return bool(
+            segment is not None and segment.start_ea <= addr and addr + size <= segment.end_ea
+            and perm & ida_segment.SEGPERM_READ and not perm & ida_segment.SEGPERM_WRITE
+            and all(ida_bytes.is_loaded(ea) for ea in range(addr, addr + size))
+        )
+
+    @_safe(default=None)
+    def pointer_table_count(self, addr: int) -> int | None:
+        import ida_bytes
+
+        flags = ida_bytes.get_full_flags(addr)
+        word = self.pointer_size()
+        if (
+            ida_bytes.get_item_head(addr) != addr or not ida_bytes.is_data(flags)
+            or not ida_bytes.is_off0(flags) or ida_bytes.get_data_elsize(addr, flags) != word
+        ):
+            return None
+        size = ida_bytes.get_item_size(addr)
+        return size // word if size > 0 and size % word == 0 else None
+
+    @_safe(default=None)
+    def import_name(self, slot_ea: int) -> str | None:
+        import ida_nalt
+
+        if self._import_names is None:
+            names: dict[int, str] = {}
+            remaining = 65536
+
+            def collect(ea, name, ordinal):
+                nonlocal remaining
+                remaining -= 1
+                if type(name) is str and name:
+                    names[ea] = name[:512]
+                elif type(ordinal) is int:
+                    names[ea] = f"ordinal {ordinal}"
+                return remaining > 0
+
+            for index in range(min(4096, ida_nalt.get_import_module_qty())):
+                if remaining <= 0:
+                    break
+                ida_nalt.enum_import_names(index, collect)
+            self._import_names = names
+        return self._import_names.get(slot_ea)
+
+    @_safe(default=None)
+    def thunk_target(self, func_ea: int) -> tuple[int | None, int | None] | None:
+        import ida_funcs
+        import ida_idaapi
+
+        if (hasattr(ida_funcs, "calc_thunk_function_target") and hasattr(ida_funcs, "get_func_entry_info")
+                and hasattr(ida_funcs, "func_entry_info_t")):
+            func = ida_sdk.function_info(func_ea)
+            if func is None or func.start_ea != func_ea or not func.get_flags() & ida_funcs.FUNC_THUNK:
+                return None
+            raw = ida_funcs.calc_thunk_function_target(func)
+        else:
+            func = ida_funcs.get_func(func_ea)
+            if func is None or func.start_ea != func_ea or not func.flags & ida_funcs.FUNC_THUNK:
+                return None
+            raw = ida_funcs.calc_thunk_func_target(func)
+        target, slot = raw if isinstance(raw, (tuple, list)) else (raw, None)
+
+        def valid(ea):
+            return ea if type(ea) is int and 0 <= ea < ida_idaapi.BADADDR else None
+
+        return valid(target), valid(slot)
+
     @_safe(default=None)
     def get_func_start(self, ea: int) -> int | None:
         import ida_funcs
 
+        if hasattr(ida_funcs, "get_func_start"):
+            import ida_idaapi
+
+            start = ida_funcs.get_func_start(ea)
+            return None if start == ida_idaapi.BADADDR else start
         pfn = ida_funcs.get_func(ea)
         return pfn.start_ea if pfn else None
 
     @_safe(default=None)
     def get_func_end(self, ea: int) -> int | None:
-        import ida_funcs
-
-        pfn = ida_funcs.get_func(ea)
+        pfn = ida_sdk.function_info(ea)
         return pfn.end_ea if pfn else None
 
     @_safe(default=_empty_tuple)
@@ -175,6 +281,9 @@ class IdaPortImpl(IdaPort):
         import ida_funcs
         import ida_gdl
 
+        if hasattr(ida_gdl, "qflow_chart_ea_t"):
+            start = self.get_func_start(func_ea)
+            return () if start is None else ida_sdk.address_blocks(start)
         pfn = ida_funcs.get_func(func_ea)
         if pfn is None:
             return ()
@@ -280,7 +389,7 @@ class IdaPortImpl(IdaPort):
             # evidence that the function takes none.
             return None
 
-        cc_name = _calling_convention_name(details.get_cc())
+        cc_name = "aapcs64" if self.architecture() == "aarch64" else _calling_convention_name(details.get_cc())
         # CM_CC_ELLIPSIS is one enumerated value of the CM_CC_MASK field
         # (0x40 within 0xF0), not a standalone flag bit — testing it with
         # `&` would also report stdcall (0x50), pascal (0x60), fastcall
@@ -386,6 +495,11 @@ class IdaPortImpl(IdaPort):
     def default_convention(self) -> str | None:
         import ida_ida
 
+        arch = self.architecture()
+        if arch == "aarch64":
+            return "aapcs64"
+        if arch not in ("x86", "x86_64"):
+            return None
         if self.pointer_size() != 8:
             return "cdecl"
         return {
@@ -400,6 +514,9 @@ class IdaPortImpl(IdaPort):
         import ida_frame
         import ida_funcs
 
+        if hasattr(ida_frame, "get_func_spd"):
+            start = self.get_func_start(func_ea)
+            return None if start is None else ida_frame.get_func_spd(start, ea)
         pfn = ida_funcs.get_func(func_ea)
         if pfn is None:
             return None
@@ -411,16 +528,25 @@ class IdaPortImpl(IdaPort):
         import ida_funcs
         import ida_typeinf
 
-        pfn = ida_funcs.get_func(func_ea)
         frame = ida_typeinf.tinfo_t()
-        if pfn is None or not frame.get_func_frame(pfn):
-            return None
+        if hasattr(frame, "get_function_frame") and hasattr(ida_frame, "frame_off_retaddr_ea"):
+            import ida_idaapi
+
+            if not frame.get_function_frame(func_ea):
+                return None
+            return_address = ida_frame.frame_off_retaddr_ea(func_ea)
+            if return_address == ida_idaapi.BADADDR:
+                return None
+        else:
+            pfn = ida_funcs.get_func(func_ea)
+            if pfn is None or not frame.get_func_frame(pfn):
+                return None
+            return_address = ida_frame.frame_off_retaddr(pfn)
         members = ida_typeinf.udt_type_data_t()
         if not frame.get_udt_details(members):
             return None
         # IDA measures frame members from the lowest local; the stack
         # pointer at entry points at the return address.
-        return_address = ida_frame.frame_off_retaddr(pfn)
         for member in members:
             low = member.offset // 8 - return_address
             high = low + member.size // 8
@@ -451,16 +577,22 @@ class IdaPortImpl(IdaPort):
     # -- architectural register roles ------------------------------------------------
     @_safe(default=None)
     def stack_pointer_reg(self) -> int | None:
+        if self.architecture() == "aarch64":
+            return self.register_by_name("sp")
         return self.register_by_name("rsp" if self.pointer_size() == 8 else "esp")
 
     @_safe(default=None)
     def frame_pointer_reg(self) -> int | None:
+        if self.architecture() == "aarch64":
+            return self.register_by_name("fp")
         return self.register_by_name("rbp" if self.pointer_size() == 8 else "ebp")
 
     @_safe(default=None)
     def register_by_name(self, name: str) -> int | None:
         import ida_idp
 
+        if self.architecture() == "aarch64":
+            return self._arm_gpr().get(name.lower())
         reg = ida_idp.str2reg(name)
         return reg if reg >= 0 else None
 
@@ -468,6 +600,8 @@ class IdaPortImpl(IdaPort):
     def register_size_by_name(self, name: str) -> int | None:
         import ida_idp
 
+        if self.architecture() == "aarch64":
+            return aarch64.register_size(self._arm_gpr(), name)
         reg = self.register_by_name(name)
         if reg is None:
             return None
@@ -483,6 +617,9 @@ class IdaPortImpl(IdaPort):
     @_safe(default=frozenset)
     def call_clobbered_registers(self) -> frozenset[int]:
         if self._call_clobbered is None:
+            if self.architecture() == "aarch64":
+                self._call_clobbered = aarch64.volatile(self._arm_gpr())
+                return self._call_clobbered
             if self.pointer_size() == 8:
                 # Volatile under both the Microsoft x64 and System V AMD64
                 # ABIs. rsi/rdi are volatile on System V only, so they need
@@ -503,11 +640,16 @@ class IdaPortImpl(IdaPort):
 
     @_safe(default=None)
     def register_view(self, reg: int, size_bytes: int = 0) -> RegisterView | None:
-        import ida_bitrange
-        import ida_idp
-
         if (reg, size_bytes) in self._register_views:
             return self._register_views[(reg, size_bytes)]
+
+        if self.architecture() == "aarch64":
+            view = aarch64.register_view(self._arm_gpr(), reg, size_bytes)
+            self._register_views[(reg, size_bytes)] = view
+            return view
+
+        import ida_bitrange
+        import ida_idp
 
         view = None
         # `get_reg_name` needs the width to pick between ax/eax/rax, which
@@ -579,6 +721,8 @@ class IdaPortImpl(IdaPort):
 
     @_safe(default=None)
     def return_value_reg(self) -> int | None:
+        if self.architecture() == "aarch64":
+            return self.register_by_name("x0")
         return self.register_by_name("rax" if self.pointer_size() == 8 else "eax")
 
     # -- instruction conversion ------------------------------------------------------
@@ -610,6 +754,10 @@ class IdaPortImpl(IdaPort):
 
         mnem = (insn.get_canon_mnem() or "").lower()
         is_x86 = ida_idp.ph_get_id() == ida_idp.PLFM_386
+        if not is_x86:
+            if self.architecture() == "aarch64":
+                return aarch64.convert_instruction(insn, self._arm_gpr())
+            raise ValueError("unsupported processor family")
         operands = []
         written = []
         read = []

@@ -281,6 +281,12 @@ def _show(report):
         print(build["build"], build["status"], "missing", build["counts"]["missing"])
     for key, metric in report["metrics"].items():
         print(key, "n/a" if metric is None else f"{metric:.2%}" if isinstance(metric, float) else metric)
+    for key, result in report["analyst"].items():
+        print(key, f"{result['count']}/{result['total']}" if isinstance(result, dict) else result)
+    if paths := report.get("joint_paths"):
+        print("joint calls", f"{paths['exact_calls']}/{paths['calls']}", "extra tuples", paths["extra"])
+        for key in paths["regressions"]:
+            print("joint regression", key)
     for row in report["samples"]:
         if row["status"] == "false_concrete":
             print("false concrete", row["key"], row["actual"], "expected", row["expected"])
@@ -298,15 +304,17 @@ def main(argv=None):
     parser.add_argument(
         "--fail-on-false-concrete", action="store_true", help="exit 1 for any incorrect constant"
     )
-    parser.add_argument("--suite", choices=("synthetic", "extended", "compiled"), default="synthetic")
+    parser.add_argument("--suite", choices=("synthetic", "extended", "compiled", "holdout", "returns"),
+                        default="synthetic")
+    parser.add_argument("--fail-on-extra-candidate", action="store_true", help="reject any incorrect candidate")
     parser.add_argument("--compiler", choices=("all", *COMPILERS), default="all")
     parser.add_argument("--bits", choices=("all", *map(str, BITS)), default="all")
     parser.add_argument("--profile", choices=("all", *PROFILES), default="all")
     args = parser.parse_args(argv)
     if args.fail_on_regression and not args.baseline:
         parser.error("--fail-on-regression requires --baseline")
-    if args.suite != "compiled" and (args.compiler, args.bits, args.profile) != ("all", "all", "all"):
-        parser.error("build options require --suite compiled")
+    if args.suite not in ("compiled", "holdout", "returns") and (args.compiler, args.bits, args.profile) != ("all", "all", "all"):
+        parser.error("build options require --suite compiled, returns or holdout")
     if Path(idanalysister.__file__).resolve().parent != (_ROOT / "src" / "idanalysister").resolve():
         parser.error("run python -m benchmarks.accuracy from this checkout")
     try:
@@ -321,7 +329,7 @@ def main(argv=None):
             if baseline is not None and baseline.get("system") != platform.system():
                 parser.error("compiled baseline requires the same operating system")
             bits = args.bits if args.bits == "all" else int(args.bits)
-            result = matrix(args.compiler, bits, args.profile, baseline=baseline)
+            result = matrix(args.compiler, bits, args.profile, baseline=baseline, suite=args.suite)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -336,11 +344,15 @@ def main(argv=None):
         print(json.dumps(report, indent=2, allow_nan=False))
     else:
         _show(report)
-    if (args.fail_on_regression and report["regressions"]) or (
+    joint = report.get("joint_paths", {})
+    if args.fail_on_extra_candidate and (report["unexpected_candidates"] or joint.get("extra")):
+        return 1
+    if (args.fail_on_regression and (report["regressions"] or joint.get("regressions"))) or (
         args.fail_on_false_concrete and report["counts"]["false_concrete"]
     ):
         return 1
-    if report["counts"]["missing"] or any(b["status"] != "measured" for b in report.get("configurations", ())):
+    if (report["counts"]["missing"] or joint.get("missing")
+            or any(b["status"] != "measured" for b in report.get("configurations", ()))):
         return 2
     return 0
 

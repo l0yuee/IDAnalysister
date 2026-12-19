@@ -1,0 +1,396 @@
+{
+  "columns": [
+    "record",
+    "func_ea",
+    "caller_ea",
+    "call_ea",
+    "status",
+    "arg_index",
+    "label",
+    "type_name",
+    "source",
+    "raw_type",
+    "raw_value",
+    "raw_reason",
+    "processed_type",
+    "processed_value",
+    "reason",
+    "candidates",
+    "assumptions",
+    "evidence",
+    "trace_complete",
+    "trace_truncated",
+    "steps_used",
+    "blocks_used",
+    "target_cancelled",
+    "cancelled",
+    "complete",
+    "error",
+    "comparison",
+    "instruction_value",
+    "hexrays_value",
+    "evidence_level",
+    "query_scope",
+    "raw_coverage",
+    "raw_unique",
+    "interpretation",
+    "stop_ea",
+    "last_definition",
+    "limits",
+    "suggestion",
+    "return_trace"
+  ],
+  "report": {
+    "schema_version": 1,
+    "type": "BatchReport",
+    "requested_targets": [
+      "0x40"
+    ],
+    "reports": [
+      {
+        "type": "ExtractionReport",
+        "scope": {
+          "source": "known_references",
+          "convention": "cdecl",
+          "num_args": 1,
+          "analysis_mode": "balanced",
+          "engine_mode": "compare",
+          "tracing": true,
+          "returns": true,
+          "filters": [],
+          "settings": []
+        },
+        "func_ea": "0x40",
+        "call_count": 1,
+        "call_sites": [
+          {
+            "type": "CallSiteResult",
+            "call_ea": "0x20",
+            "caller_ea": "0x10",
+            "func_ea": "0x40",
+            "arguments": [
+              {
+                "type": "ArgumentResult",
+                "return_trace": {
+                  "original": {
+                    "type": "Symbolic",
+                    "expr": "ret(0x14)"
+                  },
+                  "value": {
+                    "type": "Concrete",
+                    "kind": "INT",
+                    "value": 1
+                  },
+                  "steps": [
+                    {
+                      "call_ea": "0x14",
+                      "func_ea": "0x50",
+                      "arguments": [
+                        {
+                          "type": "Concrete",
+                          "kind": "INT",
+                          "value": 0
+                        }
+                      ],
+                      "expression": "arg0 + 1",
+                      "value": {
+                        "type": "Concrete",
+                        "kind": "INT",
+                        "value": 1
+                      },
+                      "depth": 0,
+                      "is_tail": false,
+                      "return_sites": []
+                    }
+                  ],
+                  "complete": true,
+                  "truncated": false
+                },
+                "comparison": {
+                  "raw": {
+                    "type": "Concrete",
+                    "kind": "INT",
+                    "value": 1
+                  },
+                  "hexrays": {
+                    "type": "Unknown",
+                    "reason": "NO_DEFINITION_FOUND",
+                    "detail": ""
+                  },
+                  "status": "raw_only"
+                },
+                "index": 0,
+                "raw_value": {
+                  "type": "Concrete",
+                  "kind": "INT",
+                  "value": 1
+                },
+                "processed_value": {
+                  "type": "Concrete",
+                  "kind": "INT",
+                  "value": 1
+                },
+                "label": null,
+                "source": "raw",
+                "is_known": true,
+                "evidence_level": "PROVEN",
+                "trace": {
+                  "evidence": [],
+                  "assumptions": [],
+                  "candidates": [
+                    {
+                      "value": {
+                        "type": "Concrete",
+                        "kind": "INT",
+                        "value": 1
+                      },
+                      "origins": [
+                        "0x10"
+                      ]
+                    }
+                  ],
+                  "is_complete": true,
+                  "truncated": false,
+                  "steps_used": 0,
+                  "blocks_used": 0
+                },
+                "review": {
+                  "coverage": "complete",
+                  "unique": true,
+                  "interpretation": "concrete",
+                  "raw_reason": null,
+                  "reason": null,
+                  "stop_ea": null,
+                  "last_definition": null,
+                  "limits": [],
+                  "suggestion": ""
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "failures": [],
+    "call_count": 1,
+    "cancelled": false,
+    "complete": true
+  },
+  "session": {
+    "type": "ReviewSession",
+    "schema_version": 2,
+    "database_id": "fixture",
+    "architecture": "x86",
+    "cursor": 0,
+    "history": [
+      {
+        "report": {
+          "schema_version": 1,
+          "type": "BatchReport",
+          "requested_targets": [
+            "0x40"
+          ],
+          "reports": [
+            {
+              "type": "ExtractionReport",
+              "scope": {
+                "source": "known_references",
+                "convention": "cdecl",
+                "num_args": 1,
+                "analysis_mode": "balanced",
+                "engine_mode": "compare",
+                "tracing": true,
+                "returns": true,
+                "filters": [],
+                "settings": []
+              },
+              "func_ea": "0x40",
+              "call_count": 1,
+              "call_sites": [
+                {
+                  "type": "CallSiteResult",
+                  "call_ea": "0x20",
+                  "caller_ea": "0x10",
+                  "func_ea": "0x40",
+                  "arguments": [
+                    {
+                      "type": "ArgumentResult",
+                      "return_trace": {
+                        "original": {
+                          "type": "Symbolic",
+                          "expr": "ret(0x14)"
+                        },
+                        "value": {
+                          "type": "Concrete",
+                          "kind": "INT",
+                          "value": 1
+                        },
+                        "steps": [
+                          {
+                            "call_ea": "0x14",
+                            "func_ea": "0x50",
+                            "arguments": [
+                              {
+                                "type": "Concrete",
+                                "kind": "INT",
+                                "value": 0
+                              }
+                            ],
+                            "expression": "arg0 + 1",
+                            "value": {
+                              "type": "Concrete",
+                              "kind": "INT",
+                              "value": 1
+                            },
+                            "depth": 0,
+                            "is_tail": false,
+                            "return_sites": []
+                          }
+                        ],
+                        "complete": true,
+                        "truncated": false
+                      },
+                      "comparison": {
+                        "raw": {
+                          "type": "Concrete",
+                          "kind": "INT",
+                          "value": 1
+                        },
+                        "hexrays": {
+                          "type": "Unknown",
+                          "reason": "NO_DEFINITION_FOUND",
+                          "detail": ""
+                        },
+                        "status": "raw_only"
+                      },
+                      "index": 0,
+                      "raw_value": {
+                        "type": "Concrete",
+                        "kind": "INT",
+                        "value": 1
+                      },
+                      "processed_value": {
+                        "type": "Concrete",
+                        "kind": "INT",
+                        "value": 1
+                      },
+                      "label": null,
+                      "source": "raw",
+                      "is_known": true,
+                      "evidence_level": "PROVEN",
+                      "trace": {
+                        "evidence": [],
+                        "assumptions": [],
+                        "candidates": [
+                          {
+                            "value": {
+                              "type": "Concrete",
+                              "kind": "INT",
+                              "value": 1
+                            },
+                            "origins": [
+                              "0x10"
+                            ]
+                          }
+                        ],
+                        "is_complete": true,
+                        "truncated": false,
+                        "steps_used": 0,
+                        "blocks_used": 0
+                      },
+                      "review": {
+                        "coverage": "complete",
+                        "unique": true,
+                        "interpretation": "concrete",
+                        "raw_reason": null,
+                        "reason": null,
+                        "stop_ea": null,
+                        "last_definition": null,
+                        "limits": [],
+                        "suggestion": ""
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "failures": [],
+          "call_count": 1,
+          "cancelled": false,
+          "complete": true
+        },
+        "filters": {},
+        "parent": null,
+        "request": null,
+        "position": null,
+        "visible": null,
+        "build": {
+          "module": "example",
+          "build_id": "first",
+          "image_base": "0x0",
+          "image_size": null
+        },
+        "fingerprints": [],
+        "revision_id": null
+      }
+    ],
+    "notes": [
+      {
+        "key": [
+          "0x40",
+          "0x20",
+          0
+        ],
+        "decision": "confirmed",
+        "comment": "one",
+        "tags": [],
+        "snapshot": 0,
+        "transferred": false
+      }
+    ],
+    "presets": [
+      {
+        "func_ea": "0x40",
+        "abi": "cdecl",
+        "count": 1,
+        "types": "",
+        "return_size": null
+      }
+    ]
+  },
+  "preview": {
+    "type": "RedactedReview",
+    "schema_version": 1,
+    "complete": true,
+    "rows": [
+      {
+        "target": "T1",
+        "call": "C1",
+        "index": 0,
+        "level": "PROVEN",
+        "coverage": "complete",
+        "interpretation": "concrete",
+        "reason": null,
+        "conflict": false,
+        "candidates": 1,
+        "assumptions": 0,
+        "truncated": false,
+        "decision": "confirmed",
+        "job_complete": true,
+        "call_decision": "pending",
+        "return_status": "complete",
+        "limit_count": 0
+      }
+    ]
+  },
+  "settings": {
+    "type": "AnalysisConfig",
+    "schema_version": 2,
+    "architecture": "x86",
+    "query": {
+      "convention": "cdecl",
+      "num_args": 1
+    }
+  }
+}

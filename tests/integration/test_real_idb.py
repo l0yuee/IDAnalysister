@@ -12,6 +12,8 @@ from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.conventions.templates import CDECL
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic
 
+from .conftest import function_bounds
+
 pytestmark = pytest.mark.requires_ida
 
 
@@ -48,9 +50,7 @@ def test_prior_call_return_value_chained(probe_functions):
 
 
 def _sole_site(report, caller_ea):
-    import ida_funcs
-
-    pfn = ida_funcs.get_func(caller_ea)
+    pfn = function_bounds(caller_ea)
     (site,) = [s for s in report.call_sites if pfn.start_ea <= s.call_ea < pfn.end_ea]
     return site
 
@@ -78,11 +78,10 @@ def test_pushed_return_address_is_not_mistaken_for_an_argument(probe_functions):
 
 
 def test_forward_resolution_survives_decrypt_loop(probe_functions):
-    import ida_funcs
     import idautils
 
     func_ea = probe_functions["decrypt_then_call"]
-    pfn = ida_funcs.get_func(func_ea)
+    pfn = function_bounds(func_ea)
     target_ea = probe_functions["target_func"]
     # Locate the call instruction inside decrypt_then_call via xrefs to
     # target_func, restricted to this function's address range.

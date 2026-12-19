@@ -85,11 +85,34 @@ def _payload(value: Concrete):
     raise TypeError("Concrete.value must be a JSON scalar, bytes or bytearray")
 
 
+def _field_kinds(data: AggregateValue) -> list:
+    # Keep the v1 payload readable. Explicit keys survive JSON object
+    # reordering, and a field's kind need not describe its storage type.
+    declarations = []
+    for key, field in data.items:
+        item = dict(key=key, kind=field.kind.name)
+        if type(field.value) is AggregateValue:
+            item["fields"] = _field_kinds(field.value)
+        elif type(field.value) is int and abs(field.value) > _MAX_SAFE_INTEGER:
+            item["integer_hex"] = True
+        declarations.append(item)
+    return declarations
+
+
 def _value(value: ValueLattice, depth: int = 0) -> dict:
     if type(value) is Concrete:
         if type(value.kind) is not ValueKind:
             raise TypeError("expected a ValueKind")
-        return {"type": "Concrete", "kind": value.kind.name, "value": _payload(value)}
+        result = {"type": "Concrete", "kind": value.kind.name, "value": _payload(value)}
+        if type(value.value) is AggregateValue:
+            result["field_kinds"] = _field_kinds(value.value)
+        if type(value.value) is int and value.kind is not ValueKind.POINTER and abs(value.value) > _MAX_SAFE_INTEGER:
+            result["integer_hex"] = True
+        elif type(value.value) is str and value.kind is ValueKind.INT and value.value.startswith(("0x", "-0x")):
+            # An older extension may return formatted text with the default
+            # kind. Do not reinterpret it as a large integer on re-import.
+            result["integer_hex"] = False
+        return result
     if type(value) is MemoryRef:
         if depth >= _MAX_DEREFERENCES:
             raise ValueError("memory reference chain too deep to export")
@@ -304,6 +327,12 @@ def _result(result: _Result, expected: type | None = None) -> dict:
         }
     if type(result) is ArgumentResult:
         fields = {}
+        if result.return_trace is not None:
+            from idanalysister.api.returns import ReturnTrace
+
+            if type(result.return_trace) is not ReturnTrace:
+                raise TypeError("expected a ReturnTrace")
+            fields["return_trace"] = result.return_trace.to_dict()
         if result.comparison is not None:
             pair = result.comparison
             if type(pair) is not EngineComparison:
@@ -325,6 +354,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             "is_known": result.is_known,
             "evidence_level": result.evidence_level.value,
             "trace": _trace(result.trace),
+            "review": result.review.to_dict(),
         }
     if type(result) is CallSiteResult:
         return {
@@ -337,8 +367,13 @@ def _result(result: _Result, expected: type | None = None) -> dict:
     if type(result) in (ExtractionReport, BatchReport) and type(result.cancelled) is not bool:
         raise TypeError("expected a boolean cancellation flag")
     if type(result) is ExtractionReport:
+        from idanalysister.api.review import QueryScope
+
+        if result.scope is not None and type(result.scope) is not QueryScope:
+            raise TypeError("expected a QueryScope")
         return {
             "type": "ExtractionReport",
+            **({"scope": result.scope.to_dict()} if result.scope is not None else {}),
             "func_ea": _address(result.func_ea),
             "call_count": result.call_count,
             "call_sites": [_result(site, CallSiteResult) for site in result.call_sites],

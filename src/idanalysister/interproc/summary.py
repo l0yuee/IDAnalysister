@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, SlotKind
+from idanalysister.core.architecture import architecture_name, stack_return_size
 from idanalysister.core.bitslice import slice_value
 from idanalysister.core.cfg_model import build_cfg
 from idanalysister.core.diagnostics import UnknownReason
@@ -21,6 +22,7 @@ from idanalysister.core.merge import join_all
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import ArgumentValue, Concrete, Unknown, ValueLattice, unknown
 from idanalysister.interproc.models import CallRelation, FunctionSummary, ValueRelation, relation
+from idanalysister.interproc.transport import special, transport
 from idanalysister.locators.register_locators import MovRegImmLocator
 
 if TYPE_CHECKING:
@@ -68,12 +70,15 @@ class _FramePort:
     StackPositions already interprets explicit writes such as sub esp, N
     and mov ebp, esp. It only needs a running delta for pushes and pops.
     Stop at control flow, unknown implicit SP effects or conflicting data.
-    Continue past a known caller-cleanup ABI only.
+    Continue across a call only if its ABI leaves SP unchanged.
     """
 
     def __init__(self, session: AnalysisSession, entry: BasicBlockInfo):
         self.port = session.extractor.port
         self.deltas = {}
+        if architecture_name(self.port) == "aarch64":
+            # BL updates the link register, and no x86 push sequence applies.
+            return
         if entry.pred_starts or self.port.get_sp_delta(entry.start_ea, entry.start_ea) is not None:
             return
         sp = self.port.stack_pointer_reg()
@@ -93,11 +98,17 @@ class _FramePort:
                     break
                 called = session.layout(target)
                 arguments += len(called.slots)
-                if arguments > _MAX_ARGUMENTS_TOTAL or called.convention_name not in (
-                    "cdecl",
-                    "ms_x64",
-                    "sysv_x64",
-                ):
+                if arguments > _MAX_ARGUMENTS_TOTAL:
+                    break
+                # A register-only callee-cleanup call has no parameters
+                # on the stack to remove. A partial declaration cannot
+                # give that guarantee.
+                leaves_sp = called.convention_name in ("cdecl", "ms_x64", "sysv_x64") or (
+                    called.convention_name in ("fastcall", "thiscall", "stdcall")
+                    and called.stack_complete
+                    and all(slot.kind is SlotKind.REGISTER for slot in called.slots)
+                )
+                if not leaves_sp:
                     break
                 continue
             if instr.is_control_transfer or instr.mnem.startswith(("j", "ret", "loop")):
@@ -119,7 +130,7 @@ class _FramePort:
         # StackPositions uses a function-wide set. Never carry a stale
         # stack alias in RDI/RSI across a System V call in an MS database.
         clobbered = frozenset(self.port.call_clobbered_registers())
-        if self.port.pointer_size() == 8:
+        if architecture_name(self.port) == "x86_64":
             extra = (self.port.register_by_name(name) for name in ("rsi", "rdi"))
             clobbered |= frozenset(reg for reg in extra if reg is not None)
         return clobbered
@@ -140,6 +151,8 @@ class _FunctionWalk(ForwardSymbolicEngine):
         self.ea = func_ea
         self.layout = layout
         self.word = self.port.pointer_size()
+        self.arm = architecture_name(self.port) == "aarch64"
+        self.tail_bias = stack_return_size(self.port)
         self.retreg = self.port.return_value_reg()
         self.cfg = build_cfg(self.port, func_ea)
         self.calls: dict[int, CallRelation] = {}
@@ -150,6 +163,7 @@ class _FunctionWalk(ForwardSymbolicEngine):
         self.last: dict[int, Instruction] = {}
         self.failure: Unknown | None = None
         self.total_arguments = 0
+        self.special_reads = 0
         self.state_items = 0
         self.alias_checks = 0
         self.external_write = False
@@ -261,8 +275,10 @@ class _FunctionWalk(ForwardSymbolicEngine):
         elif top is not None:
             offset = _stack_offset(slot, self.word)
             if offset is not None and offset >= 0:
-                # A tail jump keeps the caller's return address in place.
-                value = state.load_stack(top[0], top[1] + offset + (self.word if tail else 0), size)
+                # A near x86 tail jump retains a stack return address. BL
+                # and B on AArch64 have the same argument-area base.
+                bias = self.tail_bias if tail else 0
+                value = state.load_stack(top[0], top[1] + offset + bias, size)
         return relation(self._fold_literal(value, size), size, self.returns)
 
     def _narrow_literal(self, instr: Instruction, state: AbstractState) -> None:
@@ -314,7 +330,10 @@ class _FunctionWalk(ForwardSymbolicEngine):
                 self.failure = unknown(UnknownReason.BUDGET_EXCEEDED, "call arguments limit")
                 return self.failure
         top = self._stack_top(instr, self.ea)
-        arguments = tuple(self._argument(state, slot, top, tail) for slot in called.slots)
+        arguments = tuple(
+            transport(self, instr, slot) if special(slot) else self._argument(state, slot, top, tail)
+            for slot in called.slots
+        )
         self.calls[instr.ea] = CallRelation(instr.ea, target, arguments, tail, called.failure)
         if not called.return_supported or self.retreg is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "callee has no supported scalar return")
@@ -337,7 +356,7 @@ class _FunctionWalk(ForwardSymbolicEngine):
             self.session.layout(target) if target is not None and self.calls[instr.ea].failure is None else None
         )
         abi = called.convention_name if called else None
-        if self.word == 8 and abi != "ms_x64":
+        if self.word == 8 and not self.arm and abi != "ms_x64":
             # The database may default to MS x64 even when the callee
             # uses System V or the ABI is not known.
             for name in ("rsi", "rdi"):
@@ -350,7 +369,7 @@ class _FunctionWalk(ForwardSymbolicEngine):
         else:
             # The callee owns its stack arguments, including the home
             # space on MS x64. Distinct locals remain usable.
-            if self.word == 8 and abi == "ms_x64":
+            if self.word == 8 and not self.arm and abi == "ms_x64":
                 state.forget_stack(top[0], top[1], top[1] + 32)
             for slot in called.slots:
                 offset = _stack_offset(slot, self.word)

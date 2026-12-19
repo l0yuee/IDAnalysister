@@ -125,13 +125,21 @@ def _review_reason(arg):
     return "CONFLICT" if arg.has_conflict else arg.evidence_level.name
 
 
+def _needs_review(session, site, index=None):
+    if session is None:
+        return False
+    key = site.func_ea, site.call_ea, index
+    return session.note(*key) is not None and session.status(*key) == "needs_review"
+
+
 class OverviewRows:
     """One line per transfer. Keep the columns stable across heterogeneous targets."""
 
     visible_args = 4
 
-    def __init__(self, report):
+    def __init__(self, report, session=None):
         self.sites = report.call_sites
+        self.session = session
 
     def __len__(self):
         return len(self.sites)
@@ -143,7 +151,9 @@ class OverviewRows:
 
     def cells(self, row, named_address):
         site, _ = self.at(row)
-        review = sum(a.evidence_level is not EvidenceLevel.PROVEN or a.has_conflict for a in site.arguments)
+        review = sum(a.evidence_level is not EvidenceLevel.PROVEN or a.has_conflict
+                     or _needs_review(self.session, site, a.index) for a in site.arguments)
+        review += _needs_review(self.session, site)
         conflicts = sum(a.has_conflict for a in site.arguments)
         flags = f"{review} to review" if review else ""
         if conflicts:
@@ -172,15 +182,21 @@ class OverviewRows:
 
 
 class ReviewRows:
-    """Group non-proven arguments in one pass, preserving input order within each group."""
+    """Include stale decisions even if the latest automatic evidence is proven."""
 
-    def __init__(self, report):
+    def __init__(self, report, session=None):
+        self.with_status = session is not None
         groups = {
-            key: [] for key in ("CONFLICT", "UNKNOWN", "MULTIPLE", "PARTIAL", "SYMBOLIC", "ASSUMPTION_BASED")
+            key: [] for key in ("CONFLICT", "NEEDS_REVIEW", "UNKNOWN", "MULTIPLE", "PARTIAL", "SYMBOLIC",
+                                "ASSUMPTION_BASED")
         }
         for site in report.call_sites:
+            if _needs_review(session, site):
+                groups["NEEDS_REVIEW"].append((site, None, "NEEDS_REVIEW"))
             for arg in site.arguments:
                 reason = _review_reason(arg)
+                if reason != "CONFLICT" and _needs_review(session, site, arg.index):
+                    reason = "NEEDS_REVIEW"
                 if reason != "PROVEN":
                     groups.setdefault(reason, []).append((site, arg, reason))
         self.rows = [row for group in groups.values() for row in group]
@@ -195,6 +211,9 @@ class ReviewRows:
 
     def cells(self, row, named_address):
         site, arg, reason = self.at(row)
+        if arg is None:
+            return [address(site.call_ea), named_address(site.caller_ea), named_address(site.func_ea),
+                    "Call", reason, "", "Check the previous call decision"]
         if arg.has_conflict:
             note = "Instructions " + clean(display(arg.comparison.raw), 160)
             note += " · Hex-Rays " + clean(display(arg.comparison.hexrays), 160)
@@ -206,6 +225,11 @@ class ReviewRows:
             note = "Trace truncated"
         else:
             note = arg.source
+        if self.with_status:
+            review = arg.review
+            unique = {True: "unique", False: "not unique", None: "uncollected"}[review.unique]
+            why = f" ({review.reason.name})" if review.reason else ""
+            note = f"{note} · raw {review.coverage}, {unique} · {review.interpretation}{why}"
         return [
             address(site.call_ea),
             named_address(site.caller_ea),
@@ -273,6 +297,19 @@ def evidence(site, arg, *, branches_only=False):
     yield Detail(None, "Evidence level", arg.evidence_level.name)
     yield Detail(site.call_ea, "Raw", display(arg.raw_value))
     yield Detail(site.call_ea, "Processed", display(arg.processed_value))
+    review = arg.review
+    yield Detail(None, "Raw coverage", f"{review.coverage} · unique {review.unique}")
+    yield Detail(None, "Interpretation", review.interpretation)
+    if review.stop_ea is not None or review.suggestion:
+        yield Detail(review.stop_ea, "Review", review.suggestion or "Inspect stopping point")
+    if review.last_definition is not None:
+        yield Detail(review.last_definition, "Last recorded definition", address(review.last_definition))
+    if arg.return_trace:
+        for step in arg.return_trace.steps:
+            args = ", ".join(map(display, step.arguments))
+            yield Detail(step.call_ea, f"Return · {step.depth}",
+                         f"{address(step.func_ea)}({args}) · {step.expression} → {display(step.value)}")
+        yield Detail(site.call_ea, "Substitution", display(arg.return_trace.value))
     if arg.comparison:
         yield Detail(site.call_ea, "Comparison", arg.comparison.status.value)
         yield Detail(site.call_ea, "Instructions", display(arg.comparison.raw))
@@ -397,6 +434,7 @@ def summary(report):
     lines.extend(f"{key.name} · {count}" for key, count in stats.reasons.items())
     lines.extend(f"Evidence · {key.name} · {count}" for key, count in stats.evidence_levels.items())
     lines.extend(f"Comparison · {key.value} · {count}" for key, count in stats.comparisons.items())
+    lines.append(f"Query completed · {report.complete}")
     if report.cancelled:
         lines.append("Cancelled. Only completed call sites are included.")
     failures = getattr(report, "failures", ())
@@ -406,3 +444,110 @@ def summary(report):
         if len(failures) > 8:
             lines.append("Export the report for the remaining errors.")
     return "\n".join(lines)
+
+
+def differences(diff, *, current_targets=()):
+    def detail(ea, kind, text, present):
+        # The old snapshot can refer to a different revision. Its numeric
+        # addresses remain useful as labels, never as navigation commands.
+        return Detail(ea, kind, text) if present else Detail(None, kind, f"{address(ea)} · {text}")
+
+    yield Detail(None, "Compared", f"{len(diff.changed)} changed · {len(diff.added)} new · "
+                 f"{len(diff.removed)} removed · {len(diff.uncovered)} not covered")
+    for target in diff.configuration_changed:
+        yield detail(target, "Configuration", "Query settings changed", target in current_targets)
+    for target in diff.scope_changed:
+        yield detail(target, "Scope", "Reference coverage changed", target in current_targets)
+    for target in diff.unknown_scope:
+        yield detail(target, "Scope", "No comparable query metadata", target in current_targets)
+    for gap in diff.uncovered:
+        yield detail(gap.site.call_ea, "Not covered", f"{gap.missing_from} · {gap.reason}", gap.missing_from == "before")
+    for label, rows in (("New", diff.added), ("Removed", diff.removed)):
+        for site in rows:
+            yield detail(site.call_ea, label, comment(site), label == "New")
+    for pair in diff.changed:
+        if pair.caller_changed:
+            yield Detail(pair.after.call_ea, "Caller", f"{address(pair.before.caller_ea)} → {address(pair.after.caller_ea)}")
+        for change in pair.arguments:
+            def describe(arg):
+                if arg is None:
+                    return "absent"
+                review = arg.review
+                alternatives = ", ".join(display(c.value) for c in arg.candidates)
+                parts = [f"{display(arg.processed_value)} [{arg.evidence_level.value}]",
+                         f"raw {display(arg.raw_value)}", review.coverage]
+                if alternatives:
+                    parts.append("candidates " + alternatives)
+                if review.stop_ea is not None:
+                    parts.append("stop " + address(review.stop_ea))
+                return " · ".join((*parts, *arg.assumptions, *review.limits))
+
+            index = change.index
+            yield Detail(pair.after.call_ea, f"Arg{index} · {', '.join(change.fields)}",
+                         f"{describe(pair.before.argument(index))} → {describe(pair.after.argument(index))}")
+
+
+def joint_paths(result):
+    yield Detail(result.call_ea, "Coverage", f"Raw instruction values · complete {result.complete} · unique {result.is_unique}")
+    for limit in result.limits:
+        yield Detail(None, "Limit", limit)
+    for i, combination in enumerate(result.combinations, 1):
+        yield Detail(result.call_ea, f"Combination {i}", ", ".join(map(display, combination.values)))
+        for path in combination.paths:
+            yield Detail(None, f"Path {path.path_id}", "Checked predicates" if path.verified else "Feasibility unverified")
+            for choice in path.decisions:
+                yield Detail(choice.ea, choice.kind, f"{choice.detail} · checked {choice.verified}")
+                if choice.condition_ea is not None:
+                    yield Detail(choice.condition_ea, "Condition", choice.detail)
+                if choice.target is not None:
+                    yield Detail(choice.target, "Destination", address(choice.target))
+            for index, origins in enumerate(path.origins):
+                for ea in origins:
+                    yield Detail(ea, f"Arg{index} definition", display(path.values[index]))
+            for assumption in path.assumptions:
+                yield Detail(None, "Assumption", assumption)
+    for label, rows in (("Excluded", result.excluded), ("Unresolved", result.unresolved)):
+        for path in rows:
+            location = path.decisions[-1].ea if path.decisions else path.blocks[-1] if path.blocks else None
+            yield Detail(location, label, path.reason)
+            if path.values:
+                yield Detail(location, "Route values", ", ".join(map(display, path.values)))
+
+
+def memory_history(result):
+    yield Detail(result.target_ea, result.evidence_level.name, display(result.value))
+    for failure in result.failures:
+        yield Detail(None, "Unavailable", display(failure))
+    for n, path in enumerate(result.paths, 1):
+        yield Detail(None, f"Route {n}", display(path.raw_value))
+        for span in path.spans:
+            data = "unknown" if span.data is None else span.data[:256].hex()
+            yield Detail(span.ea, span.source, f"+{span.offset} · {span.size} bytes · {data}")
+        for event in path.history():
+            yield Detail(event.ea, event.kind, f"{event.direction} · {event.detail}")
+        for assumption in path.assumptions:
+            yield Detail(None, "Assumption", assumption)
+
+
+def discovered(report):
+    yield Detail(report.caller_ea, "Caller", f"{len(report.call_sites)} transfers · "
+                 f"{report.target_count} targets · {report.unresolved_count} incomplete")
+    if report.scan_failure:
+        yield Detail(None, "Incomplete scan", display(report.scan_failure))
+    for call in report.call_sites:
+        yield Detail(call.call_ea, "Indirect" if call.indirect else "Direct",
+                     "Complete" if call.complete else "Incomplete")
+        for target in call.targets:
+            yield Detail(target.func_ea, "Target", address(target.func_ea))
+            for evidence in target.evidence:
+                yield Detail(evidence.slot_ea, evidence.kind, "Verified" if evidence.verified else "Tentative")
+                for ea in evidence.origin_eas:
+                    yield Detail(ea, "Definition", address(ea))
+                for ea in evidence.thunk_eas:
+                    yield Detail(ea, "Thunk", address(ea))
+            if target.result:
+                yield Detail(call.call_ea, "Arguments", comment(target.result))
+            if target.failure:
+                yield Detail(call.call_ea, "Signature", display(target.failure))
+        for gap in call.unresolved:
+            yield Detail(gap.slot_ea, "Unresolved", f"{gap.import_name or ''} {display(gap.failure)}")

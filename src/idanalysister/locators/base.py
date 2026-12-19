@@ -219,23 +219,27 @@ def default_registry() -> LocatorRegistry:
     """A `LocatorRegistry` pre-populated with every built-in locator."""
     global _builtin_types
     from idanalysister.locators import (
+        aarch64_locators,
         arithmetic_locators,
         call_return_locators,
         immediate_locators,
         memory_locators,
         register_locators,
+        scalar_locators,
         stack_locators,
         vector_locators,
     )
 
     registry = LocatorRegistry()
     for module in (
+        aarch64_locators,
         register_locators,
         immediate_locators,
         memory_locators,
         stack_locators,
         call_return_locators,
         arithmetic_locators,
+        scalar_locators,
         vector_locators,
     ):
         module.register_builtins(registry)

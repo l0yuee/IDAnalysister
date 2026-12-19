@@ -12,7 +12,7 @@ from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, Symbolic, Unknown
 
-from .conftest import function_ea, open_fixture
+from .conftest import function_bounds, function_ea, open_fixture
 
 pytestmark = pytest.mark.requires_ida
 
@@ -26,12 +26,11 @@ def functions():
 
 
 def resolve(name, target_ea=None, **limits):
-    import ida_funcs
     import idautils
 
     func_ea = function_ea(name)
     if target_ea is None:
-        pfn = ida_funcs.get_func(func_ea)
+        pfn = function_bounds(func_ea)
         target_ea = max(ea for ea in idautils.CodeRefsTo(function_ea("sink"), 0) if pfn.start_ea <= ea < pfn.end_ea)
     return ParamExtractor(**limits).resolve_argument_at(func_ea, 0, target_ea, convention=IN_ECX, num_args=1)
 

@@ -2,7 +2,7 @@
 
 [简体中文](ui.zh-CN.md) · [User manual](user_manual.md)
 
-The optional plugin uses IDA's native forms, choosers and timers. It requests traces in the default balanced mode. The plugin does not patch code, rename symbols or apply comments. Report files are written only when you choose an export command. IDA and its decompiler can still generate analysis metadata.
+The optional plugin uses IDA's native forms, choosers and timers. It requests traces in the default balanced mode. The plugin does not patch code, rename symbols or apply comments. Local files require an explicit save, checkpoint or export choice. IDA and its decompiler can still generate analysis metadata.
 
 ## Start a query
 
@@ -24,7 +24,7 @@ For example, given an x86 cdecl target whose first argument points to bytes and 
 
 Double-click a call or argument row to visit the call instruction. In Evidence, double-click an addressed row to visit the corresponding instruction or data. **Trace argument origin…** preselects the current argument index, calling convention and count for a separate bounded trace. The results of that trace do not replace the call report.
 
-A conflict has the evidence level `MULTIPLE`. The review list marks it `CONFLICT` and shows both engine values. An unknown processed value can have partial evidence when the raw value is known. **Review arguments** omits `PROVEN` rows. These levels describe available evidence under the analysis model. They do not estimate probabilities. The list can be empty, for example after filtering to calls with no arguments.
+A conflict has the evidence level `MULTIPLE`. The review list marks it `CONFLICT` and shows both engine values. An unknown processed value can have partial evidence when the raw value is known. **Review arguments** omits `PROVEN` rows unless a decision needs review. These levels describe available evidence under the analysis model. They do not estimate probabilities. The list can be empty, for example after filtering to calls with no arguments.
 
 ## Narrow a report and export it
 
@@ -33,7 +33,28 @@ A conflict has the evidence level `MULTIPLE`. The review list marks it `CONFLICT
 3. A filter with no matches leaves the previous selection intact. **Clear filter** restores the original report. The overview and review list follow the active selection. Changing the selection closes any open call detail or evidence window. IDA's own quick filter affects only the display.
 4. **Statistics** and **Export call results…** use the active report selection. **Export this call…** writes every argument of just the selected call as a single-target report and retains the cancellation flag. Choose a `.json`, `.csv` or `.html` destination. Check addresses, strings and evidence before sharing.
 
-**Analyze again…** reruns the original query with editable settings. **Analyze this call…** uses the selected address and target and reuses the latest settings. Confirming a successful single-call analysis replaces the report. Save a batch first if you need to compare it later. **Preview call comment** only displays text.
+## Review sessions and reruns
+
+**Analyze again…** opens the original settings. **Analyze this call…** fills in the selected call and target. Successful queries retain their parent, filter and selection. **Return to parent report** restores the parent. **Review history…** selects an earlier snapshot. **Compare with previous report** shows changes in values, alternatives, evidence and settings. **Show changed calls…** selects calls by change type. Missing coverage is listed separately. **Preview call comment** displays text only.
+
+1. Choose **Review decision…** to record a decision, note and tags. Use the overview for an entire call or an argument row for one position. **Show review notes** shows current status alongside the notes. A change of evidence, settings or build can return a previous decision to **NEEDS_REVIEW**. **Filter calls…** accepts raw coverage, exact assumption codes, a limit substring and a stop address.
+2. In Arguments or Call overview, **Save target signature…** stores the ABI, count, types and optional return width. Batch analysis uses these overrides before its defaults. Enable **Resolve scalar returns** for bounded direct calls using supplied signatures or existing prototypes. Inspect substitutions in Evidence. This option starts off.
+3. Choose **Save review session…** before closing the database. In the disassembly, use **Open review session…**. The plugin derives a stable local identity from the database path, available input digest, image base and architecture. It stores a separate revision digest per report. Unidentifiable databases receive a temporary identity. A different database opens read-only. A different revision also disables navigation, reanalysis and ordinary export from that snapshot. On the same database, start a new query from the disassembly to create a current snapshot and recheck retained notes.
+4. Choose **Preview redacted export** and inspect the remaining columns. In the new chooser use **Save redacted preview…** for those exact rows as JSON, CSV or HTML. Ordinary reports, progress files and sessions contain unredacted evidence. See [evidence and decisions](review.md).
+
+The **Empty report** window keeps history, notes, comparison, saving and redacted preview accessible when no calls were returned. In the review queue a **Call** row applies to the whole call. Rows labeled with an argument index record independent decisions. Addresses found only in a previous snapshot remain text. Path and memory queries use the displayed report's convention and count. Editing a preset affects later queries.
+
+## Paths, memory and targets
+
+- **Show argument combinations** lists raw argument tuples, branch decisions, excluded and unresolved outcomes on [shared paths](paths.md). Combining independent candidate lists can create spurious pairs.
+- On a pointer argument choose **Inspect pointer memory…**. Specify a fixed byte count, or clear that field and enter a length argument index and element size in bytes. The chooser shows writes, spans and uncertainty from [memory replay](memory.md). Declare complex call effects through the Python API.
+- In disassembly use **Discover calls from this function** for outgoing direct and indirect transfers. Inspect slots, thunks, definitions and unresolved routes. With signature presets available the plugin also attempts argument analysis. [Discovery](discovery.md) is separate from incoming references to a known callee.
+
+## Build comparisons and checkpoints
+
+Choose **Capture build context…** on each full report. Use a stable module key, different identifiers for different binaries and the verified image base. Optionally supply the image size and include symbol names. Save the old session. On the new report use **Compare saved build…** to load it. Only live destinations in the new image are jump targets. Use **Confirm this match**, **Reject this match** and **Undo last match decision** on candidate rows. **Export build comparison JSON…** keeps the matching decisions separately. **Transfer matched notes and close** imports accepted pairs for review and will not overwrite existing notes. Save the current session afterwards.
+
+Under **Analyze multiple targets…**, **Local checkpoint** defaults to **Off**. **Save** writes private progress on completion or cancellation. **Resume** reads a trusted file. **Resume and save as** also asks for a separate destination. Supply the same targets and settings. References are re-enumerated and calls reused only after identity, settings and dependency checks. Inspect the reuse count in the output window. Closing or editing the database can prevent saving. See [incremental analysis and build comparison](builds.md).
 
 ## Cancellation and database edits
 

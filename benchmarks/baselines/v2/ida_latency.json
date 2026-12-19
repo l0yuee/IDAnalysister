@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "idanalysister": "2.0.0",
+  "adapter": "IdaPortImpl",
+  "ida": "9.4",
+  "python": "3.13.9",
+  "system": "Windows",
+  "iterations": 200,
+  "results": [
+    {
+      "case": "caller_partial_reg",
+      "bits": 32,
+      "cache": "cold",
+      "trace": false,
+      "arguments": 1,
+      "mean_ms": 0.441256,
+      "p50_ms": 0.4258,
+      "p95_ms": 0.5313,
+      "p99_ms": 0.7414
+    },
+    {
+      "case": "caller_partial_reg",
+      "bits": 32,
+      "cache": "cold",
+      "trace": true,
+      "arguments": 1,
+      "mean_ms": 0.476361,
+      "p50_ms": 0.4618,
+      "p95_ms": 0.5543,
+      "p99_ms": 0.743
+    },
+    {
+      "case": "caller_partial_reg",
+      "bits": 32,
+      "cache": "warm",
+      "trace": false,
+      "arguments": 1,
+      "mean_ms": 0.066378,
+      "p50_ms": 0.0612,
+      "p95_ms": 0.0824,
+      "p99_ms": 0.1491
+    },
+    {
+      "case": "caller_partial_reg",
+      "bits": 32,
+      "cache": "warm",
+      "trace": true,
+      "arguments": 1,
+      "mean_ms": 0.088995,
+      "p50_ms": 0.0829,
+      "p95_ms": 0.1102,
+      "p99_ms": 0.164
+    },
+    {
+      "case": "fp_caller64",
+      "bits": 64,
+      "cache": "cold",
+      "trace": false,
+      "arguments": 3,
+      "mean_ms": 0.511266,
+      "p50_ms": 0.4883,
+      "p95_ms": 0.7057,
+      "p99_ms": 0.8573
+    },
+    {
+      "case": "fp_caller64",
+      "bits": 64,
+      "cache": "cold",
+      "trace": true,
+      "arguments": 3,
+      "mean_ms": 0.611156,
+      "p50_ms": 0.5639,
+      "p95_ms": 0.8053,
+      "p99_ms": 0.9357
+    },
+    {
+      "case": "fp_caller64",
+      "bits": 64,
+      "cache": "warm",
+      "trace": false,
+      "arguments": 3,
+      "mean_ms": 0.143506,
+      "p50_ms": 0.1358,
+      "p95_ms": 0.1666,
+      "p99_ms": 0.241
+    },
+    {
+      "case": "fp_caller64",
+      "bits": 64,
+      "cache": "warm",
+      "trace": true,
+      "arguments": 3,
+      "mean_ms": 0.191188,
+      "p50_ms": 0.1852,
+      "p95_ms": 0.2181,
+      "p99_ms": 0.2949
+    }
+  ]
+}

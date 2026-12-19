@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind
-from idanalysister.conventions.templates import BUILTIN_TEMPLATES, RegisterThenStackConvention
+from idanalysister.conventions.templates import BUILTIN_TEMPLATES, RegisterThenStackConvention, validate_architecture
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -49,6 +49,7 @@ class PrototypeConvention(CallingConvention):
         return self._prototype
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
+        validate_architecture(self._prototype.calling_convention, port)
         by_index = {}
         for loc in self._prototype.arg_locations:
             if type(loc.index) is int:
@@ -105,7 +106,7 @@ class PrototypeConvention(CallingConvention):
         name = self._prototype.calling_convention
         if name not in BUILTIN_TEMPLATES:
             return None
-        if port.pointer_size() == 8 and name not in ("ms_x64", "sysv_x64"):
+        if port.pointer_size() == 8 and name not in ("ms_x64", "sysv_x64", "aapcs64"):
             name = port.default_convention()
         template = BUILTIN_TEMPLATES.get(name) if name is not None else None
         if isinstance(template, RegisterThenStackConvention) and template.stack_arg_size == port.pointer_size():

@@ -1,0 +1,629 @@
+{
+  "schema_version": 1,
+  "trials": [
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 1000,
+      "cache_size": 2064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 950.8546,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 74.7709,
+          "setup_ms": 5.8467,
+          "steps": 1000,
+          "max_step_ms": 1.1978,
+          "step_p95_ms": 0.1171,
+          "engine_outcomes": {},
+          "peak_python_bytes": 2127029,
+          "cancel_ms": 0.0116
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 18.6219,
+          "setup_ms": 0.1875,
+          "steps": 1000,
+          "max_step_ms": 0.1306,
+          "step_p95_ms": 0.0207,
+          "engine_outcomes": {},
+          "peak_python_bytes": 448339,
+          "cancel_ms": 0.0047
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 85.4887,
+          "setup_ms": 4.4717,
+          "steps": 1000,
+          "max_step_ms": 1.2229,
+          "step_p95_ms": 0.1271,
+          "engine_outcomes": {},
+          "peak_python_bytes": 3342238,
+          "cancel_ms": 0.0086
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 33.9724,
+          "setup_ms": 0.1782,
+          "steps": 1000,
+          "max_step_ms": 0.2427,
+          "step_p95_ms": 0.0437,
+          "engine_outcomes": {},
+          "peak_python_bytes": 1710743,
+          "cancel_ms": 0.0073
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 334.4017,
+          "setup_ms": 4.6029,
+          "steps": 1000,
+          "max_step_ms": 7.063,
+          "step_p95_ms": 0.3096,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 4167818,
+          "cancel_ms": 0.0085
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 137.121,
+          "setup_ms": 4.9416,
+          "steps": 1000,
+          "max_step_ms": 1.091,
+          "step_p95_ms": 0.1835,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 2315434,
+          "cancel_ms": 0.0095
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.01,
+        "resumed_ms": 113.4136,
+        "reused_sites": 500,
+        "checkpoint_bytes": 695313,
+        "save_ms": 13.6832,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 3342238
+    },
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 1000,
+      "cache_size": 2064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 1214.811,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 69.8206,
+          "setup_ms": 4.8375,
+          "steps": 1000,
+          "max_step_ms": 0.9001,
+          "step_p95_ms": 0.1035,
+          "engine_outcomes": {},
+          "peak_python_bytes": 2126784,
+          "cancel_ms": 0.0098
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 18.9163,
+          "setup_ms": 0.1845,
+          "steps": 1000,
+          "max_step_ms": 0.1258,
+          "step_p95_ms": 0.0215,
+          "engine_outcomes": {},
+          "peak_python_bytes": 448339,
+          "cancel_ms": 0.0049
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 86.0817,
+          "setup_ms": 4.7951,
+          "steps": 1000,
+          "max_step_ms": 1.1131,
+          "step_p95_ms": 0.1213,
+          "engine_outcomes": {},
+          "peak_python_bytes": 3342140,
+          "cancel_ms": 0.0107
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 33.2105,
+          "setup_ms": 0.1539,
+          "steps": 1000,
+          "max_step_ms": 0.2148,
+          "step_p95_ms": 0.0363,
+          "engine_outcomes": {},
+          "peak_python_bytes": 1710743,
+          "cancel_ms": 0.0056
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 329.4387,
+          "setup_ms": 4.5698,
+          "steps": 1000,
+          "max_step_ms": 7.3799,
+          "step_p95_ms": 0.2964,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 4162875,
+          "cancel_ms": 0.0099
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 134.8601,
+          "setup_ms": 4.8228,
+          "steps": 1000,
+          "max_step_ms": 1.1619,
+          "step_p95_ms": 0.1698,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 2317881,
+          "cancel_ms": 0.0093
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.0094,
+        "resumed_ms": 117.6837,
+        "reused_sites": 500,
+        "checkpoint_bytes": 695313,
+        "save_ms": 15.485,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 3342140
+    },
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 1000,
+      "cache_size": 2064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 812.3139,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 72.2155,
+          "setup_ms": 4.9836,
+          "steps": 1000,
+          "max_step_ms": 0.9877,
+          "step_p95_ms": 0.1038,
+          "engine_outcomes": {},
+          "peak_python_bytes": 2127167,
+          "cancel_ms": 0.0089
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 19.0261,
+          "setup_ms": 0.1683,
+          "steps": 1000,
+          "max_step_ms": 0.1302,
+          "step_p95_ms": 0.0255,
+          "engine_outcomes": {},
+          "peak_python_bytes": 448339,
+          "cancel_ms": 0.0046
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 82.4268,
+          "setup_ms": 4.5537,
+          "steps": 1000,
+          "max_step_ms": 0.976,
+          "step_p95_ms": 0.1167,
+          "engine_outcomes": {},
+          "peak_python_bytes": 3342189,
+          "cancel_ms": 0.0079
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 33.0303,
+          "setup_ms": 0.1632,
+          "steps": 1000,
+          "max_step_ms": 0.1377,
+          "step_p95_ms": 0.0408,
+          "engine_outcomes": {},
+          "peak_python_bytes": 1710743,
+          "cancel_ms": 0.0057
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 332.2939,
+          "setup_ms": 4.4469,
+          "steps": 1000,
+          "max_step_ms": 7.1109,
+          "step_p95_ms": 0.2927,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 4156479,
+          "cancel_ms": 0.0088
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 136.9912,
+          "setup_ms": 4.558,
+          "steps": 1000,
+          "max_step_ms": 2.5153,
+          "step_p95_ms": 0.1782,
+          "engine_outcomes": {
+            "agreement": 1000
+          },
+          "peak_python_bytes": 2315960,
+          "cancel_ms": 0.0097
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.0105,
+        "resumed_ms": 115.953,
+        "reused_sites": 500,
+        "checkpoint_bytes": 695313,
+        "save_ms": 14.3856,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 3342189
+    },
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 10000,
+      "cache_size": 20064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 1196.6908,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 697.8421,
+          "setup_ms": 44.5767,
+          "steps": 10000,
+          "max_step_ms": 17.0606,
+          "step_p95_ms": 0.1018,
+          "engine_outcomes": {},
+          "peak_python_bytes": 21508490,
+          "cancel_ms": 0.0443
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 187.6046,
+          "setup_ms": 0.6007,
+          "steps": 10000,
+          "max_step_ms": 1.3026,
+          "step_p95_ms": 0.0204,
+          "engine_outcomes": {},
+          "peak_python_bytes": 4448939,
+          "cancel_ms": 0.0294
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 855.6972,
+          "setup_ms": 43.3105,
+          "steps": 10000,
+          "max_step_ms": 25.2686,
+          "step_p95_ms": 0.1208,
+          "engine_outcomes": {},
+          "peak_python_bytes": 35834149,
+          "cancel_ms": 0.0306
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 340.416,
+          "setup_ms": 0.6961,
+          "steps": 10000,
+          "max_step_ms": 1.6059,
+          "step_p95_ms": 0.0411,
+          "engine_outcomes": {},
+          "peak_python_bytes": 18662449,
+          "cancel_ms": 0.0255
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 3455.8064,
+          "setup_ms": 54.164,
+          "steps": 10000,
+          "max_step_ms": 35.6005,
+          "step_p95_ms": 0.2994,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 39633018,
+          "cancel_ms": 0.0332
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 1445.8617,
+          "setup_ms": 43.0798,
+          "steps": 10000,
+          "max_step_ms": 29.8138,
+          "step_p95_ms": 0.2026,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 22195498,
+          "cancel_ms": 0.0294
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.0423,
+        "resumed_ms": 960.3365,
+        "reused_sites": 5000,
+        "checkpoint_bytes": 6964128,
+        "save_ms": 154.8307,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 35834149
+    },
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 10000,
+      "cache_size": 20064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 1209.0211,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 710.3264,
+          "setup_ms": 44.343,
+          "steps": 10000,
+          "max_step_ms": 17.9206,
+          "step_p95_ms": 0.1051,
+          "engine_outcomes": {},
+          "peak_python_bytes": 21508441,
+          "cancel_ms": 0.0594
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 196.0609,
+          "setup_ms": 0.6161,
+          "steps": 10000,
+          "max_step_ms": 1.2612,
+          "step_p95_ms": 0.0273,
+          "engine_outcomes": {},
+          "peak_python_bytes": 4448939,
+          "cancel_ms": 0.0244
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 878.2453,
+          "setup_ms": 44.1715,
+          "steps": 10000,
+          "max_step_ms": 20.917,
+          "step_p95_ms": 0.1286,
+          "engine_outcomes": {},
+          "peak_python_bytes": 35833953,
+          "cancel_ms": 0.0329
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 342.9879,
+          "setup_ms": 0.6243,
+          "steps": 10000,
+          "max_step_ms": 1.3946,
+          "step_p95_ms": 0.0426,
+          "engine_outcomes": {},
+          "peak_python_bytes": 18662449,
+          "cancel_ms": 0.0231
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 3362.1135,
+          "setup_ms": 54.5907,
+          "steps": 10000,
+          "max_step_ms": 32.1118,
+          "step_p95_ms": 0.2909,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 39635431,
+          "cancel_ms": 0.0351
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 1529.0436,
+          "setup_ms": 43.7344,
+          "steps": 10000,
+          "max_step_ms": 29.2502,
+          "step_p95_ms": 0.2188,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 22192993,
+          "cancel_ms": 0.0307
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.0361,
+        "resumed_ms": 933.6082,
+        "reused_sites": 5000,
+        "checkpoint_bytes": 6964128,
+        "save_ms": 156.8293,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 35833953
+    },
+    {
+      "schema_version": 1,
+      "idanalysister": "2.0.0",
+      "system": "Windows",
+      "python": "3.13.9",
+      "sites": 10000,
+      "cache_size": 20064,
+      "adapter": "idalib",
+      "ida_version": "9.4",
+      "auto_analysis_ms": 1613.5013,
+      "measurements": [
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 693.8295,
+          "setup_ms": 45.3236,
+          "steps": 10000,
+          "max_step_ms": 16.7872,
+          "step_p95_ms": 0.0979,
+          "engine_outcomes": {},
+          "peak_python_bytes": 21508490,
+          "cancel_ms": 0.0333
+        },
+        {
+          "trace": false,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 188.6794,
+          "setup_ms": 0.6545,
+          "steps": 10000,
+          "max_step_ms": 1.1398,
+          "step_p95_ms": 0.0211,
+          "engine_outcomes": {},
+          "peak_python_bytes": 4448939,
+          "cancel_ms": 0.0225
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "cold",
+          "total_ms": 870.9049,
+          "setup_ms": 44.3837,
+          "steps": 10000,
+          "max_step_ms": 27.0238,
+          "step_p95_ms": 0.1239,
+          "engine_outcomes": {},
+          "peak_python_bytes": 35834198,
+          "cancel_ms": 0.034
+        },
+        {
+          "trace": true,
+          "engine": "raw",
+          "cache": "warm",
+          "total_ms": 344.4045,
+          "setup_ms": 0.6494,
+          "steps": 10000,
+          "max_step_ms": 1.5718,
+          "step_p95_ms": 0.0419,
+          "engine_outcomes": {},
+          "peak_python_bytes": 18662449,
+          "cancel_ms": 0.0274
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "cold",
+          "total_ms": 3348.0519,
+          "setup_ms": 64.5116,
+          "steps": 10000,
+          "max_step_ms": 35.9138,
+          "step_p95_ms": 0.2845,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 39630522,
+          "cancel_ms": 0.0414
+        },
+        {
+          "trace": true,
+          "engine": "compare",
+          "cache": "warm",
+          "total_ms": 1380.287,
+          "setup_ms": 44.1492,
+          "steps": 10000,
+          "max_step_ms": 23.4519,
+          "step_p95_ms": 0.1857,
+          "engine_outcomes": {
+            "agreement": 10000
+          },
+          "peak_python_bytes": 22190996,
+          "cancel_ms": 0.0289
+        }
+      ],
+      "progress": {
+        "cancel_ms": 0.0458,
+        "resumed_ms": 928.3826,
+        "reused_sites": 5000,
+        "checkpoint_bytes": 6964128,
+        "save_ms": 151.9552,
+        "equals_fresh": true
+      },
+      "peak_python_bytes": 35834198
+    }
+  ]
+}

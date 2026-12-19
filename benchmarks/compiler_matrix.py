@@ -12,15 +12,25 @@ from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from idanalysister import CDECL, ArgumentResult, ParamExtractor
+from idanalysister import CDECL, ArgumentResult, FunctionSpec, ParamExtractor, ReturnPolicy
 from idanalysister.conventions.custom_builder import ConventionBuilder
+from idanalysister.conventions.inference import PrototypeConvention
+from idanalysister.core.ida_types import ArgLocation, FunctionPrototype
 
+from . import joint
 from .scoring import _baseline, evaluate
 
 COMPILERS = ("gcc", "clang", "msvc")
 BITS = (32, 64)
 PROFILES = ("debug", "frame", "release")
 _SOURCE = Path(__file__).with_name("callers.c")
+_HOLDOUT = Path(__file__).with_name("holdout.c")
+_HOLDOUT_TRUTH = {
+    "dimensions": ((7,), (360, 640), (360, 640)),
+    "select_format": ((9,), (8, 12), (24,)),
+    "colors": ((18,), (52,), (86,)),
+    "constants": ((0,), (0x80000000,), (0xffffffff,)),
+}
 
 # Independent transcription of the source semantics. Optimizations may
 # alter a transfer or its shape, never the values in this oracle.
@@ -104,6 +114,12 @@ def _ida_version() -> str | None:
     return match.group() if match else None
 
 
+class _Observations(dict):
+    def __init__(self):
+        super().__init__()
+        self.paths = {}
+
+
 def score_calls(
     extractor: ParamExtractor,
     target: int,
@@ -124,10 +140,13 @@ def score_calls(
         name = names.get(call.caller_ea)
         if call.func_ea == target and name in truth:
             grouped.setdefault(name, []).append(call)
-    observed = {}
+    observed = _Observations()
     for name, calls in grouped.items():
         if len(calls) != 1:
             continue
+        if any(len(choices) > 1 for choices in truth[name]):
+            result = extractor.extract_paths(calls[0].call_ea, convention=convention, num_args=len(truth[name]))
+            observed.paths[name] = joint.observe(result)
         for i in range(len(truth[name])):
             matches = [arg for arg in calls[0].arguments if type(arg.index) is int and arg.index == i]
             if len(matches) == 1:
@@ -135,7 +154,7 @@ def score_calls(
     return observed
 
 
-def _read_object(path: Path, bits: int, idapro) -> tuple[dict, str]:
+def _read_object(path: Path, bits: int, idapro, suite="compiled") -> tuple[dict, str]:
     if idapro.open_database(str(path), True) != 0:
         return {}, "load_failed"
     try:
@@ -169,12 +188,29 @@ def _read_object(path: Path, bits: int, idapro) -> tuple[dict, str]:
                 for i, name in enumerate(regs):
                     plan.reg(i, name, size=4)
                 convention = plan.build()
-            return score_calls(ex, targets[0], convention, names, _TRUTH), "measured"
+            if suite == "returns":
+                specs = {}
+                for ea, name in names.items():
+                    if name != "add_pair" and not name.startswith("add_pair.constprop."):
+                        continue
+                    count = 2 if name == "add_pair" else 0
+                    helper = CDECL
+                    if bits == 64:
+                        # Explicit register positions alone do not declare a callee's
+                        # stack layout, in particular the Microsoft x64 home area.
+                        slots = tuple(ArgLocation(i, True, ex.port.register_by_name(reg), size=4)
+                                      for i, reg in enumerate(regs[:count]))
+                        helper = PrototypeConvention(FunctionPrototype(abi, slots, return_size=4))
+                    specs[ea] = FunctionSpec(helper, count, 4)
+                with ParamExtractor(return_policy=ReturnPolicy(specs)) as refined:
+                    return score_calls(refined, targets[0], convention, names, _TRUTH), "measured"
+            truth = _HOLDOUT_TRUTH if suite == "holdout" else _TRUTH
+            return score_calls(ex, targets[0], convention, names, truth), "measured"
     finally:
         idapro.close_database(False)
 
 
-def _measure(build: Build, compiler: str | None) -> tuple[dict, str]:
+def _measure(build: Build, compiler: str | None, suite="compiled") -> tuple[dict, str]:
     if compiler is None:
         return {}, "no_compiler"
     try:
@@ -184,7 +220,7 @@ def _measure(build: Build, compiler: str | None) -> tuple[dict, str]:
     # No paths from a baseline are used as commands, filenames or IDBs.
     # All compiler outputs and database sidecars live in this fresh directory.
     with TemporaryDirectory(prefix="idanalysister-accuracy-") as tmp:
-        shutil.copyfile(_SOURCE, Path(tmp) / "callers.c")
+        shutil.copyfile(_HOLDOUT if suite == "holdout" else _SOURCE, Path(tmp) / "callers.c")
         try:
             run = subprocess.run(
                 [compiler, *build.flags()],
@@ -198,7 +234,7 @@ def _measure(build: Build, compiler: str | None) -> tuple[dict, str]:
         binary = Path(tmp) / "callers.obj"
         if run.returncode != 0 or not binary.is_file():
             return {}, "compile_failed"
-        return _read_object(binary, build.bits, idapro)
+        return _read_object(binary, build.bits, idapro, suite)
 
 
 def _check_baseline(baseline: dict, builds: list[Build], source: str) -> dict:
@@ -237,7 +273,7 @@ def _check_baseline(baseline: dict, builds: list[Build], source: str) -> dict:
     return previous
 
 
-def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
+def matrix(compiler="all", bits="all", profile="all", *, baseline=None, suite="compiled") -> dict:
     """Keep unmeasured builds in the denominator and report their status separately."""
 
     def select(option, choices):
@@ -249,17 +285,23 @@ def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
 
     choices = product(select(compiler, COMPILERS), select(bits, BITS), select(profile, PROFILES))
     builds = [Build(*triple) for triple in choices]
-    source = hashlib.sha256(_SOURCE.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    if suite not in ("compiled", "holdout", "returns"):
+        raise ValueError("unknown compiled fixture")
+    if baseline is not None and baseline.get("suite", "compiled") != suite:
+        raise ValueError("incompatible fixture selection")
+    fixture, answers = (_HOLDOUT, _HOLDOUT_TRUTH) if suite == "holdout" else (_SOURCE, _TRUTH)
+    source = hashlib.sha256(fixture.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     previous = _check_baseline(baseline, builds, source) if baseline is not None else {}
-    truth = {f"{name}/{i}": values for name, args in _TRUTH.items() for i, values in enumerate(args)}
+    truth = {f"{name}/{i}": values for name, args in answers.items() for i, values in enumerate(args)}
     expected, observed, configurations = {}, {}, []
+    expected_paths, paths = {}, {}
     versions, measured = {}, {}
     ida_version = None
     for build in builds:
         executable = build.executable()
         if executable and executable not in versions:
             versions[executable] = _compiler_version(executable, build.compiler)
-        rows, status = _measure(build, executable)
+        rows, status = _measure(build, executable) if suite == "compiled" else _measure(build, executable, suite)
         if status == "measured":
             if ida_version is None:
                 ida_version = _ida_version()
@@ -283,11 +325,15 @@ def matrix(compiler="all", bits="all", profile="all", *, baseline=None) -> dict:
         )
         expected.update({f"{build.key}/{key}": value for key, value in truth.items()})
         observed.update({f"{build.key}/{key}": value for key, value in rows.items()})
+        expected_paths.update({f"{build.key}/{key}": values for key, values in joint.oracle(suite).items()})
+        paths.update({f"{build.key}/{key}": item for key, item in getattr(rows, "paths", {}).items()})
     measured_report = evaluate(measured, observed)
     return {
+        "suite": suite,
         "source_sha256": source,
         "ida_version": ida_version,
         "configurations": configurations,
+        "joint_paths": joint.evaluate(expected_paths, paths, baseline),
         "measured": {"counts": measured_report["counts"], "metrics": measured_report["metrics"]},
         **evaluate(expected, observed, baseline=baseline, require_full_baseline=True),
     }

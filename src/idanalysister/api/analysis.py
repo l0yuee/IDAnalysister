@@ -24,6 +24,7 @@ from idanalysister.typespec import AggregateValue
 
 if TYPE_CHECKING:
     from idanalysister.api.results import ArgumentResult, CallSiteResult
+    from idanalysister.api.review import EvidenceDiff
 
 
 @dataclass(frozen=True)
@@ -153,11 +154,12 @@ def _payload_key(data: object) -> tuple:
     return freeze(data, 0)
 
 
-def _key(value: ValueLattice) -> tuple:
+def _key(value: ValueLattice, *, portable: bool = False) -> tuple:
     """Keep memory addresses in diffs. Grouping has already unwrapped reads."""
     addresses, leaf = _unwrap(value)
     if type(leaf) is Concrete:
-        return addresses, Concrete, leaf.kind, _payload_key(leaf.value)
+        data = bytes(leaf.value) if portable and type(leaf.value) is bytearray else leaf.value
+        return addresses, Concrete, leaf.kind, _payload_key(data)
     if type(leaf) in (Symbolic, Unknown, MutatedRegion):
         return addresses, leaf
     return addresses, object, id(leaf)
@@ -201,9 +203,9 @@ def _by_address(sites: tuple[CallSiteResult, ...]) -> dict[tuple[int, int], Call
     return indexed
 
 
-def _comparison_key(arg: ArgumentResult) -> tuple | None:
+def _comparison_key(arg: ArgumentResult, *, portable: bool = False) -> tuple | None:
     if arg.comparison is not None:
-        return (_key(arg.comparison.raw), _key(arg.comparison.hexrays))
+        return (_key(arg.comparison.raw, portable=portable), _key(arg.comparison.hexrays, portable=portable))
     return None
 
 
@@ -220,7 +222,7 @@ class ReportQueries:
     if TYPE_CHECKING:
         call_sites: tuple[CallSiteResult, ...]
 
-        def _with_sites(self, sites: tuple[CallSiteResult, ...]) -> Self: ...
+        def _with_sites(self, sites: tuple[CallSiteResult, ...], selection: str = "selection") -> Self: ...
 
     def statistics(self, *, raw: bool = False) -> ReportStatistics:
         """Count only sites present in this report, including any partial batch."""
@@ -273,6 +275,11 @@ class ReportQueries:
         evidence_level: EvidenceLevel | str | None = None,
         text: str | None = None,
         raw: bool = False,
+        assumption: str | None = None,
+        truncated: bool | None = None,
+        coverage: str | None = None,
+        limit: str | None = None,
+        stop_ea: int | None = None,
     ) -> Self:
         """Match [start_ea, end_ea) at the call instruction and status on the whole site.
 
@@ -280,7 +287,8 @@ class ReportQueries:
         substrings of its label, declared type, source, scalar value or aggregate JSON.
         """
         _check_raw(raw)
-        for name, ea in (("caller_ea", caller_ea), ("func_ea", func_ea), ("start_ea", start_ea), ("end_ea", end_ea)):
+        for name, ea in (("caller_ea", caller_ea), ("func_ea", func_ea), ("start_ea", start_ea),
+                         ("end_ea", end_ea), ("stop_ea", stop_ea)):
             if ea is not None and (type(ea) is not int or not 0 <= ea < 1 << 64):
                 raise ValueError(f"invalid {name}")
         if start_ea is not None and end_ea is not None and start_ea > end_ea:
@@ -302,12 +310,19 @@ class ReportQueries:
             comparison = ComparisonStatus(comparison)
         if evidence_level is not None:
             evidence_level = EvidenceLevel(evidence_level)
-        for name, term in (("type_name", type_name), ("text", text)):
+        if truncated is not None and type(truncated) is not bool:
+            raise ValueError("truncated must be a boolean")
+        if coverage is not None and (type(coverage) is not str or coverage not in (
+            "uncollected", "complete", "partial", "truncated"
+        )):
+            raise ValueError("invalid raw coverage")
+        for name, term in (("type_name", type_name), ("text", text), ("assumption", assumption), ("limit", limit)):
             if term is not None and type(term) is not str:
                 raise ValueError(f"invalid {name}")
         needle = text.casefold() if text else ""
         by_argument = any(
-            item is not None for item in (arg_index, type_name, reason, kind, comparison, evidence_level)
+            item is not None for item in (arg_index, type_name, reason, kind, comparison, evidence_level,
+                                          assumption, truncated, coverage, limit, stop_ea)
         ) or bool(needle)
 
         def matches(arg: ArgumentResult) -> bool:
@@ -319,6 +334,16 @@ class ReportQueries:
                 return False
             if evidence_level is not None and arg.evidence_level != evidence_level:
                 return False
+            if assumption is not None and assumption not in arg.assumptions:
+                return False
+            if truncated is not None and (arg.trace is None or arg.trace.truncated is not truncated):
+                return False
+            if coverage is not None and arg.review.coverage != coverage:
+                return False
+            if limit is not None and not any(limit.casefold() in s.casefold() for s in arg.review.limits):
+                return False
+            if stop_ea is not None and arg.review.stop_ea != stop_ea:
+                return False
             value = _selected(arg, raw)
             if reason is not None and not (isinstance(value, Unknown) and value.reason is reason):
                 return False
@@ -329,6 +354,12 @@ class ReportQueries:
                 return any(type(item) is str and needle in item.casefold() for item in fields)
             return True
 
+        selection = dict(
+            caller_ea=caller_ea, func_ea=func_ea, start_ea=start_ea, end_ea=end_ea, arg_index=arg_index,
+            type_name=type_name, reason=reason.name if reason else None, status=status, kind=kind,
+            comparison=comparison, evidence_level=evidence_level, text=text, raw=raw or None,
+            assumption=assumption, truncated=truncated, coverage=coverage, limit=limit, stop_ea=stop_ea,
+        )
         return self._with_sites(
             tuple(
                 site
@@ -339,7 +370,8 @@ class ReportQueries:
                 and (end_ea is None or site.call_ea < end_ea)
                 and (status is None or site_status(site, raw=raw) == status)
                 and (not by_argument or any(matches(a) for a in site.arguments))
-            )
+            ),
+            json.dumps({k: v for k, v in selection.items() if v is not None}, separators=(",", ":")),
         )
 
     def filter_known(self, index: int | None = None, *, raw: bool = False) -> Self:
@@ -352,7 +384,7 @@ class ReportQueries:
             args = site.arguments if index is None else (site.argument(index),)
             if args and all(a is not None and _selected(a, raw).is_known for a in args):
                 kept.append(site)
-        return self._with_sites(tuple(kept))
+        return self._with_sites(tuple(kept), f"known(index={index}, raw={raw})")
 
     def filter_unknown(self, index: int | None = None, *, raw: bool = False) -> Self:
         """Keep sites with any unknown, optionally only at the given index."""
@@ -369,38 +401,67 @@ class ReportQueries:
             groups[site.caller_ea].append(site)
         return {caller: tuple(sites) for caller, sites in groups.items()}
 
-    def group_by_argument(self, index: int, *, raw: bool = False) -> tuple[ValueGroup, ...]:
+    def group_by_argument(self, index: int, *, raw: bool = False, evidence: bool = False) -> tuple[ValueGroup, ...]:
         """Group by final value, skipping absent arguments and ignoring memory addresses."""
         _check_raw(raw)
         _check_index(index)
+        if type(evidence) is not bool:
+            raise ValueError("evidence must be a boolean")
         groups: dict[tuple, tuple[ValueLattice, list[CallSiteResult]]] = {}
         for site in self.call_sites:
             arg = site.argument(index)
             if arg is not None:
                 value = _selected(arg, raw)
-                groups.setdefault(_key(value), (value, []))[1].append(site)
+                key = _group_key(value, arg, evidence)
+                groups.setdefault(key, (value, []))[1].append(site)
         return tuple(ValueGroup(value, tuple(sites)) for value, sites in groups.values())
 
     def unique_values(self, index: int, *, raw: bool = False) -> tuple[ValueLattice, ...]:
         """Return first-seen values, including distinct unknown diagnostics."""
         return tuple(group.value for group in self.group_by_argument(index, raw=raw))
 
-    def deduplicate(self, *, raw: bool = False) -> Self:
+    def deduplicate(self, *, raw: bool = False, evidence: bool = False) -> Self:
         """Keep the first site per target and argument values. Never merge failures or empty sites."""
         _check_raw(raw)
+        if type(evidence) is not bool:
+            raise ValueError("evidence must be a boolean")
         seen = set()
         kept = []
         for site in self.call_sites:
             args = [(a.index, _selected(a, raw)) for a in site.arguments]
             if args and all(value.is_known for _, value in args):
                 key = site.func_ea, tuple(
-                    (i, _key(value), _comparison_key(a)) for (i, value), a in zip(args, site.arguments)
+                    (i, _group_key(value, a, evidence), None if evidence else _comparison_key(a))
+                    for (i, value), a in zip(args, site.arguments)
                 )
                 if key in seen:
                     continue
                 seen.add(key)
             kept.append(site)
-        return self._with_sites(tuple(kept))
+        return self._with_sites(tuple(kept), f"deduplicate(raw={raw}, evidence={evidence})")
+
+    def diff_evidence(self, other: ReportQueries) -> EvidenceDiff:
+        """Compare both values and their support, preserving coverage gaps."""
+        from idanalysister.api.review import compare_reports
+
+        return compare_reports(self, other)
+
+    def filter_changes(self, previous: ReportQueries, *, field: str | None = None) -> Self:
+        """Select the new side of a change, optionally by an argument field."""
+        if field is not None and (type(field) is not str or field not in {
+            "added", "removed", "raw", "processed", "metadata", "engines", "level", "coverage",
+            "assumptions", "candidates", "origins", "evidence", "returns", "caller", "configuration",
+        }):
+            raise ValueError("unknown change field")
+        diff = previous.diff_evidence(self)
+        ids = {id(change.after) for change in diff.changed if field is None
+               or (field == "caller" and change.caller_changed)
+               or any(field in delta.fields for delta in change.arguments)}
+        if field in (None, "added"):
+            ids.update(map(id, diff.added))
+        configs = set(diff.configuration_changed) if field in (None, "configuration") else set()
+        return self._with_sites(tuple(site for site in self.call_sites if id(site) in ids or site.func_ea in configs),
+                                f"changes({field})")
 
     def diff(self, other: ReportQueries) -> ReportDiff:
         """Compare observed sites by (target, call). Include metadata and both values, ignoring traces."""
@@ -415,3 +476,13 @@ class ReportQueries:
                 if k in after and _snapshot(site) != _snapshot(after[k])
             ),
         )
+
+
+def _group_key(value, arg, evidence):
+    if not evidence:
+        return _key(value)
+    from idanalysister.api.review import evidence_key
+
+    # Includes both raw and processed payloads and the engine comparison,
+    # normalized exactly as in diff_evidence and the saved snapshot.
+    return tuple(evidence_key(arg).values())

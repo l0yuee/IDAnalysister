@@ -45,7 +45,7 @@ def inspect_call(call_ea, convention=abi):
 
 - `reg_pair(index, low, high, part_size=4)` takes the least significant register first. Set `part_size=8` for a pair of 64-bit registers.
 - `split(index, *parts)` accepts two or more `ArgPart(offset, size, ...)` values. The offset is relative to the low byte of the result. Give each part exactly one source via `reg_name`, a port-specific numeric `reg`, or `stack_offset`. Each part occupies 1, 2, 4 or 8 bytes. Parts must cover one continuous range from byte zero, without overlap, up to 16 bytes in total.
-- A stack offset starts at the caller's SP before a regular call. For a tail jump, the extractor automatically skips the existing return address. Use `stack_offset` for an x86 double pushed in halves. A `stack_push` slot holds at most one machine word.
+- A stack offset starts at the caller's SP before a regular call. For an x86 or x64 tail jump, the extractor skips the existing return address. [AAPCS64 integer calls](returns.md#aapcs64-integer-calls) use a link register and no extra stack offset. Use `stack_offset` for an x86 double pushed in halves. A `stack_push` slot holds at most one machine word.
 - `floating=True` decodes IEEE 754 binary32 or binary64. Set `size=4` or `size=8` on a register or stack slot. For `reg_pair` and `split`, the combined size determines the format. The location controls where bits come from. [Data types](types.md) control subsequent interpretation.
 
 ## Interpret the result
@@ -54,4 +54,4 @@ A complete split integer is unsigned. JSON serializes integers above `2**53 - 1`
 
 The resolver follows low lanes through common MOVSS, MOVSD, MOVD, MOVQ and register copies, including supported VEX forms. It recognizes identical-source vector XOR zeroing. Unsupported arithmetic, x87, masked writes, interrupted register lifetimes or missing fragments can leave a value unknown. It never substitutes a known low half for a missing high half.
 
-All fragments share the same per-argument search budget and branch choices. Enable `trace=True` to inspect `fragment` events and candidate paths. Split and floating-point locations are currently caller-side features. They have no tracked origin in `entry_layout` or interprocedural summaries.
+All fragments share the same per-argument search budget and branch choices. Enable `trace=True` to inspect `fragment` events and candidate paths. Split and floating-point locations have no scalar slot in `entry_layout`. On x86 and x64, function summaries and origin queries can follow [verified direct forwarding](returns.md#forward-unchanged-split-and-floating-inputs) when all pieces remain unchanged.
