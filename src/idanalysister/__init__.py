@@ -6,8 +6,12 @@ The only symbols most users need are re-exported here; internal modules
 without notice.
 """
 
+from idanalysister.api.analysis import ReportDiff, ReportStatistics, ValueGroup, site_status, value_kind
+from idanalysister.api.batch import BatchJob, BatchProgress, BatchTarget
 from idanalysister.api.facade import ParamExtractor
-from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, CallSiteResult, ExtractionReport
+from idanalysister.api.results import (
+    ArgumentResult, ArgumentTrackingResult, BatchFailure, BatchReport, CallSiteResult, ExtractionReport,
+)
 from idanalysister.conventions.base import EntrySlot
 from idanalysister.conventions.templates import (
     CDECL,
@@ -25,6 +29,16 @@ from idanalysister.typespec.argtype import ArgTypeSpec
 
 __all__ = [
     "ParamExtractor",
+    "BatchTarget",
+    "BatchJob",
+    "BatchProgress",
+    "BatchReport",
+    "BatchFailure",
+    "ReportStatistics",
+    "ReportDiff",
+    "ValueGroup",
+    "site_status",
+    "value_kind",
     "CallSiteResult",
     "ArgumentResult",
     "ArgumentTrackingResult",

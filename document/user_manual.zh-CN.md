@@ -22,6 +22,8 @@
    - [3.11 读懂并诊断一个 `Unknown` 结果](#311-读懂并诊断一个-unknown-结果)
    - [3.12 复核单个调用点与导出证据](#312-复核单个调用点与导出证据)
    - [3.13 跟踪参数副本与派生值](#313-跟踪参数副本与派生值)
+   - [3.14 批量分析与报告](#314-批量分析与报告)
+   - [3.15 IDA 原生插件](#315-ida-原生插件)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -51,10 +53,11 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 
 ## 2. 五分钟了解核心概念
 
-**`ParamExtractor`**（`idanalysister.ParamExtractor`）管理 IDA 适配器、指令缓存和定位器注册表，提供五种查询。
+**`ParamExtractor`**（`idanalysister.ParamExtractor`）管理 IDA 适配器、指令缓存和定位器注册表，提供以下查询。
 
 - `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` 分析一个调用点或尾跳。
-- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` 解析目标的已知调用引用。
+- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False, cancel=None, on_progress=None)` 解析目标的已知调用引用。
+- `extract_batch(targets, ...)` 分析多个函数。用 `start_batch(targets, ...)` 手动调度，见 §3.14。
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —— 对应需求文档 3.3：解析某个参数在 `func_ea` 函数体内某一具体位置处的值。
 - `entry_layout(func_ea, convention=None, num_args=None)` 查询函数入口的寄存器视图和栈偏移。
 - `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` 返回副本、派生值和访问记录，见 §3.13。
@@ -378,7 +381,7 @@ extractor = ParamExtractor(
 
 两个引擎还会扫描整个函数以跟踪栈地址。这项扫描有独立的 20,000 条指令上限。如果扫描提前中止，依赖缺失栈信息的查询会返回带原因的 `Unknown`。
 
-修改单条指令后，可用该指令的起始地址调用 `extractor.cache.invalidate(ea)`。这也会刷新新旧调用目标的交叉引用。若修改涉及多条指令或改变了指令边界，请调用 `extractor.cache.invalidate()`。
+默认会在 IDB 变化后自动刷新缓存，见 §3.14。手动模式下修改单条指令后，可用该指令的起始地址调用 `extractor.cache.invalidate(ea)`。这也会刷新新旧调用目标的交叉引用。若修改涉及多条指令或改变了指令边界，请调用 `extractor.cache.invalidate()`。
 
 ## 3.11 读懂并诊断一个 `Unknown` 结果
 
@@ -410,7 +413,7 @@ if isinstance(value, Unknown):
 - `x` 有已声明的类型（`int`、`char[16]`、结构体）：恰好就是 `x` 本身。
 - `x` 没有类型，只有 IDA 自动生成的 `_BYTE`/`_DWORD` 占位：从 `x` 一直到返回地址之间的全部内容。二进制文件并不记录一个无类型对象在哪里结束，而且 IDA 会把结构体的每个字段显示为独立的变量。
 
-因此，如果 `Unknown(MUTATED_MEMORY_CONTENT)` 掩盖了你需要的值，请在 IDA 的栈视图中为该变量指定类型，然后重新构造一个 `ParamExtractor`，或者调用 `extractor.cache.invalidate()`。
+如果 `Unknown(MUTATED_MEMORY_CONTENT)` 掩盖了你需要的值，请在 IDA 的栈视图中为该变量指定类型，然后重新运行查询。手动模式下请先调用 `extractor.cache.invalidate()`。
 
 **哪些值仍有可能过时。** 框架假定全局内存和堆内存在调用前后保持不变，并假定两个取值未知的指针指向不同的位置。见 [`architecture.md` 第 6 节](architecture.md#what-is-still-assumed)。
 
@@ -547,13 +550,102 @@ print(extractor.entry_layout(func_ea, custom, 2))
 
 `ArgumentAccess` 提供 `ea`、`mnemonic`、`operand_index`、`role` 和 `location`。记录按基本块地址及块内指令顺序展示，包含各分支中能确认的访问。目标指令在当前到达时尚未执行，循环中先前迭代的访问仍可能到达目标。分支合并后已失去身份的信息、隐式调用参数、任意堆内存和运行时可行性均不在保证范围。表达式派生链限制为 24 层。若查询超出整体预算，框架不会发布未收敛的副本。结果支持与 §3.12 相同的 JSON 导出方式。
 
+## 3.14 批量分析与报告
+
+假设要同时检查两个函数，一个接收字符串，另一个使用不同的调用约定。为每个目标创建 `BatchTarget`，再筛选第一个参数无法解析为字符串的调用。下例中的地址和约定需替换为当前 IDB 中的实际值。三个报告文件写入当前工作目录。
+
+```python
+from idanalysister import ArgTypeSpec, BatchTarget, CDECL, FASTCALL, ParamExtractor
+
+requests = [
+    BatchTarget(0x401000, CDECL, 2, {0: ArgTypeSpec.c_string(0, label="name")}),
+    BatchTarget(0x402000, FASTCALL, 1),
+]
+with ParamExtractor() as extractor:
+    report = extractor.extract_batch(requests, trace=True)
+
+print(report.requested_targets, report.complete, report.cancelled, report.failures)
+for group in report.group_by_argument(0):
+    print(group.value, group.count)
+print(report.group_by_caller().keys(), report.unique_values(1))
+print(report.statistics(), report.statistics(raw=True))
+review = report.filter(arg_index=0, type_name="c_string", kind="unknown")
+review.export_html("strings.html")
+report.deduplicate().export_csv("distinct.csv")
+report.export_json("batch.json")
+```
+
+### 批次和取消
+
+- 相同配置可简写为 `extractor.extract_batch([ea1, ea2], CDECL, 2)`。公共约定、数量和类型只应用于整数地址。`BatchTarget(func_ea, convention=None, num_args=None, arg_types=None)` 使用自身设置。省略约定和数量时需要可用原型。
+- 目标按首次出现顺序处理，同一目标下的调用按地址升序排列。重复的相同请求只执行一次。冲突配置会抛出 `ValueError`。独立构造的后处理链可能不同，重复请求请复用同一个配置对象。
+- `BatchReport.reports` 是各目标的 `ExtractionReport`，`call_sites` 是平铺的调用点。各目标的原型、约定或准备失败会记录在 `failures`，其余目标继续执行。无调用点的成功目标仍有一份空报告。`complete` 表示请求都执行完且没有目标失败，某个参数为 `Unknown` 不影响这一标记。
+- `extract_calls` 和 `extract_batch` 都接受关键字回调 `cancel` 和 `on_progress`。每步开始前调用无参的 `cancel()`，返回真则停止。每步后调用 `on_progress(p)`。回调异常会传回调用方。单目标配置错误仍会抛出 `ConventionError`。
+- `start_batch` 用于手动调度。每次 `step()` 准备一个目标或检查一个引用。返回真表示还有工作。也可用 `job.run(cancel=..., on_progress=...)` 完成剩余任务。`progress` 中的 `completed_targets` 计入已处理的失败目标，`processed_refs` 和 `total_refs` 针对当前目标，`completed_sites` 是累计得到的调用数。条件跳转和目标不符的直接跳转会被跳过。
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+def progress(p):
+    print(p.completed_targets, p.total_targets, p.completed_sites, p.func_ea)
+
+with ParamExtractor() as extractor:
+    job = extractor.start_batch([0x401000, 0x402000], CDECL, 2)
+    while job.step():
+        progress(job.progress)
+        if job.progress.completed_sites >= 100:
+            job.cancel()
+    partial = job.result()
+
+print(partial.cancelled, partial.complete, partial.call_count)
+```
+
+取消在调用点之间生效。单次解析或后处理可能仍需时间。请在 IDA 主线程推进任务。任务结束前读取 `result()` 会抛出 `RuntimeError`。已取消的批次只发布已完成的调用点，正在处理的目标会标记为 `cancelled`。若准备尚未完成，可能没有对应报告。可对照 `requested_targets`、`reports` 和 `failures` 检查遗漏。取消后请重新发起任务以获得完整结果。
+
+### 筛选、统计和比较
+
+单目标和多目标报告都支持下表的查询。筛选创建新报告，保留命中调用的所有参数及原批次覆盖情况。默认按后处理值查询，传 `raw=True` 改用原始值。统计只覆盖当前报告中 IDA 已识别的引用，可能遗漏未建立引用的间接调用。
+
+| 操作 | 说明 |
+|---|---|
+| `filter(caller_ea=..., start_ea=..., end_ea=..., status=...)` | 按调用者入口、调用指令的半开地址区间和整条调用的状态筛选，均可省略 |
+| `filter(arg_index=..., type_name=..., kind=..., reason=..., text=...)` | 同一个参数必须满足全部指定条件。类型是声明的 `c_string`、`wide_string`、`integer` 或 `custom`，原因接受 `UnknownReason` 或枚举名。文本在标签、声明类型、来源和值中匹配，忽略大小写 |
+| `filter_known()`、`filter_unknown()` | 前者保留非空且全部已知的调用，符号表达式也算已知。后者保留有未知值的调用。传入序号可只检查一个参数 |
+| `statistics()` | `total` 是调用数。全为常量、全未知、其他非空、零参数分别计入 `fully_resolved`、`unresolved`、`partially_resolved`、`empty`。参数按 `concrete`、`symbolic`、`unknown` 计数，`reasons` 按原因计数。单个符号参数也归入部分确定 |
+| `group_by_caller()` | 调用者入口到调用点元组的字典。无法确定调用者时键为 `None` |
+| `group_by_argument(i)`、`unique_values(i)` | 按首次出现顺序返回 `ValueGroup(value, sites)` 或值的元组。跳过缺少该参数的调用。按解引用后的值分组，区分数据类型、常量种类和未知原因及详情 |
+| `deduplicate()` | 相同目标与相同参数值只保留首次出现的调用。含未知值或零参数的调用单独保留 |
+| `before.diff(after)` | 按目标及调用地址匹配，返回 `added`、`removed` 和由前后调用组成的 `changed`。比较调用者、原始值、处理值、读取地址、类型、标签和来源，忽略证据长度等差别。重复地址对会报错 |
+
+比较前应确认两份报告的筛选条件和完整性。取消或目标失败也会造成表面上的新增和删除。自定义容器值分组与比较最多遍历 32 层、4,096 个节点，其他不透明对象仅按对象身份区分。
+
+### 导出与缓存
+
+- `export_json` 保留结构化结果和大整数，仍使用第 1 版 JSON 格式。调用点可含 `caller_ea`，参数可含 `type_name`。`export_html` 生成离线、无脚本报告，可展开证据和候选值。需要证据时分析前请传 `trace=True`。
+- `export_csv` 输出带 BOM 的 UTF-8。每个参数一行，`record` 还可为 `call`（零参数）、`target`（无匹配调用）、`error`、`pending` 或 `batch`（空批次）。地址和长整数按十六进制呈现。可能被电子表格解释为公式的字段加前导单引号。候选、假设和证据列使用 JSON。
+- 导出使用临时文件，成功后才替换目标。导出的字符串、地址和证据可能包含敏感数据，分享前应复核。
+- 默认在查询和批次步骤边界检查 IDB 计数及变更通知。指令补丁、引用、函数、栈帧及类型变化会使缓存失效。批次中检测到数据库或定位器注册表变动时会停止并报告原因，请重新分析。Hex-Rays 在当前调用中自动补充其他地址的类型时只刷新缓存。若观察器无法注册，查询间不复用缓存。
+- 推荐用 `with ParamExtractor() as extractor`，或在会话结束时调用 `close()` 释放监听器。关闭后请新建实例。手动模式 `auto_invalidate=False` 及不提供变更通知的第三方适配器需要自行调用 `extractor.cache.invalidate()`。
+
+## 3.15 IDA 原生插件
+
+1. 先将项目安装到 IDA 使用的 Python 3.13 或更高版本环境，确认 IDA 控制台中可以 `import idanalysister`。在源码根目录用同一解释器运行 `python -m pip install .` 即可。插件启动时必须能导入此包。
+2. 将 [idanalysister_plugin.py](../plugins/idanalysister_plugin.py) 复制到 IDA 用户目录下的 `plugins` 子目录，重启 IDA。可在控制台运行 `import ida_diskio` 后用 `print(ida_diskio.get_user_idadir())` 查找用户目录。无界面使用无需安装插件。
+3. 在反汇编视图右键打开 **IDAnalysister**。选择 **Analyze this call** 分析当前调用，间接调用需提供目标。选择 **Find callers of this function** 分析当前函数的调用者，或用 **Analyze multiple targets** 输入逗号分隔的函数入口。地址按十六进制输入，序号和数量按十进制输入。使用显式调用约定时填写数量。类型可写 `0:c_string, 1:wide_string, 2:int, 3:hex`。
+4. 参数窗口按参数显示调用者、目标、状态、原始值和处理值。双击跳转。右键 **Evidence and alternatives** 查看来源、失败原因、假设和候选，**Branch evidence** 专门查看路径。双击带地址的证据可定位到对应指令或数据。用 **Analyze again** 更换约定或数量。**Preview call comment** 只预览，不写入 IDB。
+5. **Filter calls** 从原始报告筛选，**Statistics** 和 **Export call results** 使用筛选后的调用报告。按扩展名选择 `.json`、`.csv` 或 `.html`。IDA 自带的快速过滤只影响窗口显示。**Clear filter** 恢复完整选择，**Show last results** 重新打开最近的调用报告。
+6. 在函数内的目标指令上选择 **Track a parameter to cursor**，输入从 0 开始的参数序号，查看入口、原始副本、派生值、定义和使用地址。跟踪结果与调用报告分开保存。在跟踪窗口右键选择 **Export tracking JSON** 即可单独导出本次跟踪结果。
+
+批量任务通过 IDA 主线程计时器分步执行，进度框可取消。检测到 IDB 变更后，插件会阻止跳转、导出和沿用旧地址重跑。导出时还会检查目标路径，防止覆盖当前 IDB 或输入文件。请按新地址重新运行。关闭数据库会释放会话、计时器和窗口。
+
 ## 4. 逐模块参考
 
 绝大多数用户只需要用到 `api`、`conventions`、`typespec`、`postproc` 和 `config`。其余部分（`core`、`locators`、`adapters`）在你需要扩展框架或调试其行为时才会用到。
 
 ### `api` —— 你实际调用的部分
 
-- **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls`、`entry_layout`、`track_argument` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
+- **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls`、`extract_batch`、`start_batch`、`entry_layout`、`track_argument` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
+- **`api.batch`**、**`api.analysis`** 和 **`api.exports`** 分别提供批量任务、报告查询和导出功能，见 §3.14。**`ui`** 提供可选原生插件，见 §3.15。
 - **`core.tracking`** 记录 `TrackedLocation` 和 `ArgumentAccess`，用于构造 §3.13 中的 `ArgumentTrackingResult`。
 - **`core.evidence`** 提供 `EvidenceStep`、`Candidate` 和冻结的 `ArgumentTrace`。查询结果属性和 JSON 格式见 §3.12。
 - **`api.results`** —— `CallSiteResult`（一个调用点：`.call_ea`、`.func_ea`、`.arguments`、`.argument(index)`）、`ArgumentResult`（一个参数：`.index`、`.raw_value`、`.processed_value`、`.label`、`.source`、`.is_known`）、`ExtractionReport`（`.func_ea`、`.call_sites`、`.call_count`）。

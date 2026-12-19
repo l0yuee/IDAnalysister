@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from os import PathLike
 
+from idanalysister.api.analysis import ReportQueries
+from idanalysister.api.exports import ExportMixin
 from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
@@ -74,6 +76,8 @@ class ArgumentResult(_JsonResult):
     #: Optional evidence from the original raw pass, even if a later
     #: decompiler fallback or post-processor supplied a different answer.
     trace: ArgumentTrace | None = None
+    #: The declared interpretation, independent of the value actually found.
+    type_name: str | None = None
 
     @property
     def evidence(self) -> tuple[EvidenceStep, ...]:
@@ -113,6 +117,7 @@ class CallSiteResult(_JsonResult):
     call_ea: int
     func_ea: int
     arguments: tuple[ArgumentResult, ...]
+    caller_ea: int | None = None
 
     def argument(self, index: int) -> ArgumentResult | None:
         for arg in self.arguments:
@@ -122,10 +127,66 @@ class CallSiteResult(_JsonResult):
 
 
 @dataclass(frozen=True)
-class ExtractionReport(_JsonResult):
+class ExtractionReport(_JsonResult, ReportQueries, ExportMixin):
     func_ea: int
     call_sites: tuple[CallSiteResult, ...]
+    cancelled: bool = False
+
+    @property
+    def complete(self) -> bool:
+        return not self.cancelled
+
+    def _with_sites(self, sites: tuple[CallSiteResult, ...]) -> ExtractionReport:
+        return replace(self, call_sites=sites)
 
     @property
     def call_count(self) -> int:
         return len(self.call_sites)
+
+
+@dataclass(frozen=True)
+class BatchFailure:
+    """A target-level failure independent of individual argument diagnostics."""
+
+    func_ea: int
+    message: str
+
+
+@dataclass(frozen=True)
+class BatchReport(_JsonResult, ReportQueries, ExportMixin):
+    """A snapshot in request order. Only completed calls can appear here."""
+
+    reports: tuple[ExtractionReport, ...]
+    failures: tuple[BatchFailure, ...] = ()
+    cancelled: bool = False
+    requested_targets: tuple[int, ...] = ()
+
+    @property
+    def call_sites(self) -> tuple[CallSiteResult, ...]:
+        return tuple(site for report in self.reports for site in report.call_sites)
+
+    @property
+    def call_count(self) -> int:
+        return sum(report.call_count for report in self.reports)
+
+    @property
+    def complete(self) -> bool:
+        return (
+            not self.cancelled and not self.failures and all(report.complete for report in self.reports)
+            and (not self.requested_targets or self.requested_targets == tuple(r.func_ea for r in self.reports))
+        )
+
+    def _with_sites(self, sites: tuple[CallSiteResult, ...]) -> BatchReport:
+        # Queries return an ordered subsequence of the original objects.
+        # Keep target boundaries even in hand-assembled, repeated reports.
+        selected = iter(sites)
+        current = next(selected, None)
+        reports = []
+        for report in self.reports:
+            kept = []
+            for site in report.call_sites:
+                if site is current:
+                    kept.append(site)
+                    current = next(selected, None)
+            reports.append(report._with_sites(tuple(kept)))
+        return replace(self, reports=tuple(reports))

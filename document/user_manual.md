@@ -26,6 +26,8 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.11 Read and diagnose an `Unknown` result](#311-read-and-diagnose-an-unknown-result)
    - [3.12 Review a single call and export evidence](#312-review-a-single-call-and-export-evidence)
    - [3.13 Track argument copies and derived values](#313-track-argument-copies-and-derived-values)
+   - [3.14 Batch analysis and reports](#314-batch-analysis-and-reports)
+   - [3.15 Native IDA plugin](#315-native-ida-plugin)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -62,10 +64,11 @@ that's the point at which it builds the real adapter
 
 **`ParamExtractor`** (`idanalysister.ParamExtractor`) is the one class you
 construct. It owns everything else internally (an IDA adapter, an
-instruction cache, a locator registry) and offers five queries.
+instruction cache, a locator registry) and provides these queries.
 
 - `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` analyzes one call or tail jump.
-- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` resolves known references to the target.
+- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False, cancel=None, on_progress=None)` resolves known references to the target.
+- `extract_batch(targets, ...)` analyzes several functions. Use `start_batch(targets, ...)` for manual scheduling (§3.14).
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —
   requirement 3.3: resolve one argument's value at a specific point inside
   `func_ea`'s body.
@@ -516,7 +519,8 @@ Both engines also scan the function to track stack addresses. This scan
 has a separate limit of 20,000 instructions. If it stops early, queries
 that need the missing stack information return `Unknown` with the cause.
 
-After patching one instruction, call `extractor.cache.invalidate(ea)` with
+IDB changes refresh caches automatically by default (§3.14).
+In manual mode, after patching one instruction call `extractor.cache.invalidate(ea)` with
 its start address. This also refreshes cross-references to both the old and
 new call targets. For changes spanning several instructions or affecting
 instruction boundaries, call `extractor.cache.invalidate()`.
@@ -557,8 +561,8 @@ depends on what IDA knows about `x`:
   separate variable.
 
 So if `Unknown(MUTATED_MEMORY_CONTENT)` hides values you need, give the
-variable its type in IDA's stack view and create a new
-`ParamExtractor`, or call `extractor.cache.invalidate()`.
+variable its type in IDA's stack view and rerun the query. In manual mode
+call `extractor.cache.invalidate()` first.
 
 **What can still be outdated.** Global and heap memory is assumed to
 survive calls, and two pointers with unknown values are assumed to point to
@@ -697,6 +701,94 @@ print(extractor.entry_layout(func_ea, custom, 2))
 
 Each `ArgumentAccess` has `ea`, `mnemonic`, `operand_index`, `role` and `location`. Events appear in block address and instruction order, including proven accesses on individual branches. The current target has yet to execute, although accesses from an earlier loop iteration can reach it. Reads whose identity was lost at a join, implicit call arguments, arbitrary heap contents and runtime path feasibility are outside this model. Expression chains are bounded at 24 levels. An unfinished walk publishes no partial copies. Tracking reports support the same JSON methods as §3.12.
 
+## 3.14 Batch analysis and reports
+
+Suppose one target accepts a C string and a second uses a different calling convention. Give each function a `BatchTarget`, then select calls where the string could not be resolved. Substitute real function entries and conventions from the open IDB. The examples write reports in the working directory.
+
+```python
+from idanalysister import ArgTypeSpec, BatchTarget, CDECL, FASTCALL, ParamExtractor
+
+requests = [
+    BatchTarget(0x401000, CDECL, 2, {0: ArgTypeSpec.c_string(0, label="name")}),
+    BatchTarget(0x402000, FASTCALL, 1),
+]
+with ParamExtractor() as extractor:
+    report = extractor.extract_batch(requests, trace=True)
+
+print(report.requested_targets, report.complete, report.cancelled, report.failures)
+for group in report.group_by_argument(0):
+    print(group.value, group.count)
+print(report.group_by_caller().keys(), report.unique_values(1))
+print(report.statistics(), report.statistics(raw=True))
+review = report.filter(arg_index=0, type_name="c_string", kind="unknown")
+review.export_html("strings.html")
+report.deduplicate().export_csv("distinct.csv")
+report.export_json("batch.json")
+```
+
+### Execution and cancellation
+
+- For common options use `extractor.extract_batch([ea1, ea2], CDECL, 2)`. Common options apply only to integer addresses. A `BatchTarget(func_ea, convention=None, num_args=None, arg_types=None)` supplies its own settings. Omitting both convention and count requires a usable prototype.
+- Targets keep first-seen order, with call sites sorted by address within each target. Identical requests run once. Conflicting plans for one address raise `ValueError`. Reuse the same configuration object when repeating a request, since independently constructed processor chains can differ.
+- `BatchReport.reports` contains one `ExtractionReport` per analyzed target. `call_sites` flattens them. Target preparation errors go in `failures` and subsequent targets continue. A successful target with no calls has an empty report. `complete` indicates that the requested targets finished without a target failure. Individual arguments can still be `Unknown`.
+- Both `extract_calls` and `extract_batch` accept two keyword callbacks. Returning true from `cancel()` stops before the next step. `on_progress(p)` runs after each step. Callback exceptions propagate. Single-target configuration errors still raise `ConventionError`.
+- Use `start_batch` for manual scheduling. Each `step()` prepares one target or examines one reference and returns true if work remains. Alternatively call `job.run(cancel=..., on_progress=...)`. In `job.progress`, `completed_targets` includes failed attempts, `processed_refs` and `total_refs` describe the current target and `completed_sites` counts calls across the batch. Conditional branches and direct transfers to a different target are skipped.
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+def progress(p):
+    print(p.completed_targets, p.total_targets, p.completed_sites, p.func_ea)
+
+with ParamExtractor() as extractor:
+    job = extractor.start_batch([0x401000, 0x402000], CDECL, 2)
+    while job.step():
+        progress(job.progress)
+        if job.progress.completed_sites >= 100:
+            job.cancel()
+    partial = job.result()
+
+print(partial.cancelled, partial.complete, partial.call_count)
+```
+
+Cancellation is cooperative. A single resolver or post-processor operation can take time. Advance jobs on IDA's main thread. Calling `result()` before completion raises `RuntimeError`. Cancellation keeps completed sites only and marks any open target report as `cancelled`. A target still in preparation may have no report. Compare `requested_targets`, `reports` and `failures` to check coverage. Start a new job to obtain a full result.
+
+### Selection, statistics and comparison
+
+Both single-target and batch reports support these operations. Filters produce new reports, keeping all arguments of matching calls and preserving coverage metadata. Value queries use processed values by default. Pass `raw=True` to inspect the originals. Statistics cover the selected references recognized by IDA. Unidentified indirect calls may be missing.
+
+| Operation | Meaning |
+|---|---|
+| `filter(caller_ea=..., start_ea=..., end_ea=..., status=...)` | Optional caller entry, half-open range of call instruction addresses and whole-site status |
+| `filter(arg_index=..., type_name=..., kind=..., reason=..., text=...)` | All argument conditions must match one argument. Declared types are `c_string`, `wide_string`, `integer` and `custom`. Reasons accept an `UnknownReason` or its name. Case-insensitive text search covers labels, types, sources and values |
+| `filter_known()`, `filter_unknown()` | Nonempty sites with all arguments known, including symbolic expressions, or sites with any unknown. Pass an index to check only that argument |
+| `statistics()` | `total` counts calls. All constants, all unknowns, other nonempty calls and calls without arguments map to `fully_resolved`, `unresolved`, `partially_resolved` and `empty`. The `concrete`, `symbolic`, `unknown` and `reasons` counts are per argument. A lone symbolic argument counts as partially resolved |
+| `group_by_caller()` | Dictionary mapping caller entries to tuples of sites, using `None` for missing callers |
+| `group_by_argument(i)`, `unique_values(i)` | First-seen tuples of `ValueGroup(value, sites)` or values. Skip missing indices and group by dereferenced contents. Payload types, constant kinds and unknown diagnostics remain distinct |
+| `deduplicate()` | Keep the first call per target and argument values. Preserve zero-argument calls and calls containing unknowns |
+| `before.diff(after)` | Match by target and call address. Return `added`, `removed` and pairs of `changed` sites. Compare caller, raw and processed values, read addresses, types, labels and sources. Ignore traces. Duplicate keys raise an error |
+
+Check coverage and filters before interpreting a diff. Cancellation and failed targets can also cause apparent additions or removals. Grouping and comparison of custom containers are bounded at 32 levels and 4,096 nodes per payload. Other opaque objects compare by identity.
+
+### Export and cache lifetime
+
+- `export_json` preserves structured results and large integers in JSON schema version 1. Optional fields include `caller_ea` on sites and `type_name` on arguments. `export_html` creates an offline, script-free report with expandable evidence and alternatives. Use `trace=True` at analysis time for evidence.
+- `export_csv` writes UTF-8 with a BOM and one row per argument. Other `record` values include `call` for zero arguments, `target` for no matching calls, `error`, `pending` and `batch` for an empty batch. Addresses and long integers use hex. Formula-like fields get a leading apostrophe. Candidate, assumption and evidence cells contain JSON.
+- All exporters replace the destination only after writing a temporary file successfully. Review addresses, strings and evidence for sensitive information before sharing.
+- By default queries and batch steps check the IDB change counter and notifications. Patches, reference edits, function, stack frame and type changes invalidate caches. A database or locator registry change during a batch stops the job and reports a diagnostic. Run again to refresh. Type annotations for other addresses generated by Hex-Rays during fallback only invalidate caches. If hook registration fails, queries start with cold caches.
+- Prefer `with ParamExtractor() as extractor` or call `close()` at session end to detach hooks. Create a fresh instance after closing. With `auto_invalidate=False` or third-party adapters without change tracking, call `extractor.cache.invalidate()` after edits.
+
+## 3.15 Native IDA plugin
+
+1. Install the package in IDA's Python 3.13+ environment. From the repository root run `python -m pip install .` using that interpreter. Check that `import idanalysister` works in IDA's console. The package must be importable at plugin startup.
+2. Copy [idanalysister_plugin.py](../plugins/idanalysister_plugin.py) to the `plugins` subdirectory of the IDA user directory and restart IDA. In the console, use `import ida_diskio` and `print(ida_diskio.get_user_idadir())` to locate that directory. Headless scripts need only the package.
+3. Right-click the disassembly and open **IDAnalysister**. Choose **Analyze this call** for a single transfer. Supply the target for an indirect call. Choose **Find callers of this function** or enter comma-separated function addresses in **Analyze multiple targets**. Use hexadecimal addresses, decimal counts and zero-based decimal indices. Enter a count for explicit conventions. Optional type presets include `0:c_string, 1:wide_string, 2:int, 3:hex`.
+4. The argument window shows the caller, target, status, raw value and processed value per parameter. Double-click to jump. Right-click for **Evidence and alternatives** to review sources, failures, assumptions and candidates, or **Branch evidence** for path events. Double-click an addressed event to visit code or data. Use **Analyze again** to change the convention or count. **Preview call comment** leaves the IDB unchanged.
+5. **Filter calls** queries the original report. **Statistics** and **Export call results** use the selected calls. Choose `.json`, `.csv` or `.html` by file extension. IDA's quick filter only affects the display. Use **Clear filter** for the full selection and **Show last results** to reopen the most recent call report.
+6. Choose **Track a parameter to cursor** on a target instruction and enter an argument index. Review entry location, surviving copies, derived values, definitions and use addresses in a separate window. Right-click this window and choose **Export tracking JSON** to save just this tracking result. The call report remains separate.
+
+Batches advance on a main-thread timer with a cancellable progress window. After a detected IDB change, the plugin blocks jumps, exports and reuse of stale addresses. It also checks export destinations against the active IDB and input file. Run a new analysis using current addresses. Closing the database releases the session, timer and windows.
+
 ## 4. Module-by-module reference
 
 Most users only ever need `api`, `conventions`, `typespec`, `postproc`,
@@ -706,9 +798,10 @@ extending the framework or debugging its behavior.
 ### `api` — what you call
 
 - **`api.facade.ParamExtractor`** — construct one per analysis session.
-  Use `extract_call`, `extract_calls`, `entry_layout`, `track_argument`
+  Use `extract_call`, `extract_calls`, `extract_batch`, `start_batch`, `entry_layout`, `track_argument`
   or `resolve_argument_at`. Public
   attributes include the active `registry` and `port`.
+- **`api.batch`**, **`api.analysis`** and **`api.exports`** provide batch jobs, report queries and file exports (§3.14). The optional **`ui`** package hosts the native plugin (§3.15).
 - **`core.tracking`** records `TrackedLocation` and `ArgumentAccess` events
   for the public `ArgumentTrackingResult` in §3.13.
 - **`core.evidence`** provides `EvidenceStep`, `Candidate` and the frozen

@@ -48,6 +48,7 @@ class FakeIdaPort(IdaPort):
     }
 
     def __init__(self, *, pointer_size: int = 8, registers: dict[str, int] | None = None):
+        self._revision = 0
         self._pointer_size = pointer_size
         self._registers = dict(registers) if registers is not None else dict(self.DEFAULT_REGISTERS)
         self._instructions: dict[int, Instruction] = {}
@@ -61,6 +62,7 @@ class FakeIdaPort(IdaPort):
 
     # -- fixture-building API -----------------------------------------------------
     def add_instruction(self, insn: Instruction) -> None:
+        self._revision += 1
         self._instructions[insn.ea] = insn
 
     def add_instructions(self, insns: list[Instruction]) -> None:
@@ -74,25 +76,34 @@ class FakeIdaPort(IdaPort):
         blocks: tuple[BasicBlockInfo, ...] = (),
     ) -> None:
         self._func_bounds[func_ea] = (func_ea, end_ea)
+        self._revision += 1
         self._blocks[func_ea] = blocks
 
     def set_memory(self, addr: int, data: bytes) -> None:
+        self._revision += 1
         for offset, byte_value in enumerate(data):
             self._memory[addr + offset] = byte_value
 
     def set_prototype(self, func_ea: int, proto: FunctionPrototype) -> None:
+        self._revision += 1
         self._prototypes[func_ea] = proto
 
     def set_sp_delta(self, func_ea: int, ea: int, delta: int) -> None:
+        self._revision += 1
         self._sp_deltas[(func_ea, ea)] = delta
 
     def declare_stack_variable(self, func_ea: int, low: int, high: int) -> None:
+        self._revision += 1
         self._stack_variables.setdefault(func_ea, []).append((low, high))
 
     def set_default_convention(self, name: str | None) -> None:
+        self._revision += 1
         self._default_convention = name
 
     # -- IdaPort implementation ----------------------------------------------------
+    def database_revision(self) -> int:
+        return self._revision
+
     def decode_at(self, ea: int) -> Instruction | None:
         return self._instructions.get(ea)
 

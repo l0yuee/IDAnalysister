@@ -1,0 +1,204 @@
+"""IDB-independent presentation and input validation for the native choosers."""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import dataclass
+
+from idanalysister import ArgTypeSpec, Concrete, MemoryRef, Symbolic, Unknown
+from idanalysister.api.analysis import site_status
+from idanalysister.core.values import MutatedRegion
+
+
+def address(ea: int | None) -> str:
+    return f"{ea:#x}" if ea is not None else ""
+
+
+def parse_address(text: str) -> int:
+    try:
+        ea = int(text.strip(), 16)
+        if 0 <= ea < (1 << 64) - 1:
+            return ea
+    except ValueError:
+        pass
+    raise ValueError("Expected a hexadecimal address, for example 401000.")
+
+
+def targets(text: str) -> tuple[int, ...]:
+    return tuple(dict.fromkeys(parse_address(item) for item in text.split(",")))
+
+
+def number(text: str) -> int:
+    if text.isascii() and text.isdecimal():
+        return int(text)
+    raise ValueError("Use non-negative decimal numbers for counts and indices.")
+
+
+def types(text: str, count: int | None) -> dict[int, ArgTypeSpec]:
+    presets = {
+        "c_string": ArgTypeSpec.c_string,
+        "wide_string": ArgTypeSpec.wide_string,
+        "int": ArgTypeSpec.integer,
+        "hex": lambda i: ArgTypeSpec.integer(i, hex_format=True),
+    }
+    result = {}
+    if text:
+        for part in text.split(","):
+            index, _, name = part.partition(":")
+            index = number(index.strip())
+            name = name.strip()
+            if name not in presets:
+                raise ValueError("Expected types such as 0:c_string, 1:wide_string, 2:int, 3:hex.")
+            if index in result or (count is not None and index >= count):
+                raise ValueError(f"Duplicate or out-of-range index {index}.")
+            result[index] = presets[name](index)
+    return result
+
+
+def clean(value, limit=512) -> str:
+    """Keep IDA color controls, surrogate codepoints and line breaks out of cells."""
+    text = str(value)
+    return "".join(ch if ch.isprintable() else " " for ch in text[:limit]) + ("…" if len(text) > limit else "")
+
+
+def display(value) -> str:
+    if isinstance(value, Unknown):
+        return value.reason.name + (f" ({clean(value.detail)})" if value.detail else "")
+    if isinstance(value, Concrete):
+        item = value.value
+        if type(item) is int:
+            return f"{item:#x}"
+        if type(item) in (bytes, bytearray, str, float, bool, type(None)):
+            return clean(repr(item))
+        return clean(type(item).__name__)
+    if isinstance(value, Symbolic):
+        return clean(value.expr)
+    if isinstance(value, MutatedRegion):
+        return f"Mutated: {clean(value.base_expr)} ({clean(value.via)})"
+    if isinstance(value, MemoryRef):
+        return f"[{address(value.addr)}] → {display(value.value)}"
+    return clean(type(value).__name__)
+
+
+def comment(site) -> str:
+    values = ", ".join(f"arg{a.index}={display(a.processed_value)}" for a in site.arguments)
+    return f"{address(site.func_ea)}({values})"
+
+
+class SiteRows:
+    """One row per argument or one for a zero-argument call. Format only visible rows."""
+
+    def __init__(self, report):
+        # BatchReport.call_sites flattens the target reports. Do that once,
+        # not once per painted row (which would make sorting quadratic).
+        self.sites = report.call_sites
+        self.ends = []
+        self.statuses = []
+        n = 0
+        for site in self.sites:
+            n += max(len(site.arguments), 1)
+            self.ends.append(n)
+            self.statuses.append(site_status(site).replace("_", " "))
+
+    def __len__(self):
+        return self.ends[-1] if self.ends else 0
+
+    def at(self, row):
+        if not 0 <= row < len(self):
+            raise IndexError(row)
+        i = bisect_right(self.ends, row)
+        site = self.sites[i]
+        start = self.ends[i - 1] if i else 0
+        argument = site.arguments[row - start] if site.arguments else None
+        return site, argument, self.statuses[i]
+
+    def cells(self, row, named_address):
+        site, arg, status = self.at(row)
+        cells = [address(site.call_ea), named_address(site.caller_ea), named_address(site.func_ea), status]
+        if arg is None:
+            return cells + ["—", "", ""]
+        label = f"arg{arg.index}"
+        if arg.type_name:
+            label += f" ({arg.type_name})"
+        if len(arg.candidates) > 1:
+            label += f" · {len(arg.candidates)} alternatives"
+        return cells + [clean(label), display(arg.raw_value), display(arg.processed_value)]
+
+
+@dataclass(frozen=True)
+class Detail:
+    ea: int | None
+    kind: str
+    text: str
+
+
+def evidence(site, arg, *, branches_only=False):
+    """Include both the referring instruction and a jumpable referenced address."""
+    yield Detail(site.call_ea, "Call", f"arg{arg.index} · {arg.source}")
+    yield Detail(site.func_ea, "Target", address(site.func_ea))
+    yield Detail(site.call_ea, "Raw", display(arg.raw_value))
+    yield Detail(site.call_ea, "Processed", display(arg.processed_value))
+    if not arg.trace:
+        return
+    yield Detail(None, "Coverage", f"Complete: {arg.is_complete} · truncated: {arg.trace.truncated}")
+    for assumption in arg.assumptions:
+        yield Detail(None, "Assumption", assumption)
+    for i, candidate in enumerate(arg.candidates, 1):
+        for origin in candidate.origins or (None,):
+            yield Detail(origin, f"Candidate {i}", display(candidate.value))
+    steps = arg.path_evidence if branches_only else arg.evidence
+    if branches_only and not steps:
+        yield Detail(None, "Branches", "No branch events were recorded for this argument.")
+    for step in steps:
+        detail = step.detail
+        if step.width:
+            detail += f" ({step.width} B)"
+        yield Detail(step.ea, step.kind, "  " * min(step.depth, 12) + detail)
+        if step.address is not None:
+            yield Detail(step.address, "Address", address(step.address))
+
+
+def tracking(result, reg_name):
+    def location(loc):
+        if loc.reg is not None:
+            where = f"{reg_name(loc.reg)} bits {loc.bit_offset}..{loc.bit_offset + loc.size * 8 - 1}"
+        else:
+            where = f"{loc.space}{loc.stack_offset:+#x} ({loc.size} B)"
+        return f"{where} = {display(loc.value)}"
+
+    if result.failure:
+        yield Detail(result.target_ea, "Failed", display(result.failure))
+        return
+    slot = result.entry
+    if slot:
+        where = reg_name(slot.reg) if slot.reg is not None else f"SP+{slot.stack_offset:#x}"
+        yield Detail(result.func_ea, "Entry", f"arg{result.arg_index} in {where} ({slot.size} B)")
+    yield Detail(result.target_ea, "Before cursor", f"At entry location: {display(result.value)}")
+    if not result.stack_complete:
+        yield Detail(None, "Incomplete", "Stack information unavailable")
+    for label, locations in (("Copy", result.live_locations), ("Derived", result.derived_values)):
+        for loc in locations:
+            yield Detail(result.target_ea, label, location(loc))
+    for access in (*result.definitions, *result.uses):
+        yield Detail(access.ea, access.role, f"{access.mnemonic} · {location(access.location)}")
+    for ea in result.last_uses:
+        yield Detail(ea, "Last use" if result.last_use == ea else "Possible last use", address(ea))
+
+
+def summary(report):
+    stats = report.statistics()
+    lines = [
+        f"{stats.total} calls · {stats.fully_resolved} fully resolved · "
+        f"{stats.partially_resolved} partial · {stats.unresolved} unresolved · {stats.empty} without arguments",
+        f"Arguments · {stats.concrete} concrete · {stats.symbolic} symbolic · {stats.unknown} unknown",
+    ]
+    lines.extend(f"{key.name} · {count}" for key, count in stats.reasons.items())
+    if report.cancelled:
+        lines.append("Cancelled. Only completed call sites are included.")
+    failures = getattr(report, "failures", ())
+    if failures:
+        lines.append(f"Failed targets · {len(failures)}")
+        lines.extend(f"{address(f.func_ea)} · {clean(f.message)}" for f in failures[:8])
+        if len(failures) > 8:
+            lines.append("Export the report for the remaining errors.")
+    return "\n".join(lines)

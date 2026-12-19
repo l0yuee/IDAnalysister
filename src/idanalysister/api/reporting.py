@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import contextmanager
 from os import PathLike
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, CallSiteResult, ExtractionReport
+from idanalysister.api.results import (
+    ArgumentResult, ArgumentTrackingResult, BatchFailure, BatchReport, CallSiteResult, ExtractionReport,
+)
 from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import ArgumentTrace
@@ -27,7 +30,7 @@ from idanalysister.core.values import (
     ValueLattice,
 )
 
-_Result = ExtractionReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
+_Result = ExtractionReport | BatchReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
 _MAX_SAFE_INTEGER = (1 << 53) - 1
 _MAX_DEREFERENCES = 64
 
@@ -202,6 +205,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             "raw_value": _value(result.raw_value),
             "processed_value": _value(result.processed_value),
             "label": None if result.label is None else _text(result.label),
+            **({"type_name": _text(result.type_name)} if result.type_name is not None else {}),
             "source": _text(result.source),
             "is_known": result.is_known,
             "trace": _trace(result.trace),
@@ -210,17 +214,33 @@ def _result(result: _Result, expected: type | None = None) -> dict:
         return {
             "type": "CallSiteResult",
             "call_ea": _address(result.call_ea),
+            **({"caller_ea": _address(result.caller_ea)} if result.caller_ea is not None else {}),
             "func_ea": _address(result.func_ea),
             "arguments": [_result(arg, ArgumentResult) for arg in result.arguments],
         }
+    if type(result) in (ExtractionReport, BatchReport) and type(result.cancelled) is not bool:
+        raise TypeError("expected a boolean cancellation flag")
     if type(result) is ExtractionReport:
         return {
             "type": "ExtractionReport",
             "func_ea": _address(result.func_ea),
             "call_count": result.call_count,
             "call_sites": [_result(site, CallSiteResult) for site in result.call_sites],
+            **({"cancelled": True, "complete": False} if result.cancelled else {}),
         }
-    raise TypeError("expected an ExtractionReport, CallSiteResult, ArgumentResult or ArgumentTrackingResult")
+    if type(result) is BatchReport:
+        if any(type(f) is not BatchFailure for f in result.failures):
+            raise TypeError("unexpected failure type in batch")
+        return {
+            "type": "BatchReport",
+            "requested_targets": [_address(ea) for ea in result.requested_targets],
+            "reports": [_result(r, ExtractionReport) for r in result.reports],
+            "failures": [{"func_ea": _address(f.func_ea), "message": _text(f.message)} for f in result.failures],
+            "call_count": result.call_count,
+            "cancelled": result.cancelled,
+            "complete": result.complete,
+        }
+    raise TypeError("expected an ExtractionReport, BatchReport, CallSiteResult, ArgumentResult or ArgumentTrackingResult")
 
 
 def to_dict(result: _Result) -> dict:
@@ -238,12 +258,19 @@ def to_json(result: _Result, *, indent: int | None = 2) -> str:
 def export_json(result: _Result, path: str | PathLike[str], *, indent: int | None = 2) -> None:
     """Replace the destination only after a complete UTF-8 file has closed."""
     text = to_json(result, indent=indent)
+    with _atomic_output(path) as out:
+        out.write(text)
+        out.write("\n")
+
+
+@contextmanager
+def _atomic_output(path: str | PathLike[str], *, encoding: str = "utf-8"):
+    """Keep a failed export away from any existing user file."""
     target = Path(path)
-    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False)
+    tmp = NamedTemporaryFile(mode="w", encoding=encoding, newline="", dir=target.parent, delete=False)
     try:
         with tmp:
-            tmp.write(text)
-            tmp.write("\n")
+            yield tmp
         Path(tmp.name).replace(target)
     except BaseException:
         Path(tmp.name).unlink(missing_ok=True)

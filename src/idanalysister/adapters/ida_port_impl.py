@@ -1,8 +1,6 @@
 """Concrete `IdaPort` backed by IDA's public `ida_*` Python modules.
 
-This is the ONLY module in the framework allowed to import `ida_ua`,
-`idautils`, `ida_gdl`, `ida_bytes`, `ida_funcs`, `ida_frame`, `ida_typeinf`,
-`ida_nalt`, or `ida_idp`. Every method below is wrapped so that a failing or
+The separate UI layer deals with IDA windows. Database reads are wrapped so that a failing or
 raising underlying call is logged and degrades to the documented "not
 resolvable" return value (`None` / empty tuple) instead of propagating —
 this is the concrete mechanism behind the framework's "never crash" and
@@ -87,6 +85,23 @@ class IdaPortImpl(IdaPort):
         self._call_clobbered: frozenset[int] | None = None
         self._implicit_writes: dict[tuple, tuple[int, ...]] = {}
         self._segment_names: dict[int, str] | None = None
+
+    @_safe(default=None)
+    def database_revision(self) -> int | None:
+        import ida_ida
+
+        return ida_ida.inf_get_database_change_count()
+
+    def watch_database(self, notify: Callable[..., None]) -> Callable[[], None]:
+        from idanalysister.adapters.idb_events import subscribe
+
+        return subscribe(notify)
+
+    def clear_cached_metadata(self) -> None:
+        self._register_views.clear()
+        self._call_clobbered = None
+        self._implicit_writes.clear()
+        self._segment_names = None
 
     # -- instruction decoding -------------------------------------------------
     @_safe(default=None)

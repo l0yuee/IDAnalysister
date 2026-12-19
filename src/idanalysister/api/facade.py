@@ -16,10 +16,13 @@ registering a custom locator on one session cannot affect another (see
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, CallSiteResult, ExtractionReport
+from idanalysister.api.batch import BatchJob, BatchProgress, BatchTarget, requests
+from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, BatchReport, CallSiteResult, ExtractionReport
+from idanalysister.api.revision import RevisionGuard
 from idanalysister.conventions import inference
 from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind, validate_entry_slots
 from idanalysister.conventions.templates import by_name
@@ -51,6 +54,19 @@ class _CallPlan:
     slots: list[ArgSlot] | None
     arg_types: dict[int, ArgTypeSpec] | None
     trace_origin: str | None
+
+    def metadata(self, index: int) -> dict[str, str]:
+        """Best-effort annotations even for calls where slot resolution failed."""
+        fields = {}
+        try:
+            spec = self.arg_types.get(index) if self.arg_types else None
+            for key in ("label", "type_name"):
+                item = getattr(spec, key, None)
+                if type(item) is str:
+                    fields[key] = item
+        except Exception:
+            _logger.exception("Invalid annotation for argument %d", index)
+        return fields
 
 
 def _check_ea(name: str, ea: int) -> None:
@@ -86,7 +102,10 @@ class ParamExtractor:
         max_evidence: int = 128,
         max_candidates: int = 8,
         max_arguments: int = 65536,
+        auto_invalidate: bool = True,
     ):
+        if type(auto_invalidate) is not bool:
+            raise ValueError("auto_invalidate must be a boolean")
         for name, limit in (("max_evidence", max_evidence), ("max_candidates", max_candidates),
                             ("max_arguments", max_arguments)):
             if type(limit) is not int or limit <= 0:
@@ -98,6 +117,7 @@ class ParamExtractor:
         self.registry = registry if registry is not None else default_registry()
         self.max_steps = max_steps
         self.cache = InstructionCache(self.port, max_entries=cache_size)
+        self._guard = RevisionGuard(self.port, self.cache, enabled=auto_invalidate)
         self.resolver = BackwardResolver(self.port, self.cache, self.registry, max_steps, max_blocks)
         self.use_hexrays_fallback = use_hexrays_fallback
         self._hexrays = None
@@ -108,6 +128,37 @@ class ParamExtractor:
             if self._hexrays is None:
                 _logger.info("use_hexrays_fallback requested but Hex-Rays is unavailable; raw engine only")
 
+    def _sync_database(self):
+        return self._guard.sync(), self.registry.generation
+
+    def close(self) -> None:
+        """Detach this session's observers. Safe to call repeatedly."""
+        self._guard.close()
+
+    def __enter__(self) -> ParamExtractor:
+        self._sync_database()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def start_batch(
+        self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
+        num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *, trace: bool = False,
+    ) -> BatchJob:
+        """Create a resumable job. No target is analyzed until step() or run()."""
+        return BatchJob(self, requests(targets, convention, num_args, arg_types), trace=trace)
+
+    def extract_batch(
+        self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
+        num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *,
+        trace: bool = False, cancel: Callable[[], bool] | None = None,
+        on_progress: Callable[[BatchProgress], None] | None = None,
+    ) -> BatchReport:
+        """Analyze targets in order, isolating each target's preparation failures."""
+        job = self.start_batch(targets, convention, num_args, arg_types, trace=trace)
+        return job.run(cancel=cancel, on_progress=on_progress)
+
     # -- 3.1: call-site argument extraction ------------------------------------------
     def extract_calls(
         self,
@@ -117,19 +168,15 @@ class ParamExtractor:
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
         *,
         trace: bool = False,
+        cancel: Callable[[], bool] | None = None,
+        on_progress: Callable[[BatchProgress], None] | None = None,
     ) -> ExtractionReport:
         """Analyze IDA's known references, optionally recording evidence per argument."""
         _check_ea("func_ea", func_ea)
-        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace)
-        sites = []
-        for ea in sorted(self.cache.code_refs_to(func_ea)):
-            call = self._transfer_at(ea)
-            # IDA's jump xrefs can include conditional branches. Retain
-            # undecodable references so the caller still gets diagnostics.
-            if call and not call.is_call and call.mnem != "jmp":
-                continue
-            sites.append(self._extract_one_call_safe(ea, func_ea, plan, call))
-        return ExtractionReport(func_ea=func_ea, call_sites=tuple(sites))
+        target = BatchTarget(func_ea, convention, num_args, arg_types)
+        job = BatchJob(self, (target,), trace=trace, strict=True)
+        result = job.run(cancel=cancel, on_progress=on_progress)
+        return result.reports[0] if result.reports else ExtractionReport(func_ea, (), cancelled=True)
 
     def extract_call(
         self,
@@ -149,6 +196,7 @@ class ParamExtractor:
         resolution failures still return `Unknown` values.
         """
         _check_ea("call_ea", call_ea)
+        self._sync_database()
         if func_ea is not None:
             _check_ea("func_ea", func_ea)
         call = self._transfer_at(call_ea)
@@ -186,6 +234,7 @@ class ParamExtractor:
     ) -> tuple[EntrySlot | None, ...]:
         """Callee-entry slots, indexed by argument. None denotes an ambiguous slot."""
         _check_ea("func_ea", func_ea)
+        self._sync_database()
         resolved, count = self._resolve_convention(func_ea, convention, num_args)
         try:
             return self._entry_slots(resolved, count)
@@ -222,6 +271,7 @@ class ParamExtractor:
 
         _check_ea("func_ea", func_ea)
         _check_ea("target_ea", target_ea)
+        self._sync_database()
         resolved, count = self._resolve_convention(func_ea, convention, num_args)
         entry = None
 
@@ -269,6 +319,14 @@ class ParamExtractor:
         except Exception:
             _logger.exception("Failed to decode transfer at %#x", ea)
             return None
+
+    @staticmethod
+    def _matches_reference(call: Instruction | None, target: int) -> bool:
+        # A user-added xref or one awaiting reanalysis after a patch
+        # cannot override the destination encoded by a direct transfer.
+        if call is None:
+            return True  # retain undecodable references for diagnostics
+        return (call.is_call or call.mnem == "jmp") and _direct_target(call) in (None, target)
 
     def _prepare_call(
         self,
@@ -367,10 +425,20 @@ class ParamExtractor:
             recorder.fail(detail, call_ea)
             trace = recorder.finish()
         fallback_args = tuple(
-            ArgumentResult(index=i, raw_value=failure, processed_value=failure, trace=trace)
+            ArgumentResult(index=i, raw_value=failure, processed_value=failure, trace=trace, **plan.metadata(i))
             for i in range(plan.num_args)
         )
-        return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=fallback_args)
+        return CallSiteResult(call_ea, func_ea, fallback_args, caller_ea=self._caller(call_ea))
+
+    def _caller(self, ea: int) -> int | None:
+        """Missing or malformed caller metadata must not discard resolved arguments."""
+        try:
+            owner = self.port.get_func_start(ea)
+            if type(owner) is int and 0 <= owner < (1 << 64) - 1:
+                return owner
+        except Exception:
+            _logger.exception("Failed to identify the caller at %#x", ea)
+        return None
 
     def _new_recorder(self) -> TraceRecorder:
         return TraceRecorder(max_evidence=self.max_evidence, max_candidates=self.max_candidates)
@@ -478,7 +546,8 @@ class ParamExtractor:
             source = "raw"
             if not raw.is_known and self.use_hexrays_fallback:
                 if hexrays_args is None:
-                    hexrays_args, hexrays_status = self._try_hexrays(call_ea, plan.num_args)
+                    with self._guard.decompiling(func_ea):
+                        hexrays_args, hexrays_status = self._try_hexrays(call_ea, plan.num_args)
                 fallback_value = hexrays_args.get(slot.index)
                 status = hexrays_status
                 if fallback_value is not None and not isinstance(fallback_value, ValueLattice):
@@ -498,12 +567,12 @@ class ParamExtractor:
                     index=slot.index,
                     raw_value=raw,
                     processed_value=processed,
-                    label=spec.label if spec else None,
                     source=source,
                     trace=recorder.finish() if recorder else None,
+                    **plan.metadata(slot.index),
                 )
             )
-        return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=tuple(arguments))
+        return CallSiteResult(call_ea, func_ea, tuple(arguments), caller_ea=self._caller(call_ea))
 
     def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool | None) -> ValueLattice:
         # A slot describes the stack as `call` finds it. `jmp target` runs

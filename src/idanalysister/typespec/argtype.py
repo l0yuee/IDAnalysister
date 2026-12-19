@@ -20,6 +20,7 @@ class ArgTypeSpec:
     index: int
     postprocessors: PostProcessorChain = field(default_factory=PostProcessorChain)
     label: str | None = None
+    type_name: str = "custom"
 
     @classmethod
     def c_string(cls, index: int, label: str | None = None, max_len: int = 4096) -> "ArgTypeSpec":
@@ -27,6 +28,7 @@ class ArgTypeSpec:
             index=index,
             postprocessors=PostProcessorChain([create("c_string", max_len=max_len)]),
             label=label,
+            type_name="c_string",
         )
 
     @classmethod
@@ -35,6 +37,7 @@ class ArgTypeSpec:
             index=index,
             postprocessors=PostProcessorChain([create("wide_string", max_len=max_len)]),
             label=label,
+            type_name="wide_string",
         )
 
     @classmethod
@@ -42,7 +45,7 @@ class ArgTypeSpec:
         steps: list[PostProcessor] = [create("int")]
         if hex_format:
             steps.append(create("hex"))
-        return cls(index=index, postprocessors=PostProcessorChain(steps), label=label)
+        return cls(index=index, postprocessors=PostProcessorChain(steps), label=label, type_name="integer")
 
     @classmethod
     def custom(cls, index: int, *postprocessors: PostProcessor, label: str | None = None) -> "ArgTypeSpec":

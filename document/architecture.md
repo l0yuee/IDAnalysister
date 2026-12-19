@@ -10,17 +10,18 @@ Python ≥ 3.13) using public IDA modules. Unresolved values carry a reason
 in `Unknown`. Invalid query inputs and export errors raise exceptions so a
 caller can correct a request or choose another destination.
 
-## 2. Two-plane design
+## 2. Module boundaries
 
-The package is split into a **pure-Python analysis core** (no `ida_*`
-imports anywhere) sitting behind a thin **adapter boundary**
-(`adapters.ida_port.IdaPort`) that is the *only* place `ida_*` calls occur:
+`ParamExtractor` connects the analysis engines to a database through
+`IdaPort`. The optional native UI calls the same public analysis API as a
+script. The modules below live under `src/idanalysister/`.
 
 ```
-adapters/ida_port.py         IdaPort — abstract interface, the entire ida_* surface used
+adapters/ida_port.py         IdaPort — database access and change notifications
 adapters/ida_port_impl.py    concrete implementation over ida_ua/idautils/ida_gdl/
                               ida_bytes/ida_funcs/ida_frame/ida_typeinf/ida_nalt/ida_idp
 adapters/fake_port.py        in-memory IdaPort test double (no IDA needed)
+adapters/idb_events.py       IDB and processor hooks for database edits
 adapters/ida_operand_decode.py  pure helpers that undo IDA's lossy operand encoding
 adapters/x86_implicit.py     pure table of what x86 instructions change beyond their operands
 adapters/hexrays_backend.py  optional ida_hexrays cross-check (see §10)
@@ -31,18 +32,21 @@ conventions/                 calling-convention templates, inference, custom bui
 postproc/                    post-processor interface + built-ins + registry
 typespec/                    per-argument type declaration (binds postproc to an index)
 config/                      declarative dict → convention/type-spec construction
-api/                         ParamExtractor (composition root) + result dataclasses
+api/facade.py                ParamExtractor and per-target call plans
+api/revision.py              per-session cache invalidation
+api/batch.py                 cooperative job scheduler and progress snapshots
+api/results.py               public result dataclasses
+api/analysis.py              report queries, grouping, statistics and comparisons
+api/reporting.py             JSON encoding and atomic file output
+api/exports.py               CSV and HTML views of call-site reports
+ui/                          native plugin, dialogs and presentation models
 ```
 
-Dependency direction is one-way: `adapters` is a leaf; `core` depends only
-on the `IdaPort` interface; `locators`/`conventions`/`postproc` depend on
-`core` and `adapters.ida_port` (never `ida_port_impl` directly — they
-receive a port via constructor injection); `api.facade` is the composition
-root that wires a concrete `IdaPort` into everything else. This is what
-lets `core`, `locators`, and `conventions` be unit-tested against
-`FakeIdaPort` with no IDA installation (`tests/unit`), while
-`ida_port_impl.py` itself is validated separately against a real,
-headlessly-analyzed binary (`tests/integration`).
+The engines, locators, conventions and post-processors use the injected
+port. IDA-specific imports stay in the concrete adapters and native UI.
+Tests can inject `FakeIdaPort` and use the report and presentation code
+without an IDA installation. The plugin entry point lives separately in
+[`plugins/idanalysister_plugin.py`](../plugins/idanalysister_plugin.py).
 
 ## 3. The value lattice (`core/values.py`)
 
@@ -121,11 +125,32 @@ in `eax`, one byte out of a stored dword) and sign-extends it. What cannot
 be computed is labelled, not passed off as the whole: the low byte of
 `arg0` is `Symbolic("(arg0 & 0xff)")`.
 
-`core/insn_cache.py`'s `InstructionCache` memoizes `IdaPort.decode_at` and
-`code_refs_to` results (bounded LRU) for the lifetime of one
-`ParamExtractor` session — this is what keeps single-call-site extraction
-within the <100ms performance target and satisfies the "cache instruction
-decode + xref results" requirement.
+### Cache invalidation across IDB edits
+
+Each extractor owns bounded LRU caches for decoded instructions and
+incoming code references, including misses. A changed byte can belong to
+an earlier instruction, and a patched call can affect both the old and
+new targets. Automatic invalidation therefore clears both caches in full.
+
+1. `adapters.idb_events` observes edits including patches, function, frame
+   and type changes, and code reference additions and removals. Hooks mark
+   the session dirty and update a local revision without reading the IDB.
+2. At query and batch step boundaries, `api.revision.RevisionGuard`
+   checks the local revision and IDA's database change counter. It flushes
+   stale instructions, references and adapter metadata. A manual
+   `cache.invalidate()` also signals a revision change.
+3. The backward resolver checks the cache generation before reuse and
+   discards stale function, CFG and frame data. A locator registry change
+   independently invalidates frame models because locators determine
+   which instructions copy stack addresses.
+
+During Hex-Rays fallback, type annotations outside the target can dirty
+caches without advancing the local revision. Changes to the target's
+type still advance it. If hook setup raises or the database counter
+cannot be read, the guard clears caches on each check. Ports without
+change notifications or a working counter can require manual invalidation,
+as does `auto_invalidate=False`. Use a context manager or `close()` to
+detach observers. Previously returned results remain snapshots.
 
 ## 5. Locators — the extension mechanism (`locators/`)
 
@@ -330,10 +355,9 @@ distinguish lost evidence from incomplete alternatives. The model does not
 solve branch predicates. Candidate paths may be infeasible. Replays do not
 run post-processors or Hex-Rays and never select the authoritative value.
 
-`api.reporting` serializes explicit public fields with JSON schema version
-1. A temporary file in the destination directory is replaced into place
-after successful encoding and close. See [the manual](user_manual.md#312-review-a-single-call-and-export-evidence)
-and [the benchmark guide](../benchmarks/README.md).
+For examples, see [the manual](user_manual.md#312-review-a-single-call-and-export-evidence)
+and [the benchmark guide](../benchmarks/README.md). Report export is
+described in §11.
 
 ## 7. Forward resolution — intra-function value tracking (3.3)
 
@@ -534,32 +558,109 @@ engine's fixpoint semantics against `mba_t` block structures is
 substantial additional surface for a secondary backend that the primary,
 fully-implemented raw `ForwardSymbolicEngine` already covers.
 
-## 11. Stability
+## 11. Batch analysis and reports (0.4.0)
 
-Every engine boundary (locator `extract`/`apply_forward`, post-processor
-`process`, every `IdaPort` method) is wrapped so an underlying exception is
-logged and converted to a typed `Unknown`/`None` rather than propagating.
-`api.facade.ParamExtractor.extract_calls` additionally wraps each call
-site's extraction individually, so one call site's failure never aborts
-extraction for the rest. This is exercised directly by a Hypothesis-based
-property test (`tests/unit/api/test_facade.py`) that feeds randomized,
-often-nonsensical instruction sequences through the full pipeline and
-asserts no exception ever escapes.
+### Scheduling, cancellation and failures
 
-## 12. Testing strategy
+`start_batch` builds a `BatchJob` in request order. Integer targets share
+the caller's defaults. Each `BatchTarget` supplies its own configuration.
+Identical requests for an address collapse into one. Conflicting requests
+raise before analysis begins.
+
+One `step()` prepares a target or processes one reference. Preparation
+builds a shared call plan and sorts the distinct references. A decoded
+conditional branch or conflicting direct target is skipped. Undecodable
+references stay visible for diagnostics. `BatchProgress` counts processed
+references and completed calls separately.
+
+`extract_batch` runs the job synchronously. `run()` checks for cancellation
+and delivers progress between steps on the calling thread. A long call
+can delay the next check. Callback exceptions propagate. Cancellation
+retains completed calls, marks the interrupted report and discards any
+in-flight site. A change to the database revision (§4) or registry
+generation during the job stops it with a failure to avoid combining
+answers from different revisions.
+
+An argument can be `Unknown` in a completed call. Unexpected extraction
+failures are contained per site. A failed target setup produces a
+`BatchFailure` and the batch continues. The single-target `extract_calls`
+uses the same scheduler but propagates setup errors. A `BatchReport`
+records the requested targets, per-target reports, failures and
+cancellation status. Its `complete` flag describes coverage of the
+request, independent of how many values resolved.
+
+### Querying a snapshot
+
+`api.analysis.ReportQueries` operates on `ExtractionReport` and
+`BatchReport` without consulting IDA. Filters combine site conditions
+with argument predicates that must all match one argument. Matching
+sites keep all their arguments. Filtering and deduplication preserve
+target boundaries, order, failures and cancellation metadata.
+
+- Statistics count observed sites in the selection. All concrete values
+  give a fully resolved site, all unknown values give an unresolved site,
+  and zero arguments have a separate count. Other sites are partially
+  resolved. Symbolic expressions count as known for `filter_known`.
+  Value categories and failure reasons are counted per argument.
+- Value queries default to processed results and accept `raw=True`.
+  They follow `MemoryRef` to its contents. Grouping retains the first
+  occurrence of each distinct value and its contributing sites.
+  Deduplication keeps the first matching argument list per target and
+  leaves empty sites and sites with unknowns intact.
+- `diff` aligns sites by target and call address and rejects ambiguous
+  duplicate keys. It compares caller, annotations, sources, raw and
+  processed values including read addresses, ignoring optional traces.
+  Filtering and incomplete coverage can also explain added or missing sites.
+
+### Export
+
+`api.reporting` encodes explicit public fields using JSON schema version 1.
+`api.exports` uses the same validation for CSV and static HTML. CSV has
+one row per argument and separate records for empty calls, empty targets
+and incomplete work. It prefixes formula-like cells with an apostrophe.
+HTML escapes text, summarizes the selection and exposes
+evidence in expandable sections. All formats write a temporary file in
+the destination directory and replace the destination only after the
+file closes successfully.
+
+## 12. Native IDA plugin
+
+The entry point loads `ui.plugin.AnalysisPlugin`. Disassembly actions use
+`ui.dialogs` for query options. Single-call and tracking queries run
+directly. For caller lists and multiple targets an IDA timer advances
+`BatchJob` in short intervals, checks the wait box for cancellation and
+returns control to the event loop. All database access stays on the IDA
+thread.
+
+`ui.models` maps snapshots to native chooser rows. The results window
+shows raw and processed values. Separate views link calls, candidate
+origins, evidence, reads and writes to addresses. Revision checks block
+stale jumps, exports and reruns. Comment previews leave the IDB untouched.
+Tracking results have their own JSON export. Call statistics and exports
+use the plugin's current report selection. IDA's
+own quick filter affects only the visible rows. Closing the database
+stops pending work, closes tables and releases the extractor.
+
+## 13. Testing strategy
 
 - **`tests/unit/`** (no IDA required) — every locator, the backward/forward
   engines' merge/widening/budget semantics, convention templates/inference/
-  builder, post-processor chaining, and end-to-end `ParamExtractor` scenarios,
-  all against `adapters.fake_port.FakeIdaPort`.
+  builder, post-processor chaining and end-to-end `ParamExtractor` scenarios
+  against `FakeIdaPort`. A Hypothesis test feeds randomized instruction
+  sequences through the call-site API to check failure containment.
+  Tests also cover report queries, failed exports,
+  cancellation and UI callbacks with stand-ins for IDA.
 - **`tests/integration/`** (`pytest -m requires_ida`, needs a local IDA Pro +
   idalib installation) — hand-written NASM fixtures, analyzed headlessly via
-  `idapro.open_database` and validated against the real `IdaPortImpl` — the
-  one layer `FakeIdaPort` cannot exercise. `probe.asm` covers the basic
+  `idapro.open_database` and validated against the real `IdaPortImpl`.
+  `probe.asm` covers the basic
   argument forms and the decrypt-loop scenario. `callsites32.asm`,
   `callsites64.asm`, `forward32.asm` and `shellcode32.asm` hold one small
   function per regression: each is a shape that once produced a wrong
   value, next to a similar one that must keep resolving. `tracking32.asm`
   and `tracking64.asm` check entry layouts, copies, arithmetic, merged
-  paths and actual use addresses at a designated observation call. Tests marked
-  `requires_hexrays` also need a decompiler license.
+  paths and actual use addresses at a designated observation call.
+  `test_batch.py` checks batch exports, edits to instruction bytes and
+  references, plugin loading and native form compilation. Headless tests
+  cannot exercise interactive rendering. Tests marked `requires_hexrays`
+  also need a decompiler license.

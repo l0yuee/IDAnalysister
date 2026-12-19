@@ -1,7 +1,6 @@
 """The entire `ida_*` surface the framework touches, behind one interface.
 
-No module outside `adapters/` may import an `ida_*` module directly; every
-IDA interaction goes through an instance of `IdaPort`, injected by the
+All analysis access to the database goes through `IdaPort`, injected by the
 composition root (`api.facade.ParamExtractor`). See `adapters.ida_port_impl`
 for the concrete implementation backed by real IDA modules, and
 `adapters.fake_port` for the in-memory test double used by `tests/unit`.
@@ -15,12 +14,29 @@ guard against them.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from idanalysister.core.ida_types import BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction
 
 
 class IdaPort(ABC):
+    def database_revision(self) -> int | None:
+        """Monotone IDB change counter. Legacy ports can still invalidate manually.
+
+        Return None if a supported counter could not be read. Queries will
+        then start with empty caches.
+        """
+        return 0
+
+    def watch_database(self, notify: Callable[..., None]) -> Callable[[], None] | None:
+        """Return an optional unsubscribe function. Call notify() on any edit,
+        or notify(ea) for type information on a data item, function or its frame."""
+        return None
+
+    def clear_cached_metadata(self) -> None:
+        """Drop database-specific adapter state. Stateless ports need no action."""
+
     # -- instruction decoding -------------------------------------------------
     @abstractmethod
     def decode_at(self, ea: int) -> Instruction | None:

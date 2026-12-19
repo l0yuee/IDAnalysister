@@ -61,3 +61,23 @@ def test_contents_of_a_writable_global_are_not_reported_as_its_address(callers):
 def test_values_the_raw_engine_resolved_are_left_alone(callers):
     arg = first_arg("push_two", use_hexrays_fallback=True)
     assert arg.source == "raw" and arg.raw_value.value == 0x11
+
+
+def test_decompiler_annotations_allow_batch_completion_and_patches_refresh_results(callers):
+    import ida_bytes
+    import idautils
+
+    target, caller = function_ea("target"), function_ea("hx_const")
+    # The fixture computes 3 * 7. Change just the first byte of the
+    # immediate of mov eax,3 in the disposable test database.
+    operand = next(ea + 1 for ea in idautils.FuncItems(caller) if ida_bytes.get_byte(ea) == 0xB8)
+    assert ida_bytes.get_byte(operand) == 3
+    with ParamExtractor(use_hexrays_fallback=True) as ex:
+        before = ex.extract_batch([target], CDECL, 2)
+        assert before.complete and before.filter(caller_ea=caller).unique_values(0) == (Concrete(21),)
+        try:
+            assert ida_bytes.patch_byte(operand, 5)
+            after = ex.extract_batch([target], CDECL, 2)
+            assert after.complete and after.filter(caller_ea=caller).unique_values(0) == (Concrete(35),)
+        finally:
+            ida_bytes.revert_byte(operand)

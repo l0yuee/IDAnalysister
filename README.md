@@ -17,7 +17,32 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 0.3.0
+## New in 0.4.0
+
+Analyze multiple functions, group calls by caller or argument, and export a
+selection to CSV, offline HTML or JSON. This x86 example uses two cdecl
+functions with two parameters each. Replace the addresses with entries in
+your database. The HTML file contains calls with at least one unknown value.
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+with ParamExtractor() as extractor:
+    report = extractor.extract_batch([0x401000, 0x402000], CDECL, 2, trace=True)
+
+print(report.statistics(), report.complete, report.failures)
+review = report.filter_unknown()
+review.export_html("review.html")
+report.export_csv("calls.csv")
+```
+
+The optional [IDA plugin](plugins/idanalysister_plugin.py) lets you review
+arguments, jump to evidence and cancel batches from the disassembly view.
+IDB edits invalidate caches automatically. See [batch queries](document/user_manual.md#314-batch-analysis-and-reports)
+and [plugin setup](document/user_manual.md#315-native-ida-plugin) for the
+installation steps, progress callbacks and partial results.
+
+## Argument tracking in 0.3.0
 
 Track register and stack arguments through a function. The entry location
 can be overwritten while a copy survives elsewhere. `track_argument` reports
@@ -147,7 +172,8 @@ src/idanalysister/
   postproc/       post-processors (string/hex/int/struct extraction) + a name registry
   typespec/       binds a post-processor chain to an argument index
   config/         builds all of the above from a plain dict (for declarative/JSON config)
-  adapters/       the only place any ida_* module is ever imported
+  adapters/       IDA analysis APIs, IDB notifications and test doubles
+  ui/             optional native IDA forms, tables and actions
 ```
 
 | Module | Responsibility |
@@ -175,7 +201,9 @@ src/idanalysister/
 | `postproc.base`, `.builtins`, `.registry` | The post-processor interface, the built-in ones (C string, wide string, hex, int cast, struct field), and a name-based registry for your own. |
 | `typespec.argtype` | `ArgTypeSpec` — "argument N has this type/post-processing," the thing you actually pass in. |
 | `config.schema` | Turns a plain `dict` (e.g. loaded from JSON/YAML) into a convention + argument-type configuration. |
-| `adapters.ida_port` | The interface describing every IDA capability the framework needs — nothing outside `adapters/` ever imports `ida_*` directly. |
+| `adapters.ida_port` | Database access for analysis, including change notifications. |
+| `api.batch`, `api.analysis`, `api.exports` | Cooperative jobs, report queries, CSV and HTML. |
+| `ui.plugin` | Disassembly actions, argument lists and evidence navigation. |
 | `adapters.ida_port_impl` | The real implementation, backed by `ida_ua`, `idautils`, `ida_gdl`, `ida_bytes`, `ida_funcs`, `ida_frame`, `ida_typeinf`, `ida_nalt`, `ida_idp`. |
 | `adapters.ida_operand_decode`, `.x86_implicit` | Pure helpers for what IDA's operands leave out: the real base and index of a SIB byte, and what an instruction changes without naming it. |
 | `adapters.fake_port` | An in-memory stand-in used by the test suite so the analysis core can be tested without a running IDA instance. |

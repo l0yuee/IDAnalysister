@@ -8,7 +8,25 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 0.3.0 新功能
+## 0.4.0 新功能
+
+现在可以批量分析多个函数，按调用者或参数分组，筛选后导出 CSV、离线 HTML 或 JSON。以下示例使用两个各有两个参数的 x86 cdecl 函数。请替换为当前数据库中的函数入口地址。HTML 仅列出至少有一个未知值的调用点。
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+with ParamExtractor() as extractor:
+    report = extractor.extract_batch([0x401000, 0x402000], CDECL, 2, trace=True)
+
+print(report.statistics(), report.complete, report.failures)
+review = report.filter_unknown()
+review.export_html("review.html")
+report.export_csv("calls.csv")
+```
+
+可选的 [IDA 原生插件](plugins/idanalysister_plugin.py)支持在反汇编窗口查看参数、跳转到证据、跟踪副本和取消批量任务。IDB 修改后会自动刷新缓存。详见[批量分析与报告](document/user_manual.zh-CN.md#314-批量分析与报告)及[插件安装与使用](document/user_manual.zh-CN.md#315-ida-原生插件)。
+
+## 0.3.0 参数追踪
 
 现在可以正向跟踪寄存器和栈传入的参数。当入口位置被覆盖时，`track_argument` 仍能列出其他位置保留的原始副本、派生表达式、定义指令和可确认的使用位置。以下示例跟踪 Microsoft x64 的第五个参数，其入口位置为 RSP + 0x28。请用当前 IDB 的函数入口和目标指令地址替换示例地址。
 
@@ -72,7 +90,8 @@ src/idanalysister/
   postproc/       后处理器（字符串/十六进制/整数/结构体字段提取）及名称注册表
   typespec/       把一条后处理链绑定到某个参数序号
   config/         从一个纯 dict（用于声明式/JSON 配置）构建以上所有对象
-  adapters/       全项目中唯一允许出现 ida_* 导入的地方
+  adapters/       IDA 分析接口、IDB 变更通知和模拟适配器
+  ui/             可选的 IDA 原生表单、列表和菜单
 ```
 
 | 模块 | 职责 |
@@ -100,7 +119,9 @@ src/idanalysister/
 | `postproc.base` / `.builtins` / `.registry` | 后处理器接口、内置后处理器（C 字符串、宽字符串、十六进制、整数转换、结构体字段读取），以及供自定义后处理器使用的按名称注册表。 |
 | `typespec.argtype` | `ArgTypeSpec`——"第 N 个参数是这种类型/需要这样后处理"，即你实际传入的对象。 |
 | `config.schema` | 把一个纯 `dict`（例如从 JSON/YAML 加载而来）转换为调用约定 + 参数类型配置。 |
-| `adapters.ida_port` | 描述框架所需全部 IDA 能力的接口——`adapters/` 之外的任何代码都不会直接导入 `ida_*`。 |
+| `adapters.ida_port` | 负责分析所需的数据库访问和变更通知。 |
+| `api.batch`、`api.analysis`、`api.exports` | 批量任务、报告查询、CSV 和 HTML 导出。 |
+| `ui.plugin` | 反汇编窗口菜单、参数列表与证据跳转。 |
 | `adapters.ida_port_impl` | 基于 `ida_ua`、`idautils`、`ida_gdl`、`ida_bytes`、`ida_funcs`、`ida_frame`、`ida_typeinf`、`ida_nalt`、`ida_idp` 的真实实现。 |
 | `adapters.ida_operand_decode` / `.x86_implicit` | 补全 IDA 操作数所缺信息的纯函数：SIB 字节中真正的基址与变址，以及指令在未写明的情况下修改的内容。 |
 | `adapters.fake_port` | 测试套件使用的内存态替身实现，使分析核心可以在没有真实 IDA 实例的情况下被测试。 |
