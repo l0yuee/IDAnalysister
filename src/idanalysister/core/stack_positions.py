@@ -139,9 +139,8 @@ class StackPositions:
         self.func_ea = func_ea
         self.sp_reg = port.stack_pointer_reg()
         self.fp_reg = port.frame_pointer_reg()
-        #: False if the function was too long to analyze. Only the stack
-        #: pointer is then known, and only as far as IDA's delta goes.
-        self.complete = True
+        #: On failure only the raw IDA stack delta remains available.
+        self.failure_reason: UnknownReason | None = None
         self._destroyed_by_call = port.call_clobbered_registers() | {port.return_value_reg()}
         self._code: dict[int, list[Instruction]] = {}
         self._roots: dict[int, _State] = {}  # states control can enter the function with
@@ -158,6 +157,10 @@ class StackPositions:
         self._analyze()
 
     # -- queries --------------------------------------------------------------------
+    @property
+    def complete(self) -> bool:
+        return self.failure_reason is None
+
     def address_in(self, reg: int | None, ea: int) -> StackAddress | None:
         """The stack address `reg` holds at `ea`, if it holds one — or may
         hold one, see `StackAddress.is_anywhere`."""
@@ -188,6 +191,18 @@ class StackPositions:
                 return False
         return True
 
+    def assigned_address(self, reg: int, block_start: int, ea: int) -> StackAddress | None:
+        """A new stack address assigned to a general register at `ea`.
+
+        Query the recorded change itself. The following instruction in
+        memory can be in a different block with other incoming paths.
+        """
+        changes = self._changes.get(block_start, {}).get(reg, ())
+        position = bisect_left(changes, ea, key=lambda change: change[0])
+        if position < len(changes) and changes[position][0] == ea:
+            return changes[position][1]
+        return None
+
     def highest_stack_offset(self, address: StackAddress) -> int | None:
         """An offset in `STACK` that `address` is not above."""
         shift = self._bound(address.space, STACK)
@@ -213,14 +228,11 @@ class StackPositions:
         if block.start_ea in self._code:
             yield from self._code[block.start_ea]
             return
-        ea = block.start_ea
-        while ea < block.end_ea:
-            instr = self.cache.get(ea)
+        for instr in self.cache.iter_range(block.start_ea, block.end_ea):
             if instr is None:
-                ea += 1
-                continue
+                self.failure_reason = UnknownReason.ADAPTER_ERROR
+                return
             yield instr
-            ea += max(instr.size, 1)
 
     def release(self) -> None:
         """Let go of what only the analysis needed. Queries still work."""
@@ -242,16 +254,22 @@ class StackPositions:
                 budget -= 1
                 if budget < 0:
                     _logger.info("Function %#x is too long to follow its stack addresses", self.func_ea)
-                    self.complete = False
+                    self.failure_reason = UnknownReason.BUDGET_EXCEEDED
                     self._code.clear()
                     return
                 code.append(instr)
+            if not self.complete:
+                self._code.clear()
+                return
             self._code[block.start_ea] = code
         order = self._run_to_fixpoint()
         if order is None:
-            _logger.warning("Stack addresses of function %#x did not converge", self.func_ea)
-            self.complete = False
+            if self.failure_reason is None:
+                _logger.warning("Stack addresses of function %#x did not converge", self.func_ea)
+                self.failure_reason = UnknownReason.LOOP_NON_CONVERGENT
             self._at_entry.clear()
+            self._started_at.clear()
+            self._meeting.clear()
             return
         self._started_at.clear()
         for start in sorted(order, key=order.__getitem__):
@@ -286,6 +304,9 @@ class StackPositions:
             queued.discard(start)
             block = self.cfg.block_at(start)
             state = self._join(block)
+            if state is None:
+                self.failure_reason = UnknownReason.INDIRECT_CONTROL_FLOW
+                return None
             if self._at_entry.get(start) == state:
                 continue
             self._at_entry[start] = state
@@ -311,7 +332,11 @@ class StackPositions:
                 if self.fp_reg in instr.implicit_reg_writes:
                     return None
                 for op in instr.operands:
-                    if op.kind is OperandKind.REG and op.reg == self.fp_reg and instr.is_written(op.number):
+                    if (
+                        op.kind is OperandKind.REG
+                        and instr.is_written(op.number)
+                        and self.parent_of(op.reg, op.dtype_size) == self.fp_reg
+                    ):
                         if value is not None:
                             return None
                         value = self.evaluate(instr, op, _State(_StackPointer(), {}))
@@ -337,9 +362,13 @@ class StackPositions:
             states.append(self._roots[block.start_ea])
         return states
 
-    def _join(self, block: BasicBlockInfo) -> _State:
+    def _join(self, block: BasicBlockInfo) -> _State | None:
         start = block.start_ea
         states = self._incoming(block)
+        if not states:
+            # The graph lists this successor without an incoming edge
+            # from any block that has reached it.
+            return None
         # Once paths have been seen to disagree they stay that way, or this
         # might go round in circles.
         if len({state.sp for state in states}) > 1:
@@ -564,6 +593,10 @@ class StackPositions:
                 return _ANYWHERE if address.is_anywhere else replace(address, offset=address.offset + distance)
         old = sources.get(self.parent_of(op.reg, op.dtype_size))
         if instr.lowers_destination and op.number == 0 and old is not None:
+            # A zero idiom such as sub esi,esi does not leave a pointer
+            # somewhere below the previous address.
+            if self._evaluate_with(instr, op, {}) is not None:
+                return None
             return _ANYWHERE if old.is_anywhere else replace(old, exact=False)
         return None
 

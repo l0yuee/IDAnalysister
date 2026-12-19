@@ -141,13 +141,18 @@ class HexraysBackend:
         import ida_bytes
         import ida_segment
 
-        segment = ida_segment.getseg(addr)
-        if segment is None or not segment.perm or segment.perm & ida_segment.SEGPERM_WRITE:
-            return unknown(
-                UnknownReason.MUTATED_MEMORY_CONTENT,
-                detail=f"contents of the writable global at {addr:#x} at the time of the call",
-            )
-        raw = ida_bytes.get_bytes(addr, size) if 0 < size <= 8 and ida_bytes.is_loaded(addr) else None
-        if raw is None:
+        if not 0 < size <= 8:
+            return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"invalid scalar width {size}")
+        for ea in range(addr, addr + size):
+            if not ida_bytes.is_loaded(ea):
+                return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {ea:#x}")
+            segment = ida_segment.getseg(ea)
+            if segment is None or not segment.perm or segment.perm & ida_segment.SEGPERM_WRITE:
+                return unknown(
+                    UnknownReason.MUTATED_MEMORY_CONTENT,
+                    detail=f"global at {addr:#x} may be writable at the time of the call",
+                )
+        raw = ida_bytes.get_bytes(addr, size)
+        if raw is None or len(raw) != size:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {addr:#x}")
         return MemoryRef(addr=addr, value=Concrete(int.from_bytes(raw, "little"), ValueKind.INT))

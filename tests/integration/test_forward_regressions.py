@@ -63,6 +63,7 @@ def test_surviving_argument_is_still_recognized(functions, name):
         "lose_xchg_mem",
         "lose_rep_stos",
         "lose_cpuid",
+        "lose_loop_counter",
         "lose_partial_overwrite",
         "lose_push_overwrite",
         "lose_esp_alias",

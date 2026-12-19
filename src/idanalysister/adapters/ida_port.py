@@ -131,6 +131,11 @@ class IdaPort(ABC):
         """Processor register number for `name` (e.g. `"ecx"`, `"rdx"`),
         used by calling-convention templates to name registers portably."""
 
+    def register_size_by_name(self, name: str) -> int | None:
+        """Width in bytes of a named register view, when known. Custom
+        conventions can name `cx` and `ecx` even when their numbers agree."""
+        return None
+
     @abstractmethod
     def call_clobbered_registers(self) -> frozenset[int]:
         """Registers whose value is *not* preserved across a `call` under

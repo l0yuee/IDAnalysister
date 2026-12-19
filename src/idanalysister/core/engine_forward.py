@@ -54,7 +54,7 @@ from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.merge import join_all
 from idanalysister.core.stack_positions import StackRange
 from idanalysister.core.state import AbstractState
-from idanalysister.core.values import Concrete, Symbolic, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import Concrete, Symbolic, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -103,7 +103,9 @@ class ForwardSymbolicEngine:
         self.loop_widen_after = loop_widen_after
         self._frame: FrameModel | None = None
 
-    def resolve_at(self, func_ea: int, arg_index: int, target_ea: int, initial_reg: int | None) -> ValueLattice:
+    def resolve_at(
+        self, func_ea: int, arg_index: int, target_ea: int, initial_reg: int | None, initial_size: int = 0
+    ) -> ValueLattice:
         if initial_reg is None:
             return unknown(
                 UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
@@ -119,31 +121,15 @@ class ForwardSymbolicEngine:
         self._frame = FrameModel(self.port, self.cache, self.registry, cfg, func_ea)
 
         initial_state = AbstractState(register_view=self.port.register_view)
-        initial_state.set_register(initial_reg, Symbolic(f"arg{arg_index}"))
+        argument = Symbolic(f"arg{arg_index}")
+        view = self.port.register_view(initial_reg, initial_size)
+        if view is not None and not view.is_whole_parent:
+            initial_state.entry_slice = (view, argument)
+        else:
+            initial_state.set_register(initial_reg, argument, initial_size)
 
-        in_states = self._run_to_fixpoint(cfg, entry_block, target_block, initial_state, func_ea)
-        if in_states is None:
-            # The fixpoint never converged, so any state seen so far is a
-            # partial, possibly-too-precise snapshot: loop-carried values
-            # may not have been widened yet, and some paths may not have
-            # been taken into account at all. Reporting a value derived
-            # from it would be a guess dressed up as an answer.
-            return unknown(
-                UnknownReason.BUDGET_EXCEEDED,
-                detail="forward walk exceeded its budget before converging",
-            )
-        target_in = in_states.get(target_block.start_ea)
-        if target_in is None:
-            return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="target block never reached in forward walk")
-        final_state, exceeded = self._simulate_block(
-            target_block, target_in, func_ea, {"instr": 0}, stop_before_ea=target_ea
-        )
-        if exceeded:
-            return unknown(
-                UnknownReason.BUDGET_EXCEEDED,
-                detail="target block exceeded its instruction budget",
-            )
-        return final_state.get_register(initial_reg)
+        result = self._run_to_fixpoint(cfg, entry_block, target_block, target_ea, initial_state, func_ea)
+        return result if isinstance(result, Unknown) else result.get_register(initial_reg, initial_size)
 
     # -- fixpoint machinery -------------------------------------------------------------
     def _run_to_fixpoint(
@@ -151,14 +137,20 @@ class ForwardSymbolicEngine:
         cfg: CfgModel,
         entry_block: BasicBlockInfo,
         target_block: BasicBlockInfo,
+        target_ea: int,
         initial_state: AbstractState,
         func_ea: int,
-    ) -> dict[int, AbstractState] | None:
-        """The state on entry to each block on the way to `target_block`, or
-        `None` if a budget ran out first."""
+    ) -> AbstractState | Unknown:
+        """The state just before the target, once every path has contributed.
+        A snapshot from an unfinished walk cannot safely be reported."""
         by_start = {b.start_ea: b for b in cfg.blocks}
         order = cfg.reverse_postorder(entry_block)
         on_the_way = self._blocks_before(cfg, target_block)
+        target_state: AbstractState | Unknown = unknown(
+            UnknownReason.NO_DEFINITION_FOUND, detail="target block never reached in forward walk"
+        )
+        if entry_block.start_ea not in on_the_way:
+            return target_state
         in_states: dict[int, AbstractState] = {}
         out_states: dict[int, AbstractState] = {}
         # How often each block's incoming state has *changed*. Being looked
@@ -177,6 +169,8 @@ class ForwardSymbolicEngine:
                 # Also when it is the head of a loop: being called is one
                 # more way in.
                 incoming.append(initial_state)
+            if not incoming:
+                return unknown(UnknownReason.INDIRECT_CONTROL_FLOW, detail="inconsistent CFG predecessors")
             computed_in = self._join_states(incoming)
             previous = in_states.get(start)
             if previous is not None:
@@ -186,16 +180,29 @@ class ForwardSymbolicEngine:
                     continue
             changes[start] += 1
             if changes[start] > self.max_block_visits:
-                return None
+                return unknown(UnknownReason.BUDGET_EXCEEDED, detail="forward walk exceeded its block visit limit")
             in_states[start] = computed_in
-            out_states[start], exceeded = self._simulate_block(block, computed_in, func_ea, budget)
-            if exceeded:
-                return None
-            for successor in cfg.successors(block):
-                if successor.start_ea not in queued and successor.start_ea in on_the_way:
+            successors = [s for s in cfg.successors(block) if s.start_ea in on_the_way]
+            resume_at = None
+            if block == target_block:
+                target_state, failure = self._simulate_block(
+                    block, computed_in, func_ea, budget, stop_before_ea=target_ea
+                )
+                if failure is not None:
+                    return failure
+                if not successors:
+                    continue
+                # Only a loop can bring instructions at or after the
+                # target back to it. Resume without replaying the prefix.
+                computed_in, resume_at = target_state, target_ea
+            out_states[start], failure = self._simulate_block(block, computed_in, func_ea, budget, start_ea=resume_at)
+            if failure is not None:
+                return failure
+            for successor in successors:
+                if successor.start_ea not in queued:
                     queued.add(successor.start_ea)
                     heapq.heappush(pending, (order[successor.start_ea], successor.start_ea))
-        return in_states
+        return target_state
 
     @staticmethod
     def _blocks_before(cfg: CfgModel, target: BasicBlockInfo) -> set[int]:
@@ -211,7 +218,7 @@ class ForwardSymbolicEngine:
 
     @staticmethod
     def _join_states(states: list[AbstractState]) -> AbstractState:
-        result = AbstractState(register_view=states[0].register_view)
+        result = AbstractState(register_view=states[0].register_view, entry_slice=states[0].entry_slice)
         for reg in set().union(*(s.registers for s in states)):
             result.registers[reg] = join_all(s.registers.get(reg, _UNTRACKED) for s in states)
         for cell in set().union(*(s.stack for s in states)):
@@ -220,7 +227,7 @@ class ForwardSymbolicEngine:
 
     @staticmethod
     def _widen(prev_state: AbstractState, new_state: AbstractState) -> AbstractState:
-        result = AbstractState(register_view=new_state.register_view)
+        result = AbstractState(register_view=new_state.register_view, entry_slice=new_state.entry_slice)
         widened = unknown(UnknownReason.LOOP_NON_CONVERGENT)
         for into, prev, new in (
             (result.registers, prev_state.registers, new_state.registers),
@@ -238,24 +245,22 @@ class ForwardSymbolicEngine:
         func_ea: int,
         budget: dict,
         stop_before_ea: int | None = None,
-    ) -> tuple[AbstractState, bool]:
+        start_ea: int | None = None,
+    ) -> tuple[AbstractState, Unknown | None]:
         state = in_state.copy()
         state.register_view = self.port.register_view
-        self._forget_space(self._frame_for(func_ea).positions.space_started_by_block(block.start_ea), state)
-        ea = block.start_ea
-        while ea < block.end_ea:
-            if stop_before_ea is not None and ea >= stop_before_ea:
-                break
-            instr = self.cache.get(ea)
+        if start_ea is None:
+            self._forget_space(self._frame_for(func_ea).positions.space_started_by_block(block.start_ea), state)
+            start_ea = block.start_ea
+        end_ea = block.end_ea if stop_before_ea is None else min(block.end_ea, stop_before_ea)
+        for instr in self.cache.iter_range(start_ea, end_ea):
             if instr is None:
-                ea += 1
-                continue
+                return state, unknown(UnknownReason.ADAPTER_ERROR, detail=f"cannot decode block at {block.start_ea:#x}")
             budget["instr"] += 1
             if budget["instr"] > self.max_instructions:
-                return state, True
+                return state, unknown(UnknownReason.BUDGET_EXCEEDED, detail="forward walk exceeded its instruction limit")
             state = self._step(instr, state, func_ea)
-            ea = instr.next_ea
-        return state, False
+        return state, None
 
     def _frame_for(self, func_ea: int) -> FrameModel:
         if self._frame is None or self._frame.func_ea != func_ea:
@@ -297,8 +302,9 @@ class ForwardSymbolicEngine:
         self._apply_stack_growth(instr, moved, state, func_ea)
         for reg in instr.implicit_reg_writes:
             state.invalidate_register(reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
-        self._forget_old_frame(instr, state)
-        self._forget_space(self._frame_for(func_ea).positions.space_started_by(instr.ea), state)
+        frame = self._frame_for(func_ea)
+        self._forget_old_frame(instr, state, frame)
+        self._forget_space(frame.positions.space_started_by(instr.ea), state)
         return state
 
     def _moved_value(
@@ -321,7 +327,10 @@ class ForwardSymbolicEngine:
         # base, so this names no single cell (see
         # `locators._common.unsupported_address_shape`).
         if op.is_memory and not op.has_index and not op.segment_name:
-            location = self._frame_for(func_ea).locate(op.reg, op.disp, instr.ea)
+            frame = self._frame_for(func_ea)
+            if frame.positions.failure_reason is not None:
+                return unknown(frame.positions.failure_reason, detail="stack scan incomplete, cannot verify reload")
+            location = frame.locate(op.reg, op.disp, instr.ea)
             if location is not None:
                 return state.load_stack(*location, op.dtype_size or self.port.pointer_size())
         return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
@@ -358,8 +367,8 @@ class ForwardSymbolicEngine:
         # The callee runs on the stack below this point, and may write to
         # any local it was given the address of.
         top = self._stack_top(instr, func_ea)
-        if top is not None:
-            self._forget_overlapping(StackRange(top[0], top[1] - _FAR, top[1]), state, func_ea)
+        below = None if top is None else StackRange(top[0], top[1] - _FAR, top[1])
+        self._forget_overlapping(below, state, func_ea)
         self._forget_exposed_cells(instr, state, func_ea)
         return state
 
@@ -369,12 +378,13 @@ class ForwardSymbolicEngine:
             if frame.may_be_written_through_pointer(space, offset, offset + size, instr.ea, below):
                 state.store_stack(space, offset, size, unknown(UnknownReason.MUTATED_MEMORY_CONTENT))
 
-    def _forget_overlapping(self, written: StackRange, state: AbstractState, func_ea: int) -> None:
-        """Drop every cell that a write to `written` may have changed."""
+    def _forget_overlapping(self, written: StackRange | None, state: AbstractState, func_ea: int) -> None:
+        """Drop cells a stack write may have changed. Without a stack
+        delta (`written=None`), no stack offset is known to be safe."""
         frame = self._frame_for(func_ea)
         for cell in list(state.stack):
             space, offset, size = cell
-            if space != FRAME and frame.may_overlap(written, StackRange(space, offset, offset + size)):
+            if space != FRAME and (written is None or frame.may_overlap(written, StackRange(space, offset, offset + size))):
                 del state.stack[cell]
 
     @staticmethod
@@ -409,10 +419,13 @@ class ForwardSymbolicEngine:
         if location is not None and not op.has_index and not instr.is_repeated:
             self._store_at(instr, location, op.dtype_size or self.port.pointer_size(), value, state, func_ea)
             return
-        if op.reg is not None and op.reg in (frame.sp_reg, frame.fp_reg):
-            # `mov [esp+eax*4], edx` lands on *some* tracked slot and there
-            # is no way to say which, so every tracked slot becomes
-            # `Unknown`.
+        if any(
+            reg is not None and (reg in (frame.sp_reg, frame.fp_reg) or frame.positions.address_in(reg, instr.ea))
+            for reg in (op.reg, op.index_reg)
+        ):
+            # An indexed or repeated write through any stack alias may
+            # reach other slots, even beyond a declared variable. A stack
+            # pointer can also be the index in `[eax+ebp]`.
             for cell in list(state.stack):
                 state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
             return
@@ -453,6 +466,7 @@ class ForwardSymbolicEngine:
             return
         top = self._stack_top(instr, func_ea)
         if top is None:
+            self._forget_overlapping(None, state, func_ea)
             return
         before = self.port.get_sp_delta(func_ea, instr.ea)
         after = self.port.get_sp_delta(func_ea, instr.next_ea)
@@ -465,14 +479,18 @@ class ForwardSymbolicEngine:
         elif grown is not None and grown > 0:
             self._forget_overlapping(StackRange(top[0], top[1] - grown, top[1]), state, func_ea)
 
-    def _forget_old_frame(self, instr: Instruction, state: AbstractState) -> None:
+    @staticmethod
+    def _forget_old_frame(instr: Instruction, state: AbstractState, frame: FrameModel) -> None:
         """Offsets from the frame pointer name different cells once it is
         assigned. (Those converted to stack offsets are unaffected.)"""
-        fp_reg = self.port.frame_pointer_reg()
-        if fp_reg is None:
+        fp_reg = frame.fp_reg
+        if fp_reg is None or not state.stack:
             return
         if fp_reg in instr.implicit_reg_writes or any(
-            op.kind is OperandKind.REG and op.reg == fp_reg and instr.is_written(op.number) for op in instr.operands
+            op.kind is OperandKind.REG
+            and instr.is_written(op.number)
+            and frame.positions.parent_of(op.reg, op.dtype_size) == fp_reg
+            for op in instr.operands
         ):
             for cell in [c for c in state.stack if c[0] == FRAME]:
                 del state.stack[cell]

@@ -164,6 +164,30 @@ def test_indexed_lea_hands_out_the_whole_frame(port):
     assert exposed(frame, -0x10) and exposed(frame, -0xC) and exposed(frame, -0x20)
 
 
+def test_adjusting_a_pointer_exposes_the_new_local(port):
+    code, deltas = prologue()
+    code += [
+        insn(0x401010, "lea", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+        insn(0x401013, "sub", 3, [reg(0, EAX), imm(1, 8)], read=(True, True)),
+        insn(0x401016, "push", 1, [reg(0, EAX)], written=(False,)),
+    ]
+    port.declare_stack_variable(F, -0x14, -0x10)
+    frame = frame_of(port, code, deltas=deltas)
+    assert not exposed(frame, -0x10, ea=0x401013)
+    assert exposed(frame, -0x10)
+    assert not exposed(frame, -0x14)
+
+
+def test_indexed_lea_finds_stack_pointer_in_either_term(port):
+    code, deltas = prologue()
+    code += [
+        insn(0x401010, "lea", 3, [reg(0, ESI), mem_displ(1, EBP, -8)]),
+        insn(0x401013, "lea", 3, [reg(0, EAX), mem_index(1, ECX, ESI, scale=1)]),
+    ]
+    frame = frame_of(port, code, deltas=deltas)
+    assert exposed(frame, -0x20)
+
+
 def test_copy_of_a_restored_frame_pointer_may_point_to_any_local(port):
     code, deltas = prologue()
     code += [

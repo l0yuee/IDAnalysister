@@ -1,6 +1,6 @@
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind
-from idanalysister.postproc.base import PostProcessorChain
+from idanalysister.postproc.base import PostProcessor, PostProcessorChain
 from idanalysister.postproc.builtins import CStringDeref, HexFormat, IntCast, StructFieldDeref, WideStringDeref
 
 
@@ -56,6 +56,26 @@ def test_chain_short_circuits_on_unknown(port):
 
     u = unknown(UnknownReason.NO_DEFINITION_FOUND)
     assert chain.run(u, port) is u
+
+
+def test_chain_preserves_failed_dereference(port):
+    raw = MemoryRef(0x404000, Unknown(UnknownReason.MEMORY_READ_FAILED))
+    assert PostProcessorChain([IntCast()]).run(raw, port) is raw
+
+
+def test_chain_rejects_invalid_extension_result(port):
+    class MissingReturn(PostProcessor):
+        def process(self, value, port):
+            pass
+
+    result = PostProcessorChain([MissingReturn()]).run(Concrete(42), port)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.INTERNAL_ERROR
+
+
+def test_struct_field_cannot_read_zero_bytes_as_integer_zero(port):
+    for size in (0, -1):
+        result = StructFieldDeref(offset=0, size=size).process(Concrete(0x404000), port)
+        assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
 
 
 def test_chain_runs_steps_in_order(port):

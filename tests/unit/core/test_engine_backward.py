@@ -82,6 +82,37 @@ def test_memory_read_failure_is_unknown_not_crash(port):
     assert result.value.reason is UnknownReason.MEMORY_READ_FAILED
 
 
+def test_undecodable_head_cannot_be_skipped_on_the_way_to_an_older_definition(port, monkeypatch):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, EAX), imm(1, 7)]),
+            insn(0x401005, "mov", 5, [reg(0, EAX), imm(1, 8)]),
+        ]
+    )
+    port.set_memory(0x404000, (9).to_bytes(4, "little"))
+    linear_block(port)
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == 0x401005 else decode(ea))
+    resolver = make_resolver(port)
+    for result in (resolver.resolve_register(EAX, 0x40100A), resolver.resolve_memory(None, 0x404000, 0x40100A, 4)):
+        assert isinstance(result, Unknown) and result.reason is UnknownReason.ADAPTER_ERROR
+
+
+def test_failed_decode_during_base_lookup_cannot_authorize_an_older_store(port, monkeypatch):
+    port.add_instructions(
+        [
+            insn(0x401000, "mov", 5, [reg(0, ESI), imm(1, 0x404000)]),
+            insn(0x401005, "mov", 10, [mem_direct(0, 0x404000), imm(1, 1)]),
+            store(0x40100F, ESI, 0, 2),
+        ]
+    )
+    linear_block(port)
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == FUNC else decode(ea))
+    result = make_resolver(port).resolve_memory(None, 0x404000, 0x401013, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.ADAPTER_ERROR
+
+
 # -- form #6: register indirect addressing --------------------------------------------
 def test_register_indirect_write_then_read(port):
     port.add_instructions(
@@ -318,6 +349,33 @@ def test_push_sequence_stops_at_stack_pointer_write(port):
     assert pushes == []
 
 
+def test_push_scan_accepts_exactly_the_documented_skip_limit(port):
+    port.add_instruction(push(FUNC, imm(0, 5)))
+    for ea in range(FUNC + 5, FUNC + 22):
+        port.add_instruction(insn(ea, "nop", 1, []))
+    linear_block(port)
+    resolver = make_resolver(port)
+    assert resolver.collect_push_sequence(FUNC + 21) == [FUNC]
+    assert resolver.collect_push_sequence(FUNC + 22) == []
+
+
+def test_push_fallback_respects_the_query_budget_without_scanning_past_the_argument(port):
+    port.add_instructions([push(FUNC, imm(0, 1)), push(0x401005, imm(0, 2)), push(0x40100A, imm(0, 3))])
+    port.set_function(FUNC, END, blocks=blocks((FUNC, 0x40100A, 0x40100A), (0x40100A, END)))
+    resolver = make_resolver(port, max_steps=2)
+    assert resolver.resolve_pushed_argument(0, 0x40100F) == Concrete(3)
+    result = resolver.resolve_pushed_argument(2, 0x40100F)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+    result = make_resolver(port, max_blocks=0).resolve_pushed_argument(1, 0x40100F)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+def test_negative_push_index_does_not_read_the_oldest_argument(port):
+    port.add_instruction(push(FUNC, imm(0, 1)))
+    linear_block(port)
+    assert isinstance(make_resolver(port).resolve_pushed_argument(-1, 0x401005), Unknown)
+
+
 # -- operand width normalization -------------------------------------------------------
 def test_lea_with_a_negative_displacement_folds_correctly(port):
     # Displacements arrive from IDA sign-extended to 64 bits; without
@@ -382,6 +440,18 @@ def test_indexed_write_in_the_same_region_is_reported_as_possible_aliasing(port)
     result = make_resolver(port).resolve_memory(ESP, 0, 0x40100E, 4)
     assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
     assert "alias" in result.detail
+
+
+def test_indexed_write_uses_the_queried_pointer_as_an_index(port):
+    port.add_instructions(
+        [
+            store(0x401000, ESI, 0, 1),
+            insn(0x401004, "mov", 4, [mem_index(0, EAX, ESI, scale=1), reg(1, ECX)]),
+        ]
+    )
+    linear_block(port)
+    result = make_resolver(port).resolve_memory(ESI, 0, 0x401008, 4)
+    assert isinstance(result, Unknown) and "alias" in result.detail
 
 
 def test_indexed_source_operand_is_not_flattened_to_its_base(port):
@@ -628,6 +698,14 @@ def test_push_is_a_write_to_the_stack(port):
     assert resolver.resolve_argument_slot(4, 0x40100A, 4).value == 0x22
 
 
+def test_missing_stack_pointer_does_not_read_a_global_at_the_slot_offset(port, monkeypatch):
+    monkeypatch.setattr(port, "stack_pointer_reg", lambda: None)
+    port.set_memory(4, (9).to_bytes(4, "little"))
+    linear_block(port)
+    result = make_resolver(port).resolve_argument_slot(4, 0x40100A, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
+
+
 def test_call_destroys_the_stack_below_it(port):
     # push 5; add esp, 4; call f; sub esp, 4 — the slot now holds whatever
     # `f` left there.
@@ -645,6 +723,14 @@ def test_call_destroys_the_stack_below_it(port):
     assert isinstance(make_resolver(port).resolve_memory(ESP, 0, 0x401010, 4), Unknown)
 
 
+def test_call_without_a_stack_delta_cannot_prove_a_slot_survived(port):
+    port.add_instructions([store(FUNC, ESP, 0, 5), insn(0x401004, "call", 5, CALL, written=(False,))])
+    linear_block(port)
+    set_deltas(port, {FUNC: 0, 0x401009: 0})
+    result = make_resolver(port).resolve_memory(ESP, 0, 0x401009, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.NO_DEFINITION_FOUND
+
+
 def test_narrow_store_fills_an_argument_slot_but_not_a_variable(port64):
     # `mov dword ptr [rsp+20h], 5` passes an int; the same store into a
     # 64-bit variable leaves the upper half as it was.
@@ -658,6 +744,7 @@ def test_narrow_store_fills_an_argument_slot_but_not_a_variable(port64):
     set_deltas(port64, {0x401000: -0x28, 0x401008: -0x28})
     resolver = make_resolver(port64)
     assert resolver.resolve_argument_slot(0x20, 0x401008, 8).value == 5
+    assert isinstance(resolver.resolve_argument_slot(0x20, 0x401008, 8, allow_padding=False), Unknown)
     assert isinstance(resolver.resolve_memory(ESP, 0x20, 0x401008, 8), Unknown)
 
 
@@ -875,6 +962,16 @@ def test_invalidating_the_cache_also_drops_the_control_flow_graph(port):
     assert resolver.resolve_register(EAX, 0x401011).value == 7
 
 
+def test_push_resolution_rechecks_the_owning_function_after_invalidation(port):
+    port.add_instruction(store(FUNC, ESP, 0, 7))
+    resolver = make_resolver(port)
+    assert isinstance(resolver.resolve_pushed_argument(0, 0x401004), Unknown)
+    linear_block(port)
+    set_deltas(port, {FUNC: 0, 0x401004: 0})
+    resolver.cache.invalidate()
+    assert resolver.resolve_pushed_argument(0, 0x401004) == Concrete(7)
+
+
 # -- the stack under several names ----------------------------------------------------------
 CALL = (mem_direct(0, 0x402000),)
 
@@ -966,6 +1063,92 @@ def test_store_through_a_copied_address_is_the_same_cell(port):
     assert isinstance(after, Unknown) and after.reason is UnknownReason.MUTATED_MEMORY_CONTENT
 
 
+def test_repeated_store_through_a_stack_pointer_copy_can_reach_another_local(port):
+    # A descending store can reach bytes below the starting pointer.
+    resolver = framed(
+        port,
+        store(0x401006, EBP, -12, 5),
+        insn(0x40100A, "lea", 3, [reg(0, EDI), mem_displ(1, EBP, -8)]),
+        insn(0x40100D, "stos", 2, [mem_phrase(0, EDI)], implicit_reg_writes=(EDI, ECX), is_repeated=True),
+    )
+    result = resolver.resolve_memory(EBP, -12, 0x40100F, 4)
+    assert isinstance(result, Unknown) and "alias" in result.detail
+
+
+def test_stack_address_may_also_be_the_index_of_a_store(port):
+    resolver = framed(
+        port,
+        store(0x401006, EBP, -8, 5),
+        insn(0x40100A, "lea", 3, [reg(0, EDI), mem_displ(1, EBP, -8)]),
+        insn(0x40100D, "mov", 5, [reg(0, EAX), imm(1, 0)]),
+        insn(0x401012, "mov", 3, [mem_index(0, EAX, EDI, scale=1), reg(1, ECX)]),
+    )
+    result = resolver.resolve_memory(EBP, -8, 0x401015, 4)
+    assert isinstance(result, Unknown) and "alias" in result.detail
+
+
+def test_incomplete_frame_cannot_prove_pointer_copies_are_unrelated(port, monkeypatch):
+    code = [
+        insn(FUNC, "mov", 2, [reg(0, ESI), reg(1, ESP)]),
+        insn(FUNC + 2, "mov", 2, [reg(0, EDI), reg(1, ESI)]),
+        store(FUNC + 4, ESI, 0, 5),
+        store(FUNC + 8, EDI, 0, 7),
+        insn(FUNC + 12, "mov", 2, [reg(0, EAX), mem_phrase(1, ESI)]),
+        insn(FUNC + 14, "nop", 1, []),
+    ]
+    port.add_instructions(code)
+    linear_block(port)
+    set_deltas(port, {instr.ea: 0 for instr in code})
+    assert make_resolver(port).resolve_register(EAX, FUNC + 14) == Concrete(7)
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == FUNC + 14 else decode(ea))
+    failed = make_resolver(port).resolve_register(EAX, FUNC + 14)
+    assert isinstance(failed, Unknown) and failed.reason is UnknownReason.ADAPTER_ERROR
+
+
+def test_incomplete_frame_cannot_prove_pointer_untouched_by_call(port, monkeypatch):
+    code = [
+        insn(FUNC, "mov", 2, [reg(0, ESI), reg(1, ESP)]),
+        store(FUNC + 2, ESI, 0, 5),
+        insn(FUNC + 6, "mov", 2, [reg(0, ECX), reg(1, ESI)]),
+        insn(FUNC + 8, "call", 5, CALL, written=(False,)),
+        insn(FUNC + 13, "mov", 2, [reg(0, EAX), mem_phrase(1, ESI)]),
+    ]
+    port.add_instructions(code)
+    linear_block(port)
+    set_deltas(port, {instr.ea: 0 for instr in code})
+    monkeypatch.setattr("idanalysister.core.stack_positions._MAX_INSTRUCTIONS", 1)
+    failed = make_resolver(port).resolve_register(EAX, FUNC + 15)
+    assert isinstance(failed, Unknown) and failed.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+def test_incomplete_frame_cannot_use_delta_across_realignment(port, monkeypatch):
+    code = [
+        store(FUNC, ESP, 0, 5),
+        insn(FUNC + 4, "and", 3, [reg(0, ESP), imm(1, 0xFFFFFFF0)], read=(True, True)),
+        insn(FUNC + 7, "mov", 2, [reg(0, EAX), mem_phrase(1, ESP)]),
+        insn(FUNC + 9, "nop", 1, []),
+    ]
+    port.add_instructions(code)
+    linear_block(port)
+    set_deltas(port, {instr.ea: 0 for instr in code})
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == FUNC + 9 else decode(ea))
+    failed = make_resolver(port).resolve_register(EAX, FUNC + 9)
+    assert isinstance(failed, Unknown) and failed.reason is UnknownReason.ADAPTER_ERROR
+
+
+def test_incomplete_frame_still_allows_fixed_addresses(port, monkeypatch):
+    port.set_memory(0x404000, (7).to_bytes(4, "little"))
+    port.add_instructions([
+        insn(FUNC, "mov", 5, [reg(0, ESI), imm(1, 0x404000)]),
+        insn(FUNC + 5, "mov", 2, [reg(0, EAX), mem_phrase(1, ESI)]),
+    ])
+    linear_block(port)
+    monkeypatch.setattr("idanalysister.core.stack_positions._MAX_INSTRUCTIONS", 1)
+    assert make_resolver(port).resolve_register(EAX, FUNC + 7) == MemoryRef(0x404000, Concrete(7))
+
+
 def test_push_may_hit_what_a_pointer_of_unknown_position_names(port):
     # esi is one of two stack addresses. Whether `push` lands on [esi-4]
     # depends on which.
@@ -1002,6 +1185,18 @@ def test_pointer_set_far_away_still_points_where_it_points(port):
     assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
 
 
+def test_unresolved_base_due_to_budget_cannot_skip_a_newer_direct_store(port):
+    port.add_instruction(insn(FUNC, "mov", 5, [reg(0, ESI), imm(1, 0x404000)]))
+    for ea in range(0x401005, 0x401010):
+        port.add_instruction(insn(ea, "nop", 1, []))
+    port.add_instruction(store(0x401010, ESI, 0, 5))
+    port.add_instruction(insn(0x401014, "mov", 10, [mem_direct(0, 0x404000), imm(1, 7)]))
+    linear_block(port)
+    assert make_resolver(port).resolve_memory(ESI, 0, 0x40101E, 4) == Concrete(7)
+    result = make_resolver(port, max_steps=5).resolve_memory(ESI, 0, 0x40101E, 4)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
+
+
 # -- arguments made of, or found by, more than one write -----------------------------------------
 def argument(port, *writes, pointer_size=4):
     resolver = framed(port, *writes, insn(0x401030, "call", 5, CALL, written=(False,)), deltas={0x401030: -0x24})
@@ -1011,6 +1206,25 @@ def argument(port, *writes, pointer_size=4):
 def test_argument_written_in_two_halves(port):
     halves = store(0x401006, ESP, 2, 0x2222, size=2), store(0x40100A, ESP, 0, 0x1111, size=2)
     assert argument(port, *halves).value == 0x22221111
+
+
+def test_narrow_argument_halves_are_joined_at_the_written_width(port64):
+    port64.add_instructions([store(FUNC, ESP, 2, 0x2222, size=2), store(0x401004, ESP, 0, 0x1111, size=2)])
+    linear_block(port64)
+    set_deltas(port64, {FUNC: 0, 0x401004: 0, 0x401008: 0})
+    resolver = make_resolver(port64)
+    assert resolver.resolve_argument_slot(0, 0x401008, 4) == Concrete(0x22221111)
+    assert resolver.resolve_argument_slot(0, 0x401008, 4, allow_padding=False) == Concrete(0x22221111)
+
+
+def test_possible_overwrite_between_argument_halves_does_not_resurrect_the_older_half(port):
+    result = argument(
+        port,
+        store(0x401006, ESP, 2, 0x2222, size=2),
+        insn(0x40100A, "mov", 4, [mem_index(0, ESP, ECX, scale=2, size=2), reg(1, EAX, size=2)]),
+        store(0x40100E, ESP, 0, 0x1111, size=2),
+    )
+    assert isinstance(result, Unknown) and "alias" in result.detail
 
 
 def test_argument_whose_upper_half_was_written_last_is_not_the_older_whole(port):

@@ -42,8 +42,8 @@ class ArgSlot:
     reg: int | None = None  # for SlotKind.REGISTER
     stack_push_position: int | None = None  # for SlotKind.STACK_PUSH — see SlotKind docstring
     stack_offset: int | None = None  # for SlotKind.STACK_OFFSET
-    #: Size of the argument in bytes, when it is known to be wider than one
-    #: stack slot (`__int64` or a by-value struct on 32-bit x86).
+    #: Declared argument width in bytes. It can differ from the width of
+    #: its enclosing register or reserved stack slot.
     size: int | None = None
 
 

@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 from idanalysister.core.diagnostics import UnknownReason
-from idanalysister.core.values import Unknown, ValueLattice, unknown
+from idanalysister.core.values import ValueLattice, unknown
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -44,13 +44,16 @@ class PostProcessorChain:
     def run(self, value: ValueLattice, port: "IdaPort") -> ValueLattice:
         current = value
         for step in self.steps:
-            if isinstance(current, Unknown):
+            if not current.is_known:
                 return current
             try:
                 current = step.process(current, port)
+                if not isinstance(current, ValueLattice):
+                    raise TypeError(f"expected ValueLattice, got {type(current).__name__}")
             except Exception:
-                _logger.exception("Post-processor %s failed", step.name)
-                return unknown(UnknownReason.INTERNAL_ERROR, detail=f"post-processor {step.name} raised")
+                name = getattr(step, "name", type(step).__name__)
+                _logger.exception("Post-processor %s failed", name)
+                return unknown(UnknownReason.INTERNAL_ERROR, detail=f"post-processor {name} failed")
         return current
 
     def __bool__(self) -> bool:

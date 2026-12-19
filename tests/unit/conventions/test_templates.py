@@ -10,6 +10,11 @@ def test_cdecl_all_stack_push(port):
     assert [s.stack_push_position for s in slots] == [0, 1, 2]
 
 
+def test_continuation_skips_existing_push_slots(port):
+    (extra,) = CDECL.slots_after(CDECL.slots(2, port), 3, port)
+    assert extra.stack_offset == 8
+
+
 def test_fastcall_first_two_registers_rest_push(port):
     slots = FASTCALL.slots(3, port)
     assert slots[0].kind is SlotKind.REGISTER and slots[0].reg == ECX

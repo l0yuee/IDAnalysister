@@ -53,6 +53,7 @@ def test_extra_arguments_continue_on_the_stack(port):
 
 def test_extra_arguments_use_up_the_free_registers_first(port):
     assert further(prototype("fastcall", (ECX,)), 4, port) == [EDX, "+0x0", "+0x4"]
+    assert further(prototype("fastcall", (port.register_by_name("cl"),)), 2, port) == [EDX]
 
 
 def test_extra_arguments_on_x64_follow_the_platforms_convention(port64):
@@ -74,6 +75,19 @@ def test_argument_in_a_floating_point_register_uses_up_its_position_on_windows_o
 def test_extra_argument_after_an_unusual_location_is_unresolved_not_guessed(port):
     assert further(prototype("fastcall", (EDX,)), 2, port) == [None]
     assert further(PrototypeConvention(make_prototype("custom")), 3, port) == [None]
+
+
+def test_inconsistent_or_incomplete_locations_do_not_predict_extra_arguments(port, port64):
+    assert further(prototype("cdecl", (ECX,)), 2, port) == [None]
+    assert further(prototype("cdecl", None), 2, port) == [None]
+    assert further(prototype("cdecl", 0, 0), 3, port) == [None]
+    port64.set_default_convention("ms_x64")
+    assert further(prototype("fastcall", 0), 2, port64) == [None]
+
+
+def test_unidentified_register_does_not_become_a_stack_argument(port, monkeypatch):
+    monkeypatch.setattr(port, "register_by_name", {"ecx": ECX}.get)
+    assert further(prototype("fastcall", (ECX,)), 3, port) == [None, "+0x0"]
 
 
 def test_split_argument_is_unresolved_not_guessed(port):

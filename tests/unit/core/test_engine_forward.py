@@ -119,7 +119,8 @@ def simulate(port, instructions, func_ea=0x401000, end_ea=0x401100, seed=None):
     state = AbstractState()
     for reg_num, value in (seed or {}).items():
         state.set_register(reg_num, value)
-    out, _ = make_engine(port)._simulate_block(block, state, func_ea, {"instr": 0})
+    out, failure = make_engine(port)._simulate_block(block, state, func_ea, {"instr": 0})
+    assert failure is None
     return out
 
 
@@ -294,6 +295,61 @@ def test_move_of_a_narrow_register(port):
     assert out.get_register(EAX) == Concrete(0x2345)
 
 
+def test_32_bit_lea_clears_the_upper_half_of_a_64_bit_register(port64):
+    out = simulate(port64, [insn(0x401000, "lea", 6, [reg(0, RCX, 4), mem_direct(1, 0x1_12345678)])])
+    assert out.get_register(RCX) == Concrete(0x12345678)
+
+
+def test_write_to_a_frame_pointer_alias_invalidates_old_frame_offsets(port64, monkeypatch):
+    bpl = 24
+    monkeypatch.setattr(port64, "SUB_REGISTERS", {**port64.SUB_REGISTERS, bpl: (EBP, 0)})
+    out = simulate(
+        port64,
+        [
+            SPILL,
+            insn(0x401003, "mov", 3, [reg(0, bpl, 1), imm(1, 1, 1)]),
+            insn(0x401006, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
+
+
+def test_read_of_a_narrow_argument_after_a_full_register_write(port64):
+    port64.add_instruction(insn(FUNC, "mov", 5, [reg(0, RCX, 8), imm(1, 0x12345, 8)]))
+    port64.set_function(FUNC, FUNC + 6, blocks=blocks((FUNC, FUNC + 6)))
+    result = make_engine(port64).resolve_at(FUNC, 0, FUNC + 5, initial_reg=RCX, initial_size=2)
+    assert result == Concrete(0x2345)
+
+
+def test_untouched_narrow_argument_survives_a_control_flow_join(port):
+    port.set_function(
+        FUNC,
+        FUNC + 4,
+        blocks=blocks((FUNC, FUNC + 1, FUNC + 1, FUNC + 2), (FUNC + 1, FUNC + 2, FUNC + 2), (FUNC + 2, FUNC + 4)),
+    )
+    for name, size in (("al", 1), ("ah", 1), ("cx", 2)):
+        initial_reg = port.register_by_name(name)
+        result = make_engine(port).resolve_at(FUNC, 0, FUNC + 3, initial_reg, initial_size=size)
+        assert result == ARG0
+
+
+def test_a_high_byte_argument_does_not_supply_the_low_byte(port):
+    ah = port.register_by_name("ah")
+    al = port.register_by_name("al")
+    port.add_instruction(insn(FUNC, "movzx", 3, [reg(0, EAX), reg(1, al, 1)]))
+    port.set_function(FUNC, FUNC + 4, blocks=blocks((FUNC, FUNC + 4)))
+    result = make_engine(port).resolve_at(FUNC, 0, FUNC + 3, ah, initial_size=1)
+    assert isinstance(result, Unknown)
+
+
+def test_a_full_register_write_replaces_the_narrow_input(port):
+    ah = port.register_by_name("ah")
+    port.add_instruction(insn(FUNC, "mov", 5, [reg(0, EAX), imm(1, 0x1234)]))
+    port.set_function(FUNC, FUNC + 6, blocks=blocks((FUNC, FUNC + 6)))
+    assert make_engine(port).resolve_at(FUNC, 0, FUNC + 5, ah, initial_size=1) == Concrete(0x12)
+
+
 def test_partly_overwritten_slot_is_forgotten(port):
     out = simulate(
         port,
@@ -331,6 +387,36 @@ def test_push_overwrites_the_slot_it_lands_on(port):
         seed={ECX: ARG0},
     )
     assert out.get_register(EAX) == Concrete(0)
+
+
+def test_push_without_a_stack_delta_can_overwrite_a_tracked_slot(port):
+    port.set_sp_delta(0x401000, 0x401000, 0)
+    port.set_sp_delta(0x401000, 0x401004, -4)
+    out = simulate(
+        port,
+        [
+            insn(0x401000, "mov", 3, [mem_displ(0, ESP, -4), reg(1, ECX)]),
+            insn(0x401003, "push", 1, [reg(0, EDX)], written=(False,), implicit_reg_writes=(ESP,)),
+            insn(0x401004, "mov", 3, [reg(0, EAX), mem_displ(1, ESP, 0)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
+
+
+def test_call_without_a_stack_delta_can_overwrite_a_tracked_slot(port):
+    port.set_sp_delta(0x401000, 0x401000, 0)
+    port.set_sp_delta(0x401000, 0x401008, 0)
+    out = simulate(
+        port,
+        [
+            insn(0x401000, "mov", 3, [mem_displ(0, ESP, -4), reg(1, ECX)]),
+            insn(0x401003, "call", 5, [mem_direct(0, 0x402000)], written=(False,)),
+            insn(0x401008, "mov", 3, [reg(0, EAX), mem_displ(1, ESP, -4)]),
+        ],
+        seed={ECX: ARG0},
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
 
 
 def test_local_whose_address_was_taken_does_not_survive_a_call(port):
@@ -391,6 +477,20 @@ def test_back_edge_to_the_entry_block_is_a_path(port):
     assert isinstance(result, Unknown)
 
 
+def test_merge_keeps_the_narrow_slot_on_which_paths_agree():
+    wide, narrow = AbstractState(), AbstractState()
+    wide.store_stack("stack", -4, 4, Concrete(0x12345678))
+    narrow.store_stack("stack", -3, 2, Concrete(0x3456))
+    merged = ForwardSymbolicEngine._join_states([wide, narrow])
+    # The key order after a merge depends on the hash seed. The unknown
+    # wider slot must not hide the known two bytes in either order.
+    for ordered in (sorted(merged.stack.items()), sorted(merged.stack.items(), reverse=True)):
+        merged.stack = dict(ordered)
+        assert merged.load_stack("stack", -3, 2) == Concrete(0x3456)
+        assert merged.load_stack("stack", -2, 1) == Concrete(0x34)
+        assert isinstance(merged.load_stack("stack", -4, 4), Unknown)
+
+
 # -- stack cells under several names ---------------------------------------------------------
 def framed(port, *body):
     """Run `body` (from 0x401003 on) with a classic frame and arg0 in ecx."""
@@ -409,6 +509,32 @@ def test_store_through_a_copied_address_replaces_the_spilled_value(port):
         insn(0x401010, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
     )
     assert out.get_register(EAX) == Concrete(7)
+
+
+def test_stack_address_in_the_index_register_can_overwrite_a_spill(port):
+    out = framed(
+        port,
+        insn(0x401003, "mov", 3, [mem_displ(0, EBP, -8), reg(1, ECX)]),
+        insn(0x401006, "lea", 3, [reg(0, EDI), mem_displ(1, EBP, -8)]),
+        insn(0x401009, "mov", 5, [reg(0, EAX), imm(1, 0)]),
+        insn(0x40100E, "mov", 3, [mem_index(0, EAX, EDI, scale=1), reg(1, EDX)]),
+        insn(0x401011, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
+
+
+def test_repeated_write_through_a_stack_alias_can_reach_the_next_variable(port):
+    # A type limits an escaped pointer passed to a call. It cannot limit
+    # the actual writes of a repeated store in this function.
+    port.declare_stack_variable(0x401000, -16, -12)
+    out = framed(
+        port,
+        insn(0x401003, "mov", 3, [mem_displ(0, EBP, -8), reg(1, ECX)]),
+        insn(0x401006, "lea", 3, [reg(0, EDI), mem_displ(1, EBP, -16)]),
+        insn(0x401009, "stos", 2, [mem_phrase(0, EDI)], implicit_reg_writes=(EDI, ECX), is_repeated=True),
+        insn(0x40100B, "mov", 3, [reg(0, EAX), mem_displ(1, EBP, -8)]),
+    )
+    assert isinstance(out.get_register(EAX), Unknown)
 
 
 def test_spill_survives_an_unpredictable_stack_pointer_only_under_its_own_name(port):
@@ -439,6 +565,39 @@ def test_code_behind_the_target_costs_nothing(port):
     target = long_function(port, before=10, after=500)
     result = make_engine(port, max_instructions=50).resolve_at(FUNC, 0, target, initial_reg=ECX)
     assert result == ARG0
+
+
+def test_budget_covers_only_the_prefix_of_an_acyclic_target_block(port):
+    port.add_instructions([insn(FUNC + i, "nop", 1, []) for i in range(100)])
+    port.set_function(FUNC, FUNC + 100, blocks=blocks((FUNC, FUNC + 2, FUNC + 2), (FUNC + 2, FUNC + 100)))
+    assert make_engine(port, max_instructions=3).resolve_at(FUNC, 0, FUNC + 3, ECX) == ARG0
+    too_short = make_engine(port, max_instructions=2).resolve_at(FUNC, 0, FUNC + 3, ECX)
+    assert isinstance(too_short, Unknown) and too_short.reason is UnknownReason.BUDGET_EXCEEDED
+
+
+def test_an_undecodable_instruction_cannot_be_skipped(port, monkeypatch):
+    port.add_instruction(insn(FUNC, "mov", 5, [reg(0, ECX), imm(1, 7)]))
+    port.set_function(FUNC, FUNC + 6, blocks=blocks((FUNC, FUNC + 6)))
+    monkeypatch.setattr(port, "decode_at", lambda _ea: None)
+    result = make_engine(port).resolve_at(FUNC, 0, FUNC + 5, initial_reg=ECX)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.ADAPTER_ERROR
+
+
+def test_failed_frame_scan_keeps_registers_but_cannot_reuse_stack_values(port, monkeypatch):
+    monkeypatch.setattr("idanalysister.core.stack_positions._MAX_INSTRUCTIONS", 1)
+    code = [
+        insn(FUNC, "mov", 3, [mem_phrase(0, ESP), reg(1, ECX)]),
+        insn(FUNC + 3, "sub", 2, [reg(0, ESP), reg(1, EDX)], read=(True, True)),
+        insn(FUNC + 5, "mov", 3, [reg(0, ECX), mem_phrase(1, ESP)]),
+    ]
+    port.add_instructions(code)
+    port.set_function(FUNC, FUNC + 9, blocks=blocks((FUNC, FUNC + 9)))
+    for instr in code:
+        port.set_sp_delta(FUNC, instr.ea, 0)
+    engine = make_engine(port)
+    assert engine.resolve_at(FUNC, 0, FUNC + 5, ECX) == ARG0
+    result = engine.resolve_at(FUNC, 0, FUNC + 8, ECX)
+    assert isinstance(result, Unknown) and result.reason is UnknownReason.BUDGET_EXCEEDED
 
 
 def test_default_limit_covers_functions_of_several_thousand_instructions(port):

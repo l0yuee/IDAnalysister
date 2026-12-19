@@ -4,6 +4,7 @@
 import pytest
 
 from idanalysister import MS_X64, SYSV_X64, ParamExtractor
+from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.core.values import Concrete, Unknown
 
 from .conftest import function_ea, open_fixture, sites_in
@@ -33,6 +34,12 @@ def numbers(values):
 )
 def test_moves_between_widths(callers, caller, expected):
     assert numbers(args_of(caller, MS_X64, 1)) == [expected]
+
+
+def test_custom_register_names_keep_their_width_and_offset(callers):
+    # rax still contains 0x1122334455667788 at the call.
+    convention = ConventionBuilder().reg(0, "eax").reg(1, "ax").reg(2, "ah").reg(3, "al").build()
+    assert numbers(args_of("truncating_move", convention, 4)) == [0x55667788, 0x7788, 0x77, 0x88]
 
 
 @pytest.mark.parametrize("caller", ["index_load", "tls_load"])

@@ -164,6 +164,13 @@ FN lose_cpuid
     call sink
     EPILOGUE
 
+FN lose_loop_counter
+.again:
+    nop
+    loop .again
+    call sink
+    ret
+
 FN lose_partial_overwrite
     PROLOGUE
     mov [ebp-8], ecx
@@ -241,6 +248,7 @@ _start:
     call lose_xchg_mem
     call lose_rep_stos
     call lose_cpuid
+    call lose_loop_counter
     call lose_partial_overwrite
     call lose_push_overwrite
     call lose_esp_alias

@@ -30,6 +30,8 @@ class FakeIdaPort(IdaPort):
         "edi": 7, "di": 7, "rdi": 7,
         "r8": 8, "r8d": 8,
         "r9": 9, "r9d": 9,
+        "r10": 10, "r10d": 10,
+        "r11": 11, "r11d": 11,
         # 8-bit views carry their own register numbers, exactly as on real
         # x86 (al=16..bl=19, ah=20..bh=23) — the whole point is that a
         # write to `al` does *not* look like a write to `eax` by number.
@@ -72,8 +74,7 @@ class FakeIdaPort(IdaPort):
         blocks: tuple[BasicBlockInfo, ...] = (),
     ) -> None:
         self._func_bounds[func_ea] = (func_ea, end_ea)
-        if blocks:
-            self._blocks[func_ea] = blocks
+        self._blocks[func_ea] = blocks
 
     def set_memory(self, addr: int, data: bytes) -> None:
         for offset, byte_value in enumerate(data):
@@ -134,6 +135,8 @@ class FakeIdaPort(IdaPort):
         return self._blocks.get(func_ea, ())
 
     def read_int(self, addr: int, size: int, signed: bool = False) -> int | None:
+        if size <= 0:
+            return None
         raw = self.read_bytes(addr, size)
         if raw is None:
             return None
@@ -207,8 +210,22 @@ class FakeIdaPort(IdaPort):
     def register_by_name(self, name: str) -> int | None:
         return self._registers.get(name.lower())
 
+    def register_size_by_name(self, name: str) -> int | None:
+        name = name.lower()
+        if name not in self._registers or name not in self.DEFAULT_REGISTERS:
+            return None
+        if self.DEFAULT_REGISTERS[name] in self.SUB_REGISTERS:
+            return 1
+        if name.startswith("e") or name.endswith("d"):
+            return 4
+        return 8 if name.startswith("r") else 2
+
     def call_clobbered_registers(self) -> frozenset[int]:
-        names = ("rax", "rcx", "rdx", "r8", "r9") if self._pointer_size == 8 else ("eax", "ecx", "edx")
+        names = ("eax", "ecx", "edx")
+        if self._pointer_size == 8:
+            names = ("rax", "rcx", "rdx", "r8", "r9", "r10", "r11")
+            if self.default_convention() == "sysv_x64":
+                names += ("rsi", "rdi")
         return frozenset(r for r in (self._registers.get(n) for n in names) if r is not None)
 
     def register_view(self, reg: int, size_bytes: int = 0) -> RegisterView | None:

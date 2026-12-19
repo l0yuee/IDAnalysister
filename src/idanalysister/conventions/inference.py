@@ -51,7 +51,7 @@ class PrototypeConvention(CallingConvention):
                 # register slot makes it `Unknown` rather than a guess.
                 declared.append(_nowhere(index))
             elif loc.is_register:
-                declared.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=loc.reg))
+                declared.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=loc.reg, size=loc.size))
             else:
                 declared.append(
                     ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=loc.stack_offset, size=loc.size)

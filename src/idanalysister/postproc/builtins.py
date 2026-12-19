@@ -95,6 +95,8 @@ class StructFieldDeref(PostProcessor):
         self.signed = signed
 
     def process(self, value: ValueLattice, port: "IdaPort") -> ValueLattice:
+        if self.size <= 0:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="field size must be positive")
         base = _address_of(value)
         if base is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not a pointer-shaped value")

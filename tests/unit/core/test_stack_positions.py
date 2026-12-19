@@ -1,6 +1,8 @@
 """Where each register points into the stack, followed through a function."""
 
 from idanalysister.core.cfg_model import build_cfg
+from idanalysister.core.diagnostics import UnknownReason
+from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_cache import InstructionCache
 from idanalysister.core.stack_positions import STACK, StackAddress, StackPositions, StackRange
 from idanalysister.locators.base import default_registry
@@ -100,6 +102,16 @@ def test_call_leaves_addresses_in_preserved_registers_only(port):
     assert stack.address_in(ESI, 0x40100D) == at(-8)
     assert stack.address_in(EDX, 0x401008) == at(-8)
     assert stack.address_in(EDX, 0x40100D) is None
+
+
+def test_zeroing_a_stack_pointer_copy_forgets_its_address(port):
+    code = [
+        lea(F, ESI, ESP, -8),
+        insn(F + 4, "sub", 2, [reg(0, ESI), reg(1, ESI)], read=(True, True)),
+    ]
+    stack = positions(port, code, {F: 0})
+    assert stack.address_in(ESI, F + 4) == at(-8)
+    assert stack.address_in(ESI, F + 6) is None
 
 
 # -- the frame pointer ----------------------------------------------------------------------
@@ -239,3 +251,21 @@ def test_function_too_long_to_follow(port, monkeypatch):
     assert not stack.complete
     assert stack.address_in(ESI, 0x401004) is None
     assert stack.address_in(ESP, 0x401004) == at(0)
+
+
+def test_decode_failure_discards_stale_stack_addresses(port, monkeypatch):
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == F + 4 else decode(ea))
+    code = [lea(F, ESI, ESP, -8), insn(F + 4, "mov", 5, [reg(0, ESI), imm(1, 0)])]
+    stack = positions(port, code, {F: 0, F + 4: 0})
+    assert not stack.complete
+    assert stack.address_in(ESI, F + 9) is None
+
+
+def test_inconsistent_predecessors_do_not_crash_the_stack_scan(port):
+    cfg = (
+        BasicBlockInfo(F, F + 1, (F + 1,), ()),
+        BasicBlockInfo(F + 1, F + 2, (F + 1,), (F + 1,)),
+    )
+    stack = positions(port, [insn(F, "nop", 1, [])], {F: 0}, cfg)
+    assert stack.failure_reason is UnknownReason.INDIRECT_CONTROL_FLOW

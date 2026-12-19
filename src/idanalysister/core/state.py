@@ -37,9 +37,12 @@ class AbstractState:
     register_view: Callable[[int, int], RegisterView | None] | None = field(
         default=None, repr=False, compare=False
     )
+    # An argument passed in e.g. ah defines only that view. It is the
+    # fallback until the first write (or invalidation) of its parent.
+    entry_slice: tuple[RegisterView, ValueLattice] | None = None
 
     def copy(self) -> AbstractState:
-        return AbstractState(dict(self.registers), dict(self.stack), self.register_view)
+        return AbstractState(dict(self.registers), dict(self.stack), self.register_view, self.entry_slice)
 
     # -- registers ------------------------------------------------------------------
     def _view(self, reg: int, size: int) -> RegisterView | None:
@@ -51,6 +54,14 @@ class AbstractState:
         view = self._view(reg, size)
         if view is None:
             return self.registers.get(reg, Unknown(UnknownReason.NO_DEFINITION_FOUND))
+        if self.entry_slice is not None and view.parent not in self.registers:
+            entered, value = self.entry_slice
+            if entered.parent == view.parent:
+                offset = view.bit_offset - entered.bit_offset
+                if offset == 0 and view.bit_size == entered.bit_size:
+                    return value
+                if offset >= 0 and offset + view.bit_size <= entered.bit_size:
+                    return slice_value(value, offset, view.bit_size)
         value = self.registers.get(view.parent, Unknown(UnknownReason.NO_DEFINITION_FOUND))
         return value if view.is_whole_parent else slice_value(value, view.bit_offset, view.bit_size)
 
@@ -59,7 +70,9 @@ class AbstractState:
         if view is None:
             self.registers[reg] = value
         elif view.write_defines_parent:
-            self.registers[view.parent] = value
+            # Writes such as `lea ecx, [global]` in long mode clear the
+            # upper half of rcx even when the address is wider than ecx.
+            self.registers[view.parent] = value if view.is_whole_parent else slice_value(value, 0, view.bit_size)
         else:
             # The rest of the register keeps its old bits; the combination
             # is not tracked.
@@ -73,10 +86,22 @@ class AbstractState:
 
     # -- stack cells ----------------------------------------------------------------
     def load_stack(self, space: str, offset: int, size: int) -> ValueLattice:
-        for (cell_space, start, width), value in self.stack.items():
-            if cell_space == space and start <= offset and offset + size <= start + width:
-                return slice_value(value, (offset - start) * 8, size * 8)
-        return unknown(UnknownReason.NO_DEFINITION_FOUND)
+        exact = self.stack.get((space, offset, size))
+        if exact is not None:
+            return slice_value(exact, 0, size * 8)
+        # A merge can keep both an unknown wide cell and a narrower cell
+        # on which every path agreed. Prefer the most specific covering
+        # cell, independently of the iteration order of merged keys.
+        candidates = (
+            (width, start)
+            for cell_space, start, width in self.stack
+            if cell_space == space and start <= offset and offset + size <= start + width
+        )
+        covering = min(candidates, default=None)
+        if covering is None:
+            return unknown(UnknownReason.NO_DEFINITION_FOUND)
+        width, start = covering
+        return slice_value(self.stack[(space, start, width)], (offset - start) * 8, size * 8)
 
     def store_stack(self, space: str, offset: int, size: int, value: ValueLattice) -> None:
         self.forget_stack(space, offset, offset + size)

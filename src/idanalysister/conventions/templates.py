@@ -57,10 +57,35 @@ class RegisterThenStackConvention(CallingConvention):
         `known` isn't a list this convention would produce."""
         size = port.pointer_size()
         registers = [port.register_by_name(name) for name in self.register_names]
-        taken = [(slot.index, slot.reg) for slot in known if slot.reg in registers and slot.reg is not None]
-        stack = [slot for slot in known if slot.kind is SlotKind.STACK_OFFSET]
-        if any(slot.kind is SlotKind.REGISTER and slot.reg is None for slot in known):
-            return None
+        taken = []
+        next_offset = self.stack_base_offset
+        for index, slot in enumerate(known):
+            if slot.index != index:
+                return None
+            if slot.kind is SlotKind.REGISTER:
+                if slot.reg is None or (self.positional and index >= len(registers)):
+                    return None
+                # An argument in cl has used up ecx. The x64 conventions
+                # can also pass arguments in a separate floating-point bank.
+                view = port.register_view(slot.reg, slot.size or 0)
+                reg = view.parent if view is not None else slot.reg
+                if reg in registers:
+                    taken.append((index, reg))
+                elif self.stack_mode == "push":
+                    return None
+                continue
+            if self.positional and index < len(registers):
+                return None
+            if slot.kind is SlotKind.STACK_PUSH:
+                if self.stack_mode != "push" or slot.stack_push_position is None:
+                    return None
+                offset = slot.stack_push_position * size
+            else:
+                offset = slot.stack_offset
+            if offset is None or offset < next_offset:
+                return None
+            width = slot.size or size
+            next_offset = offset + (width + size - 1) // size * size
         if self.positional:
             if any(registers[index : index + 1] != [reg] for index, reg in taken):
                 return None
@@ -69,13 +94,9 @@ class RegisterThenStackConvention(CallingConvention):
             if [reg for _index, reg in taken] != registers[: len(taken)]:
                 return None
             free = {len(known) + offset: reg for offset, reg in enumerate(registers[len(taken) :])}
-        next_offset = self.stack_base_offset
-        if stack:
-            last = max(stack, key=lambda slot: slot.stack_offset)
-            next_offset = last.stack_offset + -(-max(last.size or size, 1) // size) * size
         result: list[ArgSlot] = []
         for index in range(len(known), num_args):
-            if free.get(index) is not None:
+            if index in free:
                 result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=free[index]))
             else:
                 result.append(ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=next_offset))

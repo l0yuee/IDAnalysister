@@ -12,6 +12,7 @@ long interactive sessions don't grow memory unboundedly.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterator
 from typing import TypeVar
 
 from idanalysister.adapters.ida_port import IdaPort
@@ -40,6 +41,42 @@ class InstructionCache:
         self._store(self._insn_cache, ea, insn)
         return insn
 
+    def iter_range(self, start_ea: int, end_ea: int) -> Iterator[Instruction | None]:
+        """Walk a half-open block, skipping gaps but never an undecodable head.
+
+        A single final None signals that the rest of the walk is unreliable.
+        """
+        ea = start_ea
+        while ea < end_ea:
+            instr = self.get(ea)
+            if instr is None:
+                if self._port.prev_head(ea + 1, ea) == ea:
+                    yield None
+                    return
+                ea = self._next_head(ea, end_ea)
+                continue
+            if instr.ea != ea or instr.size <= 0:
+                yield None
+                return
+            yield instr
+            ea = instr.next_ea
+
+    def _next_head(self, ea: int, end_ea: int) -> int:
+        """Find the first head after a gap using the port's previous-head
+        primitive. Never decode every byte of a sparse address range."""
+        low = ea + 1
+        high = self._port.prev_head(end_ea, low)
+        if high is None or not low <= high < end_ea:
+            return end_ea
+        while low < high:
+            mid = (low + high) // 2
+            head = self._port.prev_head(mid + 1, low)
+            if head is None or not low <= head <= mid:
+                low = mid + 1
+            else:
+                high = head
+        return low
+
     def code_refs_to(self, ea: int) -> tuple[int, ...]:
         cached = self._lookup(self._xref_cache, ea)
         if cached is not _SENTINEL:
@@ -57,7 +94,9 @@ class InstructionCache:
             self._xref_cache.clear()
             return
         self._insn_cache.pop(ea, None)
-        self._xref_cache.pop(ea, None)
+        # Xrefs are indexed by *destination*. A patched call at ea may
+        # affect both its old and its new target, even a cached empty list.
+        self._xref_cache.clear()
 
     def _lookup(self, cache: OrderedDict[_K, _V], key: _K) -> _V:
         if key not in cache:

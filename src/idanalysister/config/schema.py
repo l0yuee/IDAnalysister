@@ -33,21 +33,37 @@ from idanalysister.postproc.registry import create
 from idanalysister.typespec.argtype import ArgTypeSpec
 
 
+def _nonnegative_int(value, field: str) -> int:
+    # JSON object keys are strings. Avoid int() on arbitrary inputs, which
+    # silently turns a fractional argument index into another argument.
+    if isinstance(value, str) and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{field} must be a non-negative integer, got {value!r}")
+    return value
+
+
 def _build_convention(spec) -> CallingConvention:
     if isinstance(spec, str):
         return by_name(spec)
     if isinstance(spec, dict) and "custom" in spec:
+        if not isinstance(spec["custom"], (list, tuple)):
+            raise ValueError("custom must be a list of argument slots")
         builder = ConventionBuilder(spec.get("name", "custom"))
         for entry in spec["custom"]:
-            index = entry["index"]
+            if not isinstance(entry, dict) or len({"reg", "stack_offset", "stack_push"} & entry.keys()) != 1:
+                raise ValueError(f"expected exactly one custom slot location: {entry!r}")
+            index = _nonnegative_int(entry.get("index"), "index")
             if "reg" in entry:
+                if not isinstance(entry["reg"], str) or not entry["reg"].strip():
+                    raise ValueError("reg must be a register name")
                 builder.reg(index, entry["reg"])
             elif "stack_offset" in entry:
+                if type(entry["stack_offset"]) is not int:
+                    raise ValueError("stack_offset must be an integer")
                 builder.stack_offset(index, entry["stack_offset"])
-            elif "stack_push" in entry:
-                builder.stack_push(index, entry["stack_push"])
             else:
-                raise ValueError(f"unrecognized custom slot spec: {entry!r}")
+                builder.stack_push(index, _nonnegative_int(entry["stack_push"], "stack_push"))
         return builder.build()
     raise ValueError(f"unrecognized convention spec: {spec!r}")
 
@@ -55,12 +71,15 @@ def _build_convention(spec) -> CallingConvention:
 def _build_arg_type(index: int, spec: dict) -> ArgTypeSpec:
     kind = spec.get("type")
     label = spec.get("label")
-    if kind == "c_string":
-        return ArgTypeSpec.c_string(index, label=label, max_len=spec.get("max_len", 4096))
-    if kind == "wide_string":
-        return ArgTypeSpec.wide_string(index, label=label, max_len=spec.get("max_len", 4096))
+    if kind in ("c_string", "wide_string"):
+        max_len = _nonnegative_int(spec.get("max_len", 4096), "max_len")
+        factory = ArgTypeSpec.c_string if kind == "c_string" else ArgTypeSpec.wide_string
+        return factory(index, label=label, max_len=max_len)
     if kind == "integer":
-        return ArgTypeSpec.integer(index, hex_format=bool(spec.get("hex", False)), label=label)
+        hex_format = spec.get("hex", False)
+        if not isinstance(hex_format, bool):
+            raise ValueError(f"hex must be a boolean for argument {index}")
+        return ArgTypeSpec.integer(index, hex_format=hex_format, label=label)
     if kind == "custom":
         steps = [create(name, **params) for name, params in spec.get("postprocessors", [])]
         return ArgTypeSpec.custom(index, *steps, label=label)
@@ -73,9 +92,24 @@ def build_from_config(config: dict):
     `config` doesn't specify one (letting the extractor fall back to
     prototype inference / the platform's default); `num_args` is `None` if
     unspecified. An explicit `None` (YAML/JSON `null`) counts as unspecified."""
+    if not isinstance(config, dict):
+        raise ValueError("expected a configuration dictionary")
     spec = config.get("convention")
     convention = None if spec is None else _build_convention(spec)
     num_args = config.get("num_args")
-    arg_types_cfg = config.get("arg_types") or {}
-    arg_types = {int(index): _build_arg_type(int(index), spec) for index, spec in arg_types_cfg.items()}
+    if num_args is not None:
+        num_args = _nonnegative_int(num_args, "num_args")
+    arg_types_cfg = config.get("arg_types")
+    if arg_types_cfg is None:
+        return convention, num_args, {}
+    if not isinstance(arg_types_cfg, dict):
+        raise ValueError("arg_types must map argument indices to type specifications")
+    arg_types = {}
+    for key, type_spec in arg_types_cfg.items():
+        index = _nonnegative_int(key, "argument index")
+        if index in arg_types:
+            raise ValueError(f"duplicate argument type for index {index}")
+        if not isinstance(type_spec, dict):
+            raise ValueError(f"invalid argument type spec for index {index}")
+        arg_types[index] = _build_arg_type(index, type_spec)
     return convention, num_args, arg_types

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from idanalysister.conventions.base import SlotKind
@@ -27,6 +29,12 @@ def test_custom_convention_missing_slot_raises_configuration_error(port):
     convention = ConventionBuilder("incomplete").reg(0, "ecx").build()
     with pytest.raises(ConventionError):
         convention.slots(2, port)
+
+
+def test_custom_register_name_without_adapter_width_information(port):
+    minimal = SimpleNamespace(register_by_name=port.register_by_name)
+    (slot,) = ConventionBuilder().reg(0, "ecx").build().slots(1, minimal)
+    assert slot.reg == ECX and slot.size is None
 
 
 def test_declaring_an_index_again_replaces_its_location(port):

@@ -175,6 +175,8 @@ class IdaPortImpl(IdaPort):
     # -- memory reads -------------------------------------------------------------
     @_safe(default=None)
     def read_int(self, addr: int, size: int, signed: bool = False) -> int | None:
+        if size <= 0:
+            return None
         raw = self.read_bytes(addr, size)
         if raw is None:
             return None
@@ -384,6 +386,20 @@ class IdaPortImpl(IdaPort):
 
         reg = ida_idp.str2reg(name)
         return reg if reg >= 0 else None
+
+    @_safe(default=None)
+    def register_size_by_name(self, name: str) -> int | None:
+        import ida_idp
+
+        reg = self.register_by_name(name)
+        if reg is None:
+            return None
+        # Ask for the exact spelling, starting with byte registers: the
+        # IDP may give the same name for several sizes of a dedicated AL/AH.
+        for width in (1, 2, 4, 8):
+            if (ida_idp.get_reg_name(reg, width) or "").lower() == name.lower():
+                return width
+        return None
 
     @_safe(default=frozenset)
     def call_clobbered_registers(self) -> frozenset[int]:
@@ -671,11 +687,9 @@ def _reg_name(reg: int) -> str | None:
 
 
 def _calling_convention_name(cc: int) -> str:
-    """Best-effort label for the raw `callcnv_t`. The label is informational
-    only — argument *locations* (`FunctionPrototype.arg_locations`) come
-    straight from IDA's own ABI-aware `argloc_t` resolution and are
-    authoritative regardless of this name, including for x86-64 where the
-    Windows/SysV ABI distinction isn't encoded in `callcnv_t` itself."""
+    """Label for the raw `callcnv_t`. IDA's `argloc_t` decides the declared
+    locations. For additional arguments, x86 inference uses this name and
+    x86-64 inference uses the ABI indicated by the file type."""
 
     import ida_typeinf
 
@@ -683,6 +697,9 @@ def _calling_convention_name(cc: int) -> str:
     if _CC_NAME_BY_CONST is None:
         _CC_NAME_BY_CONST = {
             ida_typeinf.CM_CC_CDECL: "cdecl",
+            # IDA labels ordinary variadic functions separately. On x86
+            # the unnamed arguments follow the same stack layout as cdecl.
+            ida_typeinf.CM_CC_ELLIPSIS: "cdecl",
             ida_typeinf.CM_CC_STDCALL: "stdcall",
             ida_typeinf.CM_CC_PASCAL: "pascal",
             ida_typeinf.CM_CC_FASTCALL: "fastcall",

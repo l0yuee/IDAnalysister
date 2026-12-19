@@ -1,8 +1,6 @@
 """End-to-end `ParamExtractor` tests: the three canonical scenarios from
 the architecture walkthroughs, plus a crash-resistance property test."""
 
-import string
-
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -172,6 +170,99 @@ def test_step_limit_applies_to_resolve_argument_at(port):
 def one_call(port, *setup):
     port.add_instructions([*setup, insn(0x402050, "call", 5, [mem_direct(0, FUNC)], written=(False,))])
     port.set_function(CALLER, CALLER_END, blocks=(BasicBlockInfo(CALLER, CALLER_END, (), ()),))
+
+
+def test_custom_register_names_keep_their_width_and_offset(port64):
+    names = ("rcx", "ecx", "cx", "cl", "ch")
+    builder = ConventionBuilder()
+    for index, name in enumerate(names):
+        builder.reg(index, name)
+    one_call(port64, insn(CALLER, "mov", 10, [reg(0, RCX, 8), imm(1, 0x1122334455667788, 8)]))
+    site = ParamExtractor(port=port64).extract_calls(FUNC, builder.build(), len(names)).call_sites[0]
+    assert [arg.raw_value.value for arg in site.arguments] == [0x1122334455667788, 0x55667788, 0x7788, 0x88, 0x77]
+
+
+def test_prototype_reads_only_declared_argument_bytes(port):
+    locations = (
+        ArgLocation(index=0, is_register=True, reg=ECX, size=2),
+        ArgLocation(index=1, is_register=False, stack_offset=0, size=1),
+    )
+    port.set_prototype(FUNC, FunctionPrototype("fastcall", locations))
+    one_call(
+        port,
+        insn(CALLER, "mov", 5, [reg(0, ECX), imm(1, 0x11223344)]),
+        insn(CALLER + 5, "mov", 8, [mem_displ(0, ESP, 0), imm(1, 0x55667788)]),
+    )
+    for ea in (CALLER, CALLER + 5, 0x402050):
+        port.set_sp_delta(CALLER, ea, -4)
+    site = ParamExtractor(port=port).extract_calls(FUNC).call_sites[0]
+    assert [arg.raw_value for arg in site.arguments] == [Concrete(0x3344), Concrete(0x88)]
+
+
+def test_narrow_register_write_suffices_for_a_narrow_argument(port):
+    loc = ArgLocation(index=0, is_register=True, reg=ECX, size=2)
+    port.set_prototype(FUNC, FunctionPrototype("fastcall", (loc,)))
+    one_call(port, insn(CALLER, "mov", 4, [reg(0, ECX, 2), imm(1, 0x1234, 2)]))
+    site = ParamExtractor(port=port).extract_calls(FUNC).call_sites[0]
+    assert site.argument(0).raw_value == Concrete(0x1234)
+
+
+def test_declared_wide_stack_argument_cannot_be_assumed_to_have_padding(port64):
+    loc = ArgLocation(index=0, is_register=False, stack_offset=0, size=8)
+    port64.set_prototype(FUNC, FunctionPrototype("custom", (loc,)))
+    one_call(port64, insn(CALLER, "mov", 8, [mem_displ(0, ESP, 0, 4), imm(1, 0x1234)]))
+    for ea in (CALLER, 0x402050):
+        port64.set_sp_delta(CALLER, ea, -8)
+    site = ParamExtractor(port=port64).extract_calls(FUNC).call_sites[0]
+    assert not site.argument(0).raw_value.is_known
+
+
+def test_forward_result_uses_the_arguments_register_width(port):
+    loc = ArgLocation(index=0, is_register=True, reg=ECX, size=2)
+    port.set_prototype(CALLER, FunctionPrototype("fastcall", (loc,)))
+    one_call(port, insn(CALLER, "mov", 5, [reg(0, ECX), imm(1, 0x11223344)]))
+    assert ParamExtractor(port=port).resolve_argument_at(CALLER, 0, 0x402050) == Concrete(0x3344)
+
+
+def test_undecodable_xref_does_not_assume_a_regular_call(port, monkeypatch):
+    # Without decoding the transfer we cannot tell whether the top stack
+    # word is an argument or a tail call's return address.
+    one_call(port, insn(CALLER, "push", 5, [imm(0, 9)], written=(False,)))
+    decode = port.decode_at
+    monkeypatch.setattr(port, "decode_at", lambda ea: None if ea == 0x402050 else decode(ea))
+    site = ParamExtractor(port=port).extract_calls(FUNC, CDECL, 1).call_sites[0]
+    assert site.argument(0).raw_value.reason is UnknownReason.ADAPTER_ERROR
+
+
+@pytest.mark.parametrize("count", [-1, 1.5, True])
+def test_invalid_argument_count_is_a_configuration_error(port, count):
+    one_call(port)
+    with pytest.raises(ConventionError, match="num_args"):
+        ParamExtractor(port=port).extract_calls(FUNC, CDECL, count)
+
+
+def test_incomplete_custom_convention_is_a_configuration_error(port):
+    one_call(port)
+    convention = ConventionBuilder().reg(0, "ecx").build()
+    with pytest.raises(ConventionError, match="index 1"):
+        ParamExtractor(port=port).extract_calls(FUNC, convention, 2)
+
+
+def test_custom_slot_failure_is_isolated_and_not_retried_for_each_call(port, monkeypatch):
+    convention = ConventionBuilder().reg(0, "ecx").build()
+    attempts = []
+
+    def broken_slots(num_args, port):
+        attempts.append(num_args)
+        raise RuntimeError("broken extension")
+
+    monkeypatch.setattr(convention, "slots", broken_slots)
+    one_call(port, insn(CALLER, "call", 5, [mem_direct(0, FUNC)], written=(False,)))
+    extractor = ParamExtractor(port=port)
+    report = extractor.extract_calls(FUNC, convention, 1)
+    assert report.call_count == 2 and attempts == [1]
+    assert all(s.argument(0).raw_value.reason is UnknownReason.INTERNAL_ERROR for s in report.call_sites)
+    assert extractor.resolve_argument_at(CALLER, 0, CALLER, convention, 1).reason is UnknownReason.INTERNAL_ERROR
 
 
 def test_function_without_a_prototype_uses_the_platforms_convention(port64):

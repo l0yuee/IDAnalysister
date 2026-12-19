@@ -107,8 +107,11 @@ class _NotFound:
 _NOT_FOUND = _NotFound()
 
 
-def _out_of_budget(value: ValueLattice) -> bool:
-    return isinstance(value, Unknown) and value.reason is UnknownReason.BUDGET_EXCEEDED
+def _interruption(value: ValueLattice) -> Unknown | None:
+    """A failed walk can't establish that an address is unrelated to a write."""
+    if isinstance(value, Unknown) and value.reason in (UnknownReason.BUDGET_EXCEEDED, UnknownReason.ADAPTER_ERROR):
+        return value
+    return None
 
 
 @dataclass
@@ -159,16 +162,17 @@ class _MemoryQuery:
     address: int | None = None
     base: int | None = None
     disp: int = 0
-    #: The slot holds one call argument. `mov dword ptr [rsp+20h], 5` then
-    #: passes 5: the rest of the slot is padding, not an older value — if
-    #: it was not written for the same call (see `lower_bytes`).
+    #: One call argument can be assembled from two narrower writes.
     is_argument_slot: bool = False
+    #: Only an argument whose size is unknown can have unwritten padding.
+    allow_padding: bool = False
     #: The last write to an argument slot covered only its first bytes.
     #: This is their value; the query is now for the bytes above.
     lower_bytes: ValueLattice | None = None
-    #: Looking for the base register's value took too many steps, so the
+    lower_size: int = 0
+    #: Looking for the base register's value was interrupted, so the
     #: lack of an `address` says nothing about where this is.
-    base_unsettled: bool = False
+    base_error: Unknown | None = None
     #: The base register points into the stack, but it is not known where:
     #: somewhere in this range.
     within: StackRange | None = None
@@ -177,6 +181,11 @@ class _MemoryQuery:
     def stack_range(self) -> StackRange:
         space, offset = self.stack
         return StackRange(space, offset, offset + self.size)
+
+    def without_more_writes(self) -> ValueLattice | _NotFound:
+        if self.allow_padding and self.lower_bytes is not None:
+            return self.lower_bytes
+        return _NOT_FOUND
 
 
 class BackwardResolver:
@@ -197,6 +206,7 @@ class BackwardResolver:
         self._cfg_cache: dict[int, CfgModel] = {}
         self._frame_cache: dict[int, FrameModel] = {}
         self._cache_generation = cache.generation
+        self._registry_generation = registry.generation
         self._begin_query()
 
     # -- public API -----------------------------------------------------------------
@@ -208,13 +218,19 @@ class BackwardResolver:
         self._begin_query()
         return self._resolve_memory_impl(base_reg, disp, before_ea, size)
 
-    def resolve_argument_slot(self, stack_offset: int, call_ea: int, size: int) -> ValueLattice:
+    def resolve_argument_slot(
+        self, stack_offset: int, call_ea: int, size: int, *, allow_padding: bool = True
+    ) -> ValueLattice:
         """The stack argument at `[sp+stack_offset]` when `call_ea` is
         reached, however it got there: `push`, `mov [esp+N], ...`, or one on
-        each side of a branch."""
+        each side of a branch. If the argument's width is known, pass
+        `allow_padding=False` to require all its bytes to be defined."""
         self._begin_query()
+        sp = self.port.stack_pointer_reg()
+        if sp is None:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="no stack pointer register")
         return self._resolve_memory_impl(
-            self.port.stack_pointer_reg(), stack_offset, call_ea, size, is_argument_slot=True
+            sp, stack_offset, call_ea, size, is_argument_slot=True, allow_padding=allow_padding
         )
 
     def resolve_pushed_argument(self, position: int, call_ea: int) -> ValueLattice:
@@ -226,16 +242,17 @@ class BackwardResolver:
         before a nested call (`g(f(2), 1)`), pushed differently on each side
         of a branch (`f(x ? 1 : 2)`), or overwritten after the `push`. Only
         without stack deltas are the pushes themselves counted."""
+        if position < 0:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="negative push position")
+        self._drop_stale_caches()
         func_ea = self._func_ea_for(call_ea)
         if func_ea is not None and self.port.get_sp_delta(func_ea, call_ea) is not None:
             width = self.port.pointer_size()
             return self.resolve_argument_slot(position * width, call_ea, width)
-        pushes, at_merge = self._scan_pushes(call_ea)
+        pushes, failure = self._scan_pushes(call_ea, min(position + 1, _MAX_PUSH_SEQUENCE))
         if position < len(pushes):
-            return self.resolve_at_instruction(pushes[position])
-        if at_merge:
-            return unknown(UnknownReason.DIVERGENT_PATHS, detail="argument was pushed on more than one incoming path")
-        return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="push sequence too short")
+            return self._resolve_at_instruction_impl(pushes[position], 0)
+        return failure or unknown(UnknownReason.NO_DEFINITION_FOUND, detail="push sequence too short")
 
     def resolve_at_instruction(self, ea: int, dest_operand: int = 0) -> ValueLattice:
         self._begin_query()
@@ -265,12 +282,16 @@ class BackwardResolver:
         return self._scan_pushes(call_ea)[0][::-1]
 
     # -- push sequences -----------------------------------------------------------------
-    def _scan_pushes(self, call_ea: int) -> tuple[list[int], bool]:
-        """`(pushes, nearest first; whether the scan ended where paths meet)`."""
-        self._drop_stale_caches()
+    def _scan_pushes(self, call_ea: int, limit: int = _MAX_PUSH_SEQUENCE) -> tuple[list[int], Unknown | None]:
+        """Pushes, nearest first, and any error that interrupted the scan.
+
+        Stop at the requested push to leave the rest of this query's budget
+        for interpreting its source.
+        """
+        self._begin_query()
         func_ea = self._func_ea_for(call_ea)
         if func_ea is None:
-            return [], False
+            return [], None
         sp_reg = self.port.stack_pointer_reg()
         cfg = self._cfg_for(func_ea)
         block = self._block_for(cfg, func_ea, call_ea)
@@ -279,33 +300,38 @@ class BackwardResolver:
         skipped = 0
         boundary = call_ea
         entered_from_below = False  # at the end of `block`, arriving from its successor
-        while True:
+        while len(pushes) < limit:
             ea = self.port.prev_head(boundary, block.start_ea)
             if ea is None:
                 predecessors = cfg.predecessors(block)
                 is_entry = block.start_ea == func_ea
-                if len(predecessors) + is_entry != 1:
-                    return pushes, bool(predecessors)
-                if is_entry or predecessors[0].start_ea in visited:
-                    return pushes, False
+                if len(predecessors) + is_entry > 1:
+                    return pushes, unknown(UnknownReason.DIVERGENT_PATHS, detail="multiple paths into push sequence")
+                if not predecessors or predecessors[0].start_ea in visited:
+                    break
+                if not self._budget.step_block():
+                    return pushes, unknown(UnknownReason.BUDGET_EXCEEDED)
                 block = predecessors[0]
                 visited.add(block.start_ea)
                 boundary = block.end_ea
                 entered_from_below = True
                 continue
+            if not self._budget.step():
+                return pushes, unknown(UnknownReason.BUDGET_EXCEEDED)
             instr = self.cache.get(ea)
-            if instr is None or len(pushes) >= _MAX_PUSH_SEQUENCE or skipped >= _MAX_TRANSPARENT_SKIP:
-                return pushes, False
+            if instr is None:
+                return pushes, unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")
             if instr.is_push:
                 pushes.append(ea)
             elif entered_from_below and instr.is_control_transfer and not instr.is_call:
                 pass  # the jump that brought us here leaves the stack alone
-            elif _is_transparent_to_push_sequence(instr, sp_reg):
+            elif skipped < _MAX_TRANSPARENT_SKIP and _is_transparent_to_push_sequence(instr, sp_reg):
                 skipped += 1
             else:
-                return pushes, False
+                break
             entered_from_below = False
             boundary = ea
+        return pushes, None
 
     # -- walking ------------------------------------------------------------------------
     def _walk(
@@ -337,7 +363,11 @@ class BackwardResolver:
                 if not self._budget.step():
                     return [unknown(UnknownReason.BUDGET_EXCEEDED)]
                 instr = self.cache.get(ea)
-                outcome = match(instr, current) if instr is not None else None
+                if instr is None:
+                    # prev_head identified an instruction here. Its writes
+                    # are unknown, so no older definition is safe to use.
+                    return [unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")]
+                outcome = match(instr, current)
                 if type(outcome) is type(current):
                     current, outcome = outcome, None
                 if outcome is not None:
@@ -464,30 +494,45 @@ class BackwardResolver:
 
     # -- memory resolution --------------------------------------------------------------
     def _resolve_memory_impl(
-        self, base_reg: int | None, disp: int, before_ea: int, size: int, is_argument_slot: bool = False
+        self,
+        base_reg: int | None,
+        disp: int,
+        before_ea: int,
+        size: int,
+        *,
+        is_argument_slot: bool = False,
+        allow_padding: bool = False,
     ) -> ValueLattice:
+        if size <= 0:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="invalid memory read width")
         if not self._budget.step():
             return unknown(UnknownReason.BUDGET_EXCEEDED)
         func_ea = self._func_ea_for(before_ea)
-        base_value: ValueLattice | None = None
         if base_reg is None:
             query = _MemoryQuery(size, address=self._wrap_address(disp))
         else:
+            failure = self._frame_for(func_ea).positions.failure_reason if func_ea is not None else None
             stack = self._stack_cell(base_reg, disp, before_ea, func_ea)
+            if failure is not None and base_reg == self.port.stack_pointer_reg():
+                return unknown(failure, detail="stack scan incomplete, stack position is unreliable")
             if stack is not None:
-                query = _MemoryQuery(size, stack=stack, is_argument_slot=is_argument_slot)
+                query = _MemoryQuery(size, stack=stack, is_argument_slot=is_argument_slot, allow_padding=allow_padding)
             elif base_reg == self.port.stack_pointer_reg():
                 return unknown(UnknownReason.NO_DEFINITION_FOUND, detail="stack pointer position is unknown here")
             else:
                 base_value = self._base_value(base_reg, before_ea)
                 base_int = int_of(base_value)
+                if failure is not None and base_int is None:
+                    # The missing frame can hide a copy of the stack
+                    # pointer in either the read or a later store.
+                    return unknown(failure, detail="stack scan incomplete, cannot rule out stack aliases")
                 address = None if base_int is None else self._wrap_address(base_int + disp)
                 query = _MemoryQuery(
                     size,
                     address=address,
                     base=base_reg,
                     disp=disp,
-                    base_unsettled=_out_of_budget(base_value),
+                    base_error=_interruption(base_value),
                     within=self._possible_stack_range(base_reg, disp, size, before_ea, func_ea),
                 )
         if func_ea is not None:
@@ -499,7 +544,7 @@ class BackwardResolver:
                 at_block_start=lambda start, q: self._leave_stack_space(
                     q, self._frame_for(func_ea).positions.space_started_by_block(start), start
                 ),
-                at_entry=lambda q: _NOT_FOUND if q.lower_bytes is None else q.lower_bytes,
+                at_entry=_MemoryQuery.without_more_writes,
             )
             found = [r for r in results if r is not _NOT_FOUND]
             if found and len(found) != len(results):
@@ -511,9 +556,7 @@ class BackwardResolver:
                 return join_all(found)
         if query.address is not None:
             return self.dereference(query.address, size)
-        if query.base_unsettled:
-            return base_value
-        return unknown(UnknownReason.NO_DEFINITION_FOUND)
+        return query.base_error or unknown(UnknownReason.NO_DEFINITION_FOUND)
 
     def _match_memory_definition(self, instr: Instruction, query: _MemoryQuery, func_ea: int):
         if query.lower_bytes is not None:
@@ -547,53 +590,34 @@ class BackwardResolver:
         return live if live is not query else None
 
     def _match_rest_of_slot(self, instr: Instruction, query: _MemoryQuery, func_ea: int):
-        """Whether the bytes above a narrow write to an argument slot were
-        written for the same call, as when a small struct is passed by
-        value one field at a time. Short of an actual write to them they are
-        padding, so writes that merely *might* go there don't count."""
+        """Resolve the bytes above a narrow argument write for this call.
+
+        Use the same overlap and alias checks as for any other stack read.
+        Skipping an indexed store could resurrect an older upper half.
+        """
         if instr.is_call:
-            return query.lower_bytes  # anything older was for that call
-        if self._leave_stack_space(query, self._frame_for(func_ea).positions.space_started_by(instr.ea), instr.ea):
-            return query.lower_bytes
-        bare = replace(query, lower_bytes=None, is_argument_slot=False)
-        space, offset = query.stack
-        for target, width, number in self._stack_writes(instr, func_ea):
-            if target[0] != space or target[1] >= offset + query.size or target[1] + width <= offset:
-                continue
-            upper = self._apply_store(instr, number, target[1], width, offset, bare, func_ea)
-            low, high = int_of(query.lower_bytes), int_of(upper)
-            if low is None or high is None:
-                return unknown(
-                    UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
-                    detail=f"argument slot is put together from several writes, one of them at {instr.ea:#x}",
-                )
-            lower_size = self.port.pointer_size() - query.size
-            return Concrete(low | high << (lower_size * 8), ValueKind.INT)
-        return None
+            return query.without_more_writes()  # earlier writes were for that call
+        end = self._leave_stack_space(query, self._frame_for(func_ea).positions.space_started_by(instr.ea), instr.ea)
+        if end is not None:
+            return end
+        bare = _MemoryQuery(query.size, stack=query.stack)
+        upper = self._match_memory_definition(instr, bare, func_ea)
+        if upper is None or isinstance(upper, Unknown):
+            return upper
+        low, high = int_of(query.lower_bytes), int_of(upper)
+        if low is None or high is None:
+            return unknown(
+                UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
+                detail=f"argument slot is put together from several writes, one of them at {instr.ea:#x}",
+            )
+        return Concrete(low | high << (query.lower_size * 8), ValueKind.INT)
 
-    def _stack_writes(self, instr: Instruction, func_ea: int):
-        """`(cell, width, operand number)` of each write of `instr` that
-        goes to one known stack cell."""
-        for op in instr.operands:
-            if not op.is_memory or not instr.is_written(op.number) or op.segment_name:
-                continue
-            if op.has_index or instr.is_repeated or op.reg is None:
-                continue
-            cell = self._stack_cell(op.reg, op.disp, instr.ea, func_ea)
-            if cell is not None:
-                yield cell, op.dtype_size or self.port.pointer_size(), op.number
-        if instr.is_push:
-            top = self._stack_cell(self.port.stack_pointer_reg(), 0, instr.ea, func_ea)
-            if top is not None:
-                width = self._push_width(instr, func_ea)
-                yield (top[0], top[1] - width), width, 0
-
-    def _leave_stack_space(self, query: _MemoryQuery, space: str | None, ea: int) -> Unknown | None:
+    def _leave_stack_space(self, query: _MemoryQuery, space: str | None, ea: int) -> ValueLattice | None:
         """The end of a walk at the point where the query's stack space
         begins. What was on the stack before has no known position in it."""
         if space is None or query.stack is None or query.stack[0] != space:
             return None
-        if query.lower_bytes is not None:
+        if query.allow_padding and query.lower_bytes is not None:
             return query.lower_bytes
         return unknown(
             UnknownReason.NO_DEFINITION_FOUND,
@@ -602,16 +626,18 @@ class BackwardResolver:
 
     def _match_call_effect(self, instr: Instruction, query: _MemoryQuery, func_ea: int) -> ValueLattice | None:
         frame = self._frame_for(func_ea)
-        if query.stack is not None:
-            cell = query.stack_range
+        if query.stack is not None or query.within is not None:
+            cell = query.stack_range if query.stack is not None else query.within
             top = self._stack_cell(self.port.stack_pointer_reg(), 0, instr.ea, func_ea)
-            if top is not None and frame.may_overlap(StackRange(top[0], -_FAR, top[1]), cell):
+            if top is None:
+                return unknown(
+                    UnknownReason.NO_DEFINITION_FOUND, detail=f"unknown stack position at the call at {instr.ea:#x}"
+                )
+            if frame.may_overlap(StackRange(top[0], -_FAR, top[1]), cell):
                 return unknown(
                     UnknownReason.NO_DEFINITION_FOUND,
                     detail=f"stack below the stack pointer is destroyed by the call at {instr.ea:#x}",
                 )
-        elif query.within is not None:
-            cell = query.within
         elif query.base is not None and query.base == self.port.frame_pointer_reg():
             cell = StackRange(FRAME, query.disp, query.disp + query.size)
         else:
@@ -632,9 +658,18 @@ class BackwardResolver:
         # starting from here.
         unbounded = op.has_index or instr.is_repeated
         width = op.dtype_size or self.port.pointer_size()
+        if op.has_index and op.index_reg == query.base:
+            return self._possible_alias(instr)
+        if unbounded and (query.stack is not None or query.within is not None):
+            # A stack address can be either term of [base+index]. A
+            # repeated store may also run backwards past its starting
+            # cell. Neither is confined to the original local's extent.
+            positions = self._frame_for(func_ea).positions
+            if any(positions.address_in(reg, instr.ea) is not None for reg in (op.reg, op.index_reg)):
+                return self._possible_alias(instr)
         if op.kind is OperandKind.MEM_DIRECT:
             if query.address is None:
-                return None
+                return query.base_error
             if unbounded:
                 return self._possible_alias(instr)
             return self._apply_store(instr, op.number, op.addr, width, query.address, query, func_ea)
@@ -642,11 +677,10 @@ class BackwardResolver:
             return None
 
         cell = self._stack_cell(op.reg, op.disp, instr.ea, func_ea)
-        named_by_frame = op.reg in (self.port.frame_pointer_reg(), self.port.stack_pointer_reg())
         if query.stack is not None:
-            if cell is not None and not unbounded:
+            if cell is not None:
                 return self._apply_stack_store(instr, op.number, cell, width, query, func_ea)
-            if named_by_frame and (cell is not None or op.reg == self.port.stack_pointer_reg()):
+            if op.reg == self.port.stack_pointer_reg():
                 return self._possible_alias(instr)
             return self._match_store_through_pointer(instr, op, query, func_ea)
 
@@ -657,8 +691,8 @@ class BackwardResolver:
         if query.address is None:
             if self._may_point_to(query, op, cell, width, unbounded, instr, func_ea):
                 return self._possible_alias(instr)
-            if query.base_unsettled and cell is None:
-                return self._gave_up(instr)
+            if query.base_error is not None and cell is None:
+                return query.base_error
             # Two different registers, neither with a known value. Assuming
             # they point to different cells is the one documented
             # approximation here: there is no general aliasing analysis.
@@ -668,7 +702,7 @@ class BackwardResolver:
         base_value = self._base_value(op.reg, instr.ea)
         base = int_of(base_value)
         if base is None:
-            return self._gave_up(instr) if _out_of_budget(base_value) else None
+            return _interruption(base_value)
         if unbounded:
             return self._possible_alias(instr)
         target = self._wrap_address(base + op.disp)
@@ -833,7 +867,9 @@ class BackwardResolver:
             if isinstance(value, Unknown):
                 return value
             space, offset = query.stack
-            return replace(query, size=query.size - width, stack=(space, offset + width), lower_bytes=value)
+            return replace(
+                query, size=query.size - width, stack=(space, offset + width), lower_bytes=value, lower_size=width
+            )
         if wanted < target or target + width < wanted + query.size:
             return unknown(
                 UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
@@ -847,13 +883,6 @@ class BackwardResolver:
         return unknown(
             UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
             detail=f"{instr.mnem} at {instr.ea:#x} writes to an address that may alias the queried location",
-        )
-
-    @staticmethod
-    def _gave_up(instr: Instruction) -> Unknown:
-        return unknown(
-            UnknownReason.BUDGET_EXCEEDED,
-            detail=f"finding out where {instr.mnem} at {instr.ea:#x} writes to took too many steps",
         )
 
     def _stack_cell(self, base_reg: int, disp: int, ea: int, func_ea: int | None) -> tuple[str, int] | None:
@@ -895,7 +924,7 @@ class BackwardResolver:
         ea = before_ea
         while ea < later:
             instr = self.cache.get(ea)
-            if instr is None or self._redefines(instr, reg):
+            if instr is None or instr.size <= 0 or self._redefines(instr, reg):
                 return None
             ea = instr.next_ea
         return self._base_values[(reg, later)]
@@ -909,7 +938,7 @@ class BackwardResolver:
             return unknown(UnknownReason.BUDGET_EXCEEDED)
         instr = self.cache.get(ea)
         if instr is None:
-            return unknown(UnknownReason.NO_DEFINITION_FOUND, detail=f"failed to decode {ea:#x}")
+            return unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode {ea:#x}")
         func_ea = self._func_ea_for(ea)
         return self._interpret_definition(instr, dest_operand, func_ea)
 
@@ -929,7 +958,7 @@ class BackwardResolver:
             value = self._interpret(instr, dest_operand, func_ea)
         finally:
             self._in_progress.discard(key)
-        if not _out_of_budget(value):
+        if _interruption(value) is None:
             self._interpreted[key] = value
         return value
 
@@ -986,6 +1015,11 @@ class BackwardResolver:
             self._cache_generation = self.cache.generation
             self._func_cache.clear()
             self._cfg_cache.clear()
+            self._frame_cache.clear()
+        if self._registry_generation != self.registry.generation:
+            # Stack positions depend on locators' interpretation of copies
+            # and arithmetic, even when the instructions haven't changed.
+            self._registry_generation = self.registry.generation
             self._frame_cache.clear()
 
     def _func_ea_for(self, ea: int) -> int | None:

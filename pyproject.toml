@@ -21,6 +21,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 markers = [
     "requires_ida: test needs a real IDA Pro / idalib installation",
     "requires_hexrays: test needs a licensed Hex-Rays decompiler",

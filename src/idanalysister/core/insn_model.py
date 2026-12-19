@@ -157,7 +157,11 @@ class Instruction:
         in place. False for a read-modify-write operand, and False when
         `operand_read` was never populated, so a caller that relies on this
         to justify an assignment fails closed."""
-        return self.is_written(number) and not self.is_read(number) and bool(self.operand_read)
+        return (
+            len(self.operand_read) == len(self.operands)
+            and self.is_written(number)
+            and not self.is_read(number)
+        )
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         ops = ", ".join(_operand_repr(op) for op in self.operands)

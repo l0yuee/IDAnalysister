@@ -107,7 +107,7 @@ pytest tests/unit                          # 不需要安装 IDA
 pytest tests/integration -m requires_ida   # 需要本地已安装 IDA Pro 及 idalib
 ```
 
-`tests/unit` 针对一个内存态的伪 IDA 适配器测试整个分析核心。`tests/integration` 则通过真实的无界面 IDA 分析会话，针对若干手写的小型 NASM 二进制文件测试真正的适配器实现；它还需要 `nasm` 和 `ld`，其中少数测试需要 Hex-Rays 授权（可用 `-m "requires_ida and not requires_hexrays"` 排除）。
+`tests/unit` 通过内存中的模拟 IDA 适配器测试分析核心。`tests/integration` 用无界面 IDA 会话分析手写的 NASM 样例，每个会话都在独立的临时目录中创建数据库。编译 ELF 样例需要 `nasm` 和 `ld` 或 `ld.lld`。少数测试需要 Hex-Rays 授权，可用 `-m "requires_ida and not requires_hexrays"` 排除。
 
 ## 环境要求
 

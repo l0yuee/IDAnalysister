@@ -13,14 +13,10 @@ closed again before the next module opens its own.
 import contextlib
 import shutil
 import subprocess
-import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
-
-_SRC = Path(__file__).resolve().parents[2] / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
 
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 
@@ -33,8 +29,6 @@ _FIXTURES = {
     "shellcode32": ("bin", None),
 }
 
-_DATABASE_SUFFIXES = (".i64", ".idb", ".id0", ".id1", ".id2", ".nam", ".til")
-
 
 def _idapro_available() -> bool:
     try:
@@ -44,31 +38,25 @@ def _idapro_available() -> bool:
     return True
 
 
-def _toolchain_available() -> bool:
-    return shutil.which("nasm") is not None and shutil.which("ld") is not None
-
-
-requires_ida = pytest.mark.skipif(not _idapro_available(), reason="idapro/idalib not importable in this environment")
-
-
-def _build_fixture(name: str) -> Path:
+def _build_fixture(name: str, directory: Path) -> Path:
     source = FIXTURES_DIR / f"{name}.asm"
-    binary = FIXTURES_DIR / name
+    prebuilt = FIXTURES_DIR / name
+    binary = directory / name
     nasm_format, emulation = _FIXTURES[name]
-    if not binary.exists() or binary.stat().st_mtime <= source.stat().st_mtime:
-        if not _toolchain_available():
-            pytest.skip("nasm/ld not available to build the integration fixture binary")
-        if emulation is None:
-            subprocess.run(["nasm", "-f", nasm_format, str(source), "-o", str(binary)], check=True)
-        else:
-            obj_path = FIXTURES_DIR / f"{name}.o"
-            subprocess.run(["nasm", "-f", nasm_format, str(source), "-o", str(obj_path)], check=True)
-            subprocess.run(["ld", "-m", emulation, "-o", str(binary), str(obj_path)], check=True)
-    # A database left over from a previous build would be reopened as-is,
-    # silently testing the *old* binary — every function would still be
-    # found by name and every assertion would run against stale analysis.
-    for suffix in _DATABASE_SUFFIXES:
-        (FIXTURES_DIR / f"{name}{suffix}").unlink(missing_ok=True)
+    if prebuilt.exists() and prebuilt.stat().st_mtime > source.stat().st_mtime:
+        shutil.copyfile(prebuilt, binary)
+        return binary
+    if not shutil.which("nasm"):
+        pytest.skip("nasm not available to build the integration fixture binary")
+    output = binary if emulation is None else directory / f"{name}.o"
+    subprocess.run(["nasm", "-f", nasm_format, str(source), "-o", str(output)], check=True)
+    if emulation is not None:
+        # On Windows, request the exact basename. Rust's LLD wrapper
+        # rejects the upper-case .EXE suffix inherited from PATHEXT.
+        linker = shutil.which("ld.lld.exe") or shutil.which("ld") or shutil.which("ld.lld")
+        if linker is None:
+            pytest.skip("ld/ld.lld not available to link the integration fixture binary")
+        subprocess.run([linker, "-m", emulation, "-o", str(binary), str(output)], check=True)
     return binary
 
 
@@ -80,21 +68,21 @@ def open_fixture(name: str, ida_args: str | None = None):
     aren't available."""
     if not _idapro_available():
         pytest.skip("idapro/idalib not importable in this environment")
-    binary = _build_fixture(name)
-
     import idapro
 
-    if ida_args is None:
-        idapro.open_database(str(binary), True)
-    else:
-        idapro.open_database(str(binary), True, ida_args)
-    import ida_auto
+    # Never delete or reopen a database from another run or a live GUI.
+    with TemporaryDirectory(prefix="idanalysister-") as directory:
+        binary = _build_fixture(name, Path(directory))
+        status = idapro.open_database(str(binary), True, ida_args)
+        if status != 0:
+            pytest.fail(f"opening {name} in IDA failed with status {status}")
+        try:
+            import ida_auto
 
-    ida_auto.auto_wait()
-    try:
-        yield binary
-    finally:
-        idapro.close_database(False)
+            ida_auto.auto_wait()
+            yield binary
+        finally:
+            idapro.close_database(False)
 
 
 def function_ea(name: str) -> int:

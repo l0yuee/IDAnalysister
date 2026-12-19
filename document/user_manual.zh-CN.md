@@ -123,6 +123,8 @@ report = extractor.extract_calls(func_ea)  # 调用约定和参数个数都从 I
 
 如果原型中**已有**一些参数，而 `num_args` 要求得更多，则多出的参数会按该原型自身的调用约定所规定的位置去查找，每个参数按一个指针的大小计算。这适用于 `printf` 的可变参数部分，或者 IDA 猜出的参数个数偏少的情况。如果原型中参数的存放方式不符合任何内置调用约定，则多出的参数为 `Unknown`。
 
+对于已声明类型的参数，提取器会按类型宽度读取。例如，单字节的栈参数只读取槽位的第一个字节。如果类型要求 8 字节，却只能确定其中 4 字节，结果就是 `Unknown`。
+
 你也可以显式调用推断逻辑并检查结果：
 
 ```python
@@ -151,7 +153,9 @@ convention = (
 report = extractor.extract_calls(func_ea, convention=convention, num_args=4)
 ```
 
-`.stack_push(index, position)`：`position` 是从调用时的**栈顶**开始计数的——`0` 表示 `call` 之前最后一次 `push` 存放其值的位置（即按从右到左压栈顺序中"最靠左"、尚未占用寄存器的那个参数），`1` 表示再往前一次 `push` 所对应的槽位，依此类推。这与 `CDECL`/`FASTCALL` 等内置模板内部的定义方式完全一致，因此将一个自定义的寄存器前缀与基于 push 的尾部参数混合使用时，行为会与内置模板完全一致。
+传给 `.reg()` 的寄存器名决定读取宽度。例如，`.reg(0, "cx")` 读取 `ecx` 的低 16 位，`.reg(0, "ch")` 读取第 8 到第 15 位。
+
+`.stack_push(index, position)` 中的 `position` 从调用时的**栈顶**开始计数。`0` 表示 `call` 之前最后一次 `push` 存放其值的位置，`1` 表示再往前一次 `push` 所对应的槽位，依此类推。
 
 如果某个参数序号既没有声明 `.reg()`，也没有声明 `.stack_offset()` 或 `.stack_push()`，那么一旦 `slots()` 被求值就会抛出 `idanalysister.errors.ConventionError`——配置错误会被立刻捕获，而不是悄悄产生一个错误的结果。
 
@@ -336,7 +340,9 @@ report = extractor.extract_calls(func_ea, convention, num_args, arg_types)
 {"arg_types": {0: {"type": "custom", "postprocessors": [("xor_decrypt", {"key": b"\x5a", "length": 16})]}}}
 ```
 
-框架本身不捆绑 YAML 依赖——请自行加载 YAML（`yaml.safe_load(open(path))`）并把得到的 `dict` 传入；`config.schema` 只负责解释这个纯 Python 结构，无论它最初来自 JSON 还是 YAML 都一样。
+参数个数和序号应为非负整数，JSON 键名可以使用十进制数字字符串。每个自定义槽位只能指定一个位置，`hex` 选项需要布尔值。如果位置冲突、参数类型的序号在转换后重复或参数个数无效，`build_from_config` 会抛出 `ValueError`。
+
+框架没有内置 YAML 依赖。请自行加载 YAML 并把得到的 `dict` 传入 `build_from_config`。
 
 ## 3.9 开启可选的 Hex-Rays 兜底机制
 
@@ -366,11 +372,20 @@ extractor = ParamExtractor(
 
 `resolve_argument_at` 会从函数开头一直模拟执行到目标位置，而不是反向寻找某一个定义。它的上限是 `max_steps` 的每一步对应 50 条指令：默认为 10,000 条，循环中的代码每模拟一次就计数一次。
 
+两个引擎还会扫描整个函数以跟踪栈地址。这项扫描有独立的 20,000 条指令上限。如果扫描提前中止，依赖缺失栈信息的查询会返回带原因的 `Unknown`。
+
+修改单条指令后，可用该指令的起始地址调用 `extractor.cache.invalidate(ea)`。这也会刷新新旧调用目标的交叉引用。若修改涉及多条指令或改变了指令边界，请调用 `extractor.cache.invalidate()`。
+
 ## 3.11 读懂并诊断一个 `Unknown` 结果
 
 ```python
-if not arg.raw_value.is_known:
-    print(arg.raw_value.reason, arg.raw_value.detail)
+from idanalysister import MemoryRef, Unknown
+
+value = arg.raw_value
+while isinstance(value, MemoryRef):
+    value = value.value
+if isinstance(value, Unknown):
+    print(value.reason, value.detail)
 ```
 
 | `UnknownReason` | 含义 | 该怎么办 |

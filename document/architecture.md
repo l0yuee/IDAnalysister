@@ -291,9 +291,10 @@ outdated value:
   loaded from such a global are followed on the same basis.
 - A register subtracted from the stack pointer (`sub esp, eax`) is taken to
   hold a size, so the stack pointer moves down.
-- A write to only the first bytes of an argument slot (`mov dword ptr
-  [rsp+20h], 5`) is taken to be the whole argument, the rest being padding,
-  unless the rest was written for the same call.
+- For arguments of **unknown width**, a write to only the first bytes of an
+  argument slot (`mov dword ptr [rsp+20h], 5`) is taken to be the whole
+  argument. The remaining bytes count as padding unless another write
+  supplies them for the same call.
 
 ## 7. Forward resolution — intra-function value tracking (3.3)
 

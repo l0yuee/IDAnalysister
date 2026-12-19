@@ -74,7 +74,7 @@ class FrameModel:
         self.sp_reg = port.stack_pointer_reg()
         self.fp_reg = port.frame_pointer_reg()
         self.positions = StackPositions(port, cache, registry, cfg, func_ea)
-        #: False if the function was too long to scan. Every answer is then
+        #: False if the scan failed or exceeded its budget. Every answer is then
         #: the cautious one.
         self.complete = self.positions.complete
         self._taken: list[_TakenAddress] = []
@@ -143,6 +143,20 @@ class FrameModel:
                 continue
             copies_fp = self._copies_register(instr, self.fp_reg)
             if not (instr.takes_address or copies_fp or self._copies_register(instr, self.sp_reg)):
+                # A pointer adjusted in place can now name a different
+                # variable, even below the address originally taken by lea.
+                for op in instr.operands:
+                    if (
+                        op.kind is OperandKind.REG
+                        and op.reg not in (self.sp_reg, self.fp_reg)
+                        and instr.is_written(op.number)
+                        and instr.is_read(op.number)
+                    ):
+                        address = self.positions.assigned_address(op.reg, block_start, instr.ea)
+                        if address is not None:
+                            self._record_range(
+                                instr, block_start, address.space, address.offset, unbounded=not address.exact
+                            )
                 continue
             destination = next(
                 (op.reg for op in instr.operands if op.kind is OperandKind.REG and instr.is_written(op.number)), None
@@ -160,13 +174,18 @@ class FrameModel:
         operand = next((op for op in instr.operands if op.is_memory), None) if instr.takes_address else None
         if operand is not None:
             reg, disp = operand.reg, operand.disp
+            # In [ecx+esi], either operand can hold a pointer to a local.
+            if operand.has_index and self.positions.address_in(reg, instr.ea) is None:
+                if operand.index_reg == self.fp_reg or self.positions.address_in(operand.index_reg, instr.ea):
+                    reg = operand.index_reg
         else:
             # `mov rdi, rsp` is the short form of `lea rdi, [rsp+0]`, and
             # `push ebp` passes whatever local `ebp` points to.
             reg, disp = (self.fp_reg if copies_fp else self.sp_reg), 0
         location = self.locate(reg, disp, instr.ea)
         address = self.positions.address_in(reg, instr.ea)
-        if address is not None and address.is_anywhere and (location is not None or disp < 0):
+        indexed = operand is not None and operand.has_index
+        if address is not None and not address.exact and (location is not None or disp < 0 or indexed):
             # A pointer into the stack, and no telling where. (For a general
             # register pointing upward from there, what was recorded when it
             # was set covers it.)
@@ -175,16 +194,17 @@ class FrameModel:
         if location is None or (operand is None and location[0] == FRAME):
             return  # (the caller's frame pointer, being saved)
         space, low = location
-        is_local = space == FRAME or self._is_below_return_address(StackAddress(space, low))
-        if operand is not None and operand.has_index:
-            # Some element of an array, with the displacement somewhere
-            # around its start or, counting up to 0, its end.
-            low, high = -_NO_END, _NO_END
-        elif operand is None and copies_fp and (space != STACK or low == -self.port.pointer_size()):
-            # A classic frame pointer, pointing at its own saved value: this
-            # hands a nested function the whole frame.
+        # Passing the classic frame pointer hands out the whole frame.
+        whole_frame = operand is None and copies_fp and (space != STACK or low == -self.port.pointer_size())
+        self._record_range(instr, block_start, space, low, unbounded=indexed or whole_frame)
+
+    def _record_range(
+        self, instr: Instruction, block_start: int, space: str, low: int, *, unbounded: bool
+    ) -> None:
+        if unbounded:
             low, high, is_local = -_NO_END, _NO_END, False
         else:
+            is_local = space == FRAME or self._is_below_return_address(StackAddress(space, low))
             declared = self._declared_extent(space, low, instr.ea)
             if declared is not None:
                 low, high = declared

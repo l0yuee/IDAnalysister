@@ -34,10 +34,13 @@ class _CustomConvention(CallingConvention):
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
         result: list[ArgSlot] = []
+        size_by_name = getattr(port, "register_size_by_name", None)
         for index in range(num_args):
             if index in self._register_names:
-                reg = port.register_by_name(self._register_names[index])
-                result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=reg))
+                name = self._register_names[index]
+                reg = port.register_by_name(name)
+                size = size_by_name(name) if size_by_name is not None else None
+                result.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=reg, size=size))
             elif index in self._slot_specs:
                 result.append(self._slot_specs[index])
             else:

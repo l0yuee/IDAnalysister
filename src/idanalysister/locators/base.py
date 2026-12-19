@@ -171,10 +171,14 @@ class LocatorRegistry:
 
     def __init__(self):
         self._locators: list[tuple[int, Locator]] = []  # (priority, locator)
+        # Cached frame models depend on which instructions the registry
+        # recognizes as copying or computing a stack address.
+        self.generation = 0
 
     def register(self, locator: Locator, priority: int = 0) -> None:
         self._locators.append((priority, locator))
         self._locators.sort(key=lambda entry: entry[0], reverse=True)
+        self.generation += 1
 
     def match(self, instr: Instruction) -> Locator | None:
         for _priority, locator in self._locators:

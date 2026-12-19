@@ -165,6 +165,11 @@ them, each the size of a pointer. Use this for the variable part of a
 its arguments in a way none of the built-in conventions would, the
 additional ones are `Unknown`.
 
+For a declared argument, the extractor reads the width given by its type.
+For example, a one-byte stack argument uses only the first byte of its
+slot. If the type requires all eight bytes and only four are defined, the
+result is `Unknown`.
+
 You can also call inference explicitly and inspect it:
 
 ```python
@@ -193,6 +198,10 @@ convention = (
 )
 report = extractor.extract_calls(func_ea, convention=convention, num_args=4)
 ```
+
+The name passed to `.reg()` selects the register width. For example,
+`.reg(0, "cx")` reads the low 16 bits of `ecx`, and `.reg(0, "ch")` reads
+bits 8 through 15.
 
 `.stack_push(index, position)`: `position` counts from the *top* of the
 stack at call time — `0` is where the last `push` before the `call` leaves
@@ -450,6 +459,11 @@ A custom (previously-registered, see §3.5) post-processor as config:
 {"arg_types": {0: {"type": "custom", "postprocessors": [("xor_decrypt", {"key": b"\x5a", "length": 16})]}}}
 ```
 
+Use non-negative integer counts and indices. Decimal strings are accepted
+for JSON keys. Each custom slot needs exactly one location, and the
+`hex` option takes a boolean. Ambiguous locations, duplicate argument
+type indices after conversion, and invalid counts raise `ValueError`.
+
 No YAML dependency is bundled — load YAML yourself
 (`yaml.safe_load(open(path))`) and pass the resulting `dict` in; `config.schema`
 only interprets the plain Python structure, the same as if it came from
@@ -500,11 +514,25 @@ instead of searching backward for one definition. Its limit is 50
 instructions per step of `max_steps`: 10,000 by default, with code in loops
 counted each time it is simulated.
 
+Both engines also scan the function to track stack addresses. This scan
+has a separate limit of 20,000 instructions. If it stops early, queries
+that need the missing stack information return `Unknown` with the cause.
+
+After patching one instruction, call `extractor.cache.invalidate(ea)` with
+its start address. This also refreshes cross-references to both the old and
+new call targets. For changes spanning several instructions or affecting
+instruction boundaries, call `extractor.cache.invalidate()`.
+
 ## 3.11 Read and diagnose an `Unknown` result
 
 ```python
-if not arg.raw_value.is_known:
-    print(arg.raw_value.reason, arg.raw_value.detail)
+from idanalysister import MemoryRef, Unknown
+
+value = arg.raw_value
+while isinstance(value, MemoryRef):
+    value = value.value
+if isinstance(value, Unknown):
+    print(value.reason, value.detail)
 ```
 
 | `UnknownReason` | What it means | What to do |

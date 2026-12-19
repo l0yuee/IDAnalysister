@@ -1,3 +1,5 @@
+import pytest
+
 from idanalysister.config.schema import build_from_config
 from idanalysister.conventions.templates import FASTCALL
 
@@ -13,3 +15,36 @@ def test_null_means_unspecified():
     # What `convention:` with nothing after it loads as, in YAML or JSON.
     assert build_from_config({"convention": None, "num_args": 1, "arg_types": None}) == (None, 1, {})
     assert build_from_config({}) == (None, None, {})
+
+
+def test_decimal_indices_are_normalized_for_both_slots_and_types(port):
+    convention, count, types = build_from_config(
+        {
+            "convention": {"custom": [{"index": "0", "reg": "cx"}]},
+            "num_args": 1,
+            "arg_types": {"0": {"type": "integer"}},
+        }
+    )
+    assert convention.slots(count, port)[0].index == types[0].index == 0
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        {"num_args": -1},
+        {"num_args": True},
+        {"arg_types": {0.9: {"type": "integer"}}},
+        {"arg_types": {"1": {"type": "integer"}, 1: {"type": "c_string"}}},
+        {"arg_types": {"1": {"type": "integer", "hex": "false"}}},
+        {"arg_types": {"1": {"type": "wide_string", "max_len": -1}}},
+        {"arg_types": {"1": {"type": "c_string", "max_len": True}}},
+        {"convention": {"custom": None}},
+        {"convention": {"custom": [{"index": 0, "reg": ""}]}},
+        {"convention": {"custom": [{"index": 0, "reg": "cx", "stack_push": 0}]}},
+        {"convention": {"custom": [{"index": 0, "stack_push": -1}]}},
+    ],
+)
+def test_ambiguous_or_malformed_config_raises_value_error(config):
+    with pytest.raises(ValueError):
+        build_from_config(config)

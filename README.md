@@ -178,8 +178,9 @@ pytest tests/integration -m requires_ida   # requires a local IDA Pro + idalib i
 
 `tests/unit` exercises the entire analysis core against an in-memory fake
 IDA adapter. `tests/integration` runs the real adapter against small,
-hand-written NASM binaries via genuine headless IDA analysis sessions; it
-also needs `nasm` and `ld`, and a few of its tests need a Hex-Rays license
+hand-written NASM binaries in headless IDA sessions. Each session uses a
+temporary directory for its database. Building the ELF fixtures requires
+`nasm` and either `ld` or `ld.lld`. A few tests need a Hex-Rays license
 (`-m "requires_ida and not requires_hexrays"` leaves those out).
 
 ## Requirements

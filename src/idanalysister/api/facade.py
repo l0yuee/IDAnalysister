@@ -70,11 +70,10 @@ class ParamExtractor:
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
     ) -> ExtractionReport:
         resolved_convention, resolved_num_args = self._resolve_convention(func_ea, convention, num_args)
+        slots = self._argument_slots(resolved_convention, resolved_num_args)
         call_sites = []
         for call_ea in sorted(self.cache.code_refs_to(func_ea)):
-            call_sites.append(
-                self._extract_one_call_safe(call_ea, func_ea, resolved_convention, resolved_num_args, arg_types)
-            )
+            call_sites.append(self._extract_one_call_safe(call_ea, func_ea, slots, resolved_num_args, arg_types))
         return ExtractionReport(func_ea=func_ea, call_sites=tuple(call_sites))
 
     # -- 3.3: intra-function forward resolution ---------------------------------------
@@ -89,16 +88,18 @@ class ParamExtractor:
         from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP, ForwardSymbolicEngine
 
         resolved_convention, resolved_num_args = self._resolve_convention(func_ea, convention, num_args)
-        if arg_index < 0 or arg_index >= resolved_num_args:
+        if type(arg_index) is not int or arg_index < 0 or arg_index >= resolved_num_args:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="argument index out of range")
-        slots = resolved_convention.slots(resolved_num_args, self.port)
+        slots = self._argument_slots(resolved_convention, resolved_num_args)
+        if slots is None:
+            return unknown(UnknownReason.INTERNAL_ERROR)
         slot = slots[arg_index]
         initial_reg = slot.reg if slot.kind is SlotKind.REGISTER else None
         engine = ForwardSymbolicEngine(
             self.port, self.cache, self.registry, max_instructions=self.max_steps * STEPS_PER_BACKWARD_STEP
         )
         try:
-            return engine.resolve_at(func_ea, arg_index, target_ea, initial_reg)
+            return engine.resolve_at(func_ea, arg_index, target_ea, initial_reg, initial_size=slot.size or 0)
         except Exception:
             _logger.exception("Forward resolution failed for arg %d of %#x at %#x", arg_index, func_ea, target_ea)
             return unknown(UnknownReason.INTERNAL_ERROR)
@@ -107,7 +108,8 @@ class ParamExtractor:
     def _resolve_convention(
         self, func_ea: int, convention: CallingConvention | None, num_args: int | None
     ) -> tuple[CallingConvention, int]:
-        inferred = None
+        if num_args is not None and (type(num_args) is not int or num_args < 0):
+            raise ConventionError("num_args must be a non-negative integer")
         if convention is None:
             inferred = inference.infer(func_ea, self.port)
             if inferred is not None and num_args and not inferred.arg_count:
@@ -135,39 +137,48 @@ class ParamExtractor:
             )
         return by_name(name)
 
+    def _argument_slots(self, convention: CallingConvention, num_args: int) -> list[ArgSlot] | None:
+        """All call sites share one layout. Keep explicit configuration
+        errors visible, but contain unexpected extension failures."""
+        try:
+            slots = convention.slots(num_args, self.port)
+            if len(slots) != num_args or any(slot.index != i for i, slot in enumerate(slots)):
+                raise ConventionError("expected one ordered slot per argument")
+            return slots
+        except ConventionError:
+            raise
+        except Exception:
+            _logger.exception("Failed to determine argument slots")
+            return None
+
     def _extract_one_call_safe(
         self,
         call_ea: int,
         func_ea: int,
-        convention: CallingConvention,
+        slots: list[ArgSlot] | None,
         num_args: int,
         arg_types: "dict[int, ArgTypeSpec] | None",
     ) -> CallSiteResult:
-        try:
-            return self._extract_one_call(call_ea, func_ea, convention, num_args, arg_types)
-        except Exception:
-            _logger.exception("Failed to extract arguments at call site %#x", call_ea)
-            fallback_args = tuple(
-                ArgumentResult(
-                    index=i,
-                    raw_value=unknown(UnknownReason.INTERNAL_ERROR),
-                    processed_value=unknown(UnknownReason.INTERNAL_ERROR),
-                )
-                for i in range(num_args)
-            )
-            return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=fallback_args)
+        if slots is not None:
+            try:
+                return self._extract_one_call(call_ea, func_ea, slots, arg_types)
+            except Exception:
+                _logger.exception("Failed to extract arguments at call site %#x", call_ea)
+        failure = unknown(UnknownReason.INTERNAL_ERROR)
+        fallback_args = tuple(
+            ArgumentResult(index=i, raw_value=failure, processed_value=failure) for i in range(num_args)
+        )
+        return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=fallback_args)
 
     def _extract_one_call(
         self,
         call_ea: int,
         func_ea: int,
-        convention: CallingConvention,
-        num_args: int,
+        slots: list[ArgSlot],
         arg_types: "dict[int, ArgTypeSpec] | None",
     ) -> CallSiteResult:
-        slots = convention.slots(num_args, self.port)
         call = self.cache.get(call_ea)
-        is_tail_call = call is not None and not call.is_call
+        is_tail_call = None if call is None else not call.is_call
         # Resolved lazily: decompiling a function is expensive, so it only
         # happens if the raw walk actually left an argument unresolved.
         hexrays_args: dict | None = None
@@ -178,7 +189,7 @@ class ParamExtractor:
             source = "raw"
             if not raw.is_known and self._hexrays is not None:
                 if not hexrays_tried:
-                    hexrays_args = self._hexrays.resolve_call_args(call_ea, num_args)
+                    hexrays_args = self._hexrays.resolve_call_args(call_ea, len(slots))
                     hexrays_tried = True
                 fallback_value = hexrays_args.get(slot.index) if hexrays_args else None
                 if fallback_value is not None and fallback_value.is_known:
@@ -197,15 +208,16 @@ class ParamExtractor:
             )
         return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=tuple(arguments))
 
-    def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool) -> ValueLattice:
+    def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool | None) -> ValueLattice:
         # A slot describes the stack as `call` finds it. `jmp target` runs
         # with the return address already in place — on top, below the
         # first stack argument — so everything is one slot further up.
-        size = self.port.pointer_size()
         if slot.kind is SlotKind.REGISTER:
             if slot.reg is None:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved register name")
-            return self.resolver.resolve_register(slot.reg, call_ea)
+            return self.resolver.resolve_register(slot.reg, call_ea, slot.size or 0)
+        if is_tail_call is None:
+            return unknown(UnknownReason.ADAPTER_ERROR, detail="cannot determine stack layout without call opcode")
         if slot.kind is SlotKind.STACK_PUSH:
             if slot.stack_push_position is None or slot.stack_push_position < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved push position")
@@ -213,8 +225,11 @@ class ParamExtractor:
         if slot.kind is SlotKind.STACK_OFFSET:
             if slot.stack_offset is None:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved stack offset")
+            size = self.port.pointer_size()
             offset = slot.stack_offset + (size if is_tail_call else 0)
-            return self.resolver.resolve_argument_slot(offset, call_ea, max(size, slot.size or 0))
+            return self.resolver.resolve_argument_slot(
+                offset, call_ea, slot.size or size, allow_padding=not slot.size
+            )
         return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
 
 

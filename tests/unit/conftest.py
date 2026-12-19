@@ -3,16 +3,7 @@ exercised against `adapters.fake_port.FakeIdaPort`, no IDA installation
 required.
 """
 
-import sys
-from pathlib import Path
-
 import pytest
-
-# Allow running `pytest` directly against a source checkout without an
-# editable install.
-_SRC = Path(__file__).resolve().parents[2] / "src"
-if str(_SRC) not in sys.path:
-    sys.path.insert(0, str(_SRC))
 
 from idanalysister.adapters.fake_port import FakeIdaPort
 from idanalysister.adapters.x86_implicit import lowers_first_operand

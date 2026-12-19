@@ -294,6 +294,19 @@ def test_more_arguments_than_the_prototype_has(callers):
     assert [number(v) for v in values] == [1, 2, 3]
 
 
+def test_variadic_arguments_continue_after_the_fixed_parameters(callers):
+    import idc
+
+    target = function_ea("target")
+    try:
+        assert idc.SetType(target, "int __cdecl target(int a, ...);")
+        assert ParamExtractor().port.get_prototype(target).is_variadic
+        values = args_of("three_pushed", convention=None, num_args=3)
+        assert [number(v) for v in values] == [1, 2, 3]
+    finally:
+        idc.SetType(target, TARGET_TYPE)
+
+
 # -- discovery and prototypes -----------------------------------------------------------
 def test_jump_to_own_entry_is_a_loop_not_a_call_site(callers):
     report = ParamExtractor().extract_calls(function_ea("self_loop"), convention=CDECL, num_args=0)
