@@ -40,7 +40,7 @@ def settings(mode, defaults):
         fields.append(("addresses", "Target addresses (hex, comma separated)", None))
     elif mode == "call":
         fields.append(("target", "Indirect target (hex, blank for direct calls)", None))
-    elif mode == "track":
+    elif mode in ("track", "origin"):
         fields.append(("index", "Parameter index (zero based)", None))
     fields.extend(
         [
@@ -49,7 +49,16 @@ def settings(mode, defaults):
         ]
     )
     note = "Leave count blank only for Auto with a recognized prototype."
-    if mode != "track":
+    if mode in ("origin", "return"):
+        fields.extend(
+            [
+                ("depth", "Maximum depth (0 to 16)", None),
+                ("chain", "Optional caller chain (hex, comma separated)", None),
+            ]
+        )
+        note += "\nConvention and count apply to the target at the cursor."
+        note += "\nList outer call instruction addresses in order, nearest caller first."
+    elif mode not in ("track", "summary"):
         note += "\nOptional types by index, e.g. 0:c_string, 1:wide_string, 2:int, 3:hex."
         fields.append(("types", "Argument types", None))
     return _ask("Analysis settings", note, fields, defaults)
@@ -60,7 +69,13 @@ def arguments(data):
     convention = BUILTIN_TEMPLATES.get(data["abi"])
     if convention and count is None:
         raise ValueError("Enter a decimal argument count for an explicit calling convention.")
-    return dict(convention=convention, num_args=count)
+    options = dict(convention=convention, num_args=count)
+    if "depth" in data:
+        options["max_depth"] = models.number(data["depth"])
+        if data["chain"]:
+            # Unlike a list of batch targets, a chain can revisit the same site.
+            options["caller_chain"] = tuple(models.parse_address(ea) for ea in data["chain"].split(","))
+    return options
 
 
 def filters(defaults):

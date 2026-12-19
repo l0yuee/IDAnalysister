@@ -43,6 +43,11 @@ class PrototypeConvention(CallingConvention):
     def guessed(self) -> bool:
         return self._prototype.guessed
 
+    @property
+    def prototype(self) -> FunctionPrototype:
+        """The complete declaration, including the return layout."""
+        return self._prototype
+
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
         by_index = {}
         for loc in self._prototype.arg_locations:

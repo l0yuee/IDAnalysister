@@ -7,17 +7,23 @@ from idanalysister import (
     ArgumentResult,
     ArgumentTrace,
     ArgumentTrackingResult,
+    CallRelation,
     CallSiteResult,
     Candidate,
     Concrete,
     EntrySlot,
     EvidenceStep,
     ExtractionReport,
+    FunctionSummary,
     MemoryRef,
+    OriginPath,
+    OriginResult,
+    OriginStep,
     Symbolic,
     TrackedLocation,
     Unknown,
     UnknownReason,
+    ValueRelation,
 )
 from idanalysister.api.results import BatchFailure, BatchReport
 from idanalysister.core.values import MutatedRegion
@@ -156,3 +162,53 @@ def test_cancelled_summary_includes_errors():
     summary = models.summary(BatchReport((), failed, cancelled=True))
     assert "Failed targets · 9" in summary and "0x0 · missing convention" in summary
     assert "Cancelled" in summary and "Export" in summary
+
+
+def test_function_summary_distinguishes_missing_slots_effects_and_calls():
+    missing = Unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "no prototype")
+    first = ValueRelation(Symbolic("arg0"), 2, arg_index=0)
+    result = FunctionSummary(
+        10,
+        (EntrySlot(0, 1, None, 2), None, EntrySlot(2, None, 8, 4)),
+        (
+            CallRelation(12, 20, (ValueRelation(Concrete(5), 4), first)),
+            CallRelation(13, None, (), failure=missing),
+        ),
+        first,
+        return_sites=(14, 18),
+        modified_arguments=(2,),
+        unknown_effects=True,
+    )
+    rows = list(models.function_summary(result, lambda reg, size: {(1, 2): "cx"}[reg, size]))
+    assert [r.text for r in rows if r.kind == "Entry"] == [
+        "arg0 in cx (2 B)",
+        "arg1 · unknown location",
+        "arg2 in SP+0x8 (4 B)",
+    ]
+    assert [r.ea for r in rows if r.kind == "Exit"] == [14, 18]
+    assert models.Detail(12, "Forward", "entry arg0 → target arg1") in rows
+    assert models.Detail(12, "Target arg0", "0x5") in rows
+    assert models.Detail(20, "Target", "0x14") in rows
+    assert models.Detail(10, "Observed write", "To or through arg2") in rows
+    assert any(r.kind == "Effects" for r in rows)
+    assert models.Detail(13, "Unavailable", models.display(missing)) in rows
+    failed = FunctionSummary(10, (), (), first, failure=missing, layout_failure=missing)
+    assert [r.kind for r in models.function_summary(failed, None)] == ["Failed", "Layout"]
+
+
+def test_origin_rows_show_each_source_and_keep_incomplete_values_visible():
+    failure = Unknown(UnknownReason.LOOP_NON_CONVERGENT)
+    start = OriginStep(10, 8, 20, 0, Symbolic("ret(0x9)"), 0)
+    bound = OriginStep(9, 8, 30, None, Symbolic("arg0"), 1, tail_call=True)
+    source = OriginStep(9, 8, 30, 0, Concrete(42), 1, tail_call=True)
+    one = OriginPath(Concrete(42), (start, bound, source))
+    two = OriginPath(failure, (start, OriginStep(14, None, None, 0, failure, 1)))
+    result = OriginResult(10, 0, failure, (one, two), complete=False, truncated=False)
+    rows = list(models.origins(result))
+    assert rows[0] == models.Detail(10, "Argument 0", "LOOP_NON_CONVERGENT")
+    assert "Incomplete" in rows[1].text
+    assert models.Detail(9, "Path 1", "0x2a") in rows
+    assert models.Detail(9, "Path 1 · depth 1", "tail jump 0x8 → 0x1e · return = arg0") in rows
+    assert models.Detail(14, "Path 2", "LOOP_NON_CONVERGENT") in rows
+    empty = OriginResult(10, None, failure, (), complete=False, truncated=False)
+    assert [row.kind for row in models.origins(empty)] == ["Return", "Coverage"]

@@ -2,13 +2,39 @@
 
 # idanalysister
 
-`idanalysister` 是一个运行在 IDA Pro（IDAPython）中的 Python 框架。它可以**定位已知调用点并提取调用参数**，也可以**查询参数在函数内部指定指令处的值**。框架仅使用 IDA 公开的 API。无法确定的参数值会附带失败原因，无效调用地址和配置错误会引发明确的异常。
+`idanalysister` 是运行在 IDA Pro（IDAPython）中的 Python 框架。它可以定位调用点、提取实参、跟踪参数在函数内的变化，并沿直接调用追溯参数和返回值的来源。框架仅使用 IDA 公开的 API。无法确定的值会附带诊断信息，配置错误会引发明确的异常。
 
 完整设计说明见 [`document/architecture.md`](document/architecture.md)（英文），逐场景使用指南见
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 0.4.0 新功能
+## 0.5.0 新功能
+
+现在可以生成函数摘要、识别简单包装函数和尾跳转，并跨函数追溯实参和返回值。以下 x86 fastcall 示例中，两个调用者分别向包装函数传入 41 和 72。包装函数的第一条指令调用 `leaf(x)`，后者返回 `x + 1`。请将示例地址和函数签名替换为当前数据库中的实际值。
+
+```python
+from idanalysister import FASTCALL, FunctionSpec, ParamExtractor
+
+wrapper, leaf = 0x402000, 0x403000
+inner_call, left_call = 0x402000, 0x401005
+specs = {ea: FunctionSpec(FASTCALL, 1, 4) for ea in (wrapper, leaf)}
+
+with ParamExtractor() as extractor:
+    summary = extractor.summarize_function(wrapper, signatures=specs)
+    origin = extractor.trace_origin(inner_call, 0, max_depth=3, signatures=specs)
+    left = extractor.trace_origin(inner_call, 0, caller_chain=(left_call,), signatures=specs)
+    returned = extractor.trace_return(left_call, signatures=specs)
+
+site = summary.call(inner_call)
+print(summary.wrapper_target, site.forwarding if site else summary.failure)
+print(origin.candidates, origin.complete, origin.is_unique)
+print(left.value, returned.value)
+origin.export_json("origin.json")
+```
+
+内层调用有两个候选值。限定到左侧调用点后，可以确认该次调用传入 41，返回 42。使用候选值前请检查 `is_unique`。插件也可在反汇编窗口右键执行这三项查询。详见[跨函数追溯参数和返回值](document/user_manual.zh-CN.md#316-跨函数追溯参数和返回值)。
+
+## 0.4.0 批量分析
 
 现在可以批量分析多个函数，按调用者或参数分组，筛选后导出 CSV、离线 HTML 或 JSON。以下示例使用两个各有两个参数的 x86 cdecl 函数。请替换为当前数据库中的函数入口地址。HTML 仅列出至少有一个未知值的调用点。
 
@@ -91,6 +117,7 @@ src/idanalysister/
   typespec/       把一条后处理链绑定到某个参数序号
   config/         从一个纯 dict（用于声明式/JSON 配置）构建以上所有对象
   adapters/       IDA 分析接口、IDB 变更通知和模拟适配器
+  interproc/      函数摘要和有限深度的参数、返回值追溯
   ui/             可选的 IDA 原生表单、列表和菜单
 ```
 

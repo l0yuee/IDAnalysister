@@ -1,5 +1,4 @@
-"""idanalysister — declarative argument extraction and intra-function value
-resolution framework for IDA Pro.
+"""idanalysister — argument extraction and bounded value tracing for IDA Pro.
 
 The only symbols most users need are re-exported here; internal modules
 (`core`, `locators`, `adapters`, ...) are implementation detail and may change
@@ -25,10 +24,20 @@ from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown, ValueLattice
+from idanalysister.interproc.models import CallRelation, FunctionSpec, FunctionSummary, Transform, ValueRelation
+from idanalysister.interproc.origins import OriginPath, OriginResult, OriginStep
 from idanalysister.typespec.argtype import ArgTypeSpec
 
 __all__ = [
     "ParamExtractor",
+    "FunctionSpec",
+    "FunctionSummary",
+    "CallRelation",
+    "ValueRelation",
+    "Transform",
+    "OriginPath",
+    "OriginResult",
+    "OriginStep",
     "BatchTarget",
     "BatchJob",
     "BatchProgress",

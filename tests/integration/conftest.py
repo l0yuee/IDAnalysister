@@ -27,6 +27,8 @@ _FIXTURES = {
     "forward32": ("elf32", "elf_i386"),
     "tracking32": ("elf32", "elf_i386"),
     "tracking64": ("elf64", "elf_x86_64"),
+    "interproc32": ("elf32", "elf_i386"),
+    "interproc64": ("elf64", "elf_x86_64"),
     "callsites64": ("elf64", "elf_x86_64"),
     "shellcode32": ("bin", None),
 }
@@ -105,6 +107,16 @@ def symbol_ea(name: str) -> int:
     ea = ida_name.get_name_ea(ida_idaapi.BADADDR, name)
     assert ea != ida_idaapi.BADADDR, f"symbol {name!r} not found"
     return ea
+
+
+def transfer_sites(caller: str, callee: str) -> tuple[int, ...]:
+    """Direct call and tail-jump heads between two functions in a test IDB."""
+    import idautils
+
+    body = set(idautils.FuncItems(function_ea(caller)))
+    sites = body.intersection(idautils.CodeRefsTo(function_ea(callee), 0))
+    assert sites, f"expected a transfer from {caller} to {callee}"
+    return tuple(sorted(sites))
 
 
 def sites_in(report, caller: str) -> list:

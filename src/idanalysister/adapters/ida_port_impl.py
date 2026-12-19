@@ -288,7 +288,7 @@ class IdaPortImpl(IdaPort):
             size = arg.type.get_size()
             if size == ida_typeinf.BADSIZE:
                 size = None
-            if loc.is_reg1():
+            if loc.is_reg1() and not loc.regoff():
                 reg = loc.reg1()
                 locations.append(
                     ArgLocation(
@@ -319,13 +319,37 @@ class IdaPortImpl(IdaPort):
                     index,
                 )
 
+        width, is_void = (None, False) if guessed else self._scalar_return_info(details)
         return FunctionPrototype(
             calling_convention=cc_name,
             arg_locations=tuple(locations),
             is_variadic=is_variadic,
             arg_count=len(details),
             guessed=guessed,
+            return_size=width,
+            returns_void=is_void,
         )
+
+    @_safe(default=(0, False))
+    def _scalar_return_info(self, details) -> tuple[int, bool]:
+        """Only the low part of EAX/RAX. Never treat a void function as an identity."""
+        result = details.rettype
+        if result.is_void():
+            return 0, True
+        if not (result.is_integral() or result.is_ptr() or result.is_enum()):
+            return 0, False
+        if not details.retloc.is_reg1() or details.retloc.regoff():
+            return 0, False
+        width = result.get_size()
+        if width not in (1, 2, 4, 8) or width > self.pointer_size():
+            return 0, False
+        view = self.register_view(details.retloc.reg1(), width)
+        if (
+            view is None or view.parent != self.return_value_reg() or view.bit_offset
+            or view.bit_size != 8 * width
+        ):
+            return 0, False
+        return width, False
 
     @_safe(default=None)
     def default_convention(self) -> str | None:

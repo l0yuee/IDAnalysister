@@ -48,6 +48,11 @@ class FunctionPrototype:
     arg_count: int | None = None
     #: True only if the adapter synthesized the prototype via guess_tinfo.
     guessed: bool = False
+    #: Scalar return bytes in the ABI result register. None means unspecified.
+    #: Zero means void or an unsupported result (e.g. a register pair).
+    return_size: int | None = None
+    #: Only a confirmed void return may discard an inner call's result.
+    returns_void: bool = False
 
     def __post_init__(self):
         if self.arg_count is None:

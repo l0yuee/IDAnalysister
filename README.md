@@ -2,22 +2,50 @@
 
 # idanalysister
 
-A declarative, interface-based Python framework that runs inside IDA Pro
-(IDAPython) to automate two of the most repetitive tasks in reverse
-engineering: **finding known call sites of a function and extracting the
-actual values passed as arguments**, and **resolving what an argument's
-value has become at an arbitrary point inside a function body** (e.g.
-after a decryption loop). It is built strictly on IDA's public `ida_*`
-APIs and small, independently extensible components. Unresolved arguments
-carry a reason. Invalid call sites and configuration errors raise explicit
-exceptions.
+A Python framework for IDA Pro (IDAPython). Find call sites, extract
+arguments, follow their values within a function and trace scalar values
+across direct calls. It uses public `ida_*` APIs. Unresolved values carry
+diagnostics, and invalid query options raise explicit exceptions.
 
 See [`document/architecture.md`](document/architecture.md) for the full
 design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 0.4.0
+## New in 0.5.0
+
+Summarize a function, recognize simple wrappers and tail jumps, and trace
+arguments or return values across direct calls. In this x86 fastcall example,
+two callers pass 41 and 72 to a wrapper. Its first instruction calls
+`leaf(x)`, which returns `x + 1`. Replace the sample addresses and signatures
+with those from your database.
+
+```python
+from idanalysister import FASTCALL, FunctionSpec, ParamExtractor
+
+wrapper, leaf = 0x402000, 0x403000
+inner_call, left_call = 0x402000, 0x401005
+specs = {ea: FunctionSpec(FASTCALL, 1, 4) for ea in (wrapper, leaf)}
+
+with ParamExtractor() as extractor:
+    summary = extractor.summarize_function(wrapper, signatures=specs)
+    origin = extractor.trace_origin(inner_call, 0, max_depth=3, signatures=specs)
+    left = extractor.trace_origin(inner_call, 0, caller_chain=(left_call,), signatures=specs)
+    returned = extractor.trace_return(left_call, signatures=specs)
+
+site = summary.call(inner_call)
+print(summary.wrapper_target, site.forwarding if site else summary.failure)
+print(origin.candidates, origin.complete, origin.is_unique)
+print(left.value, returned.value)
+origin.export_json("origin.json")
+```
+
+The inner argument has two candidates. The selected caller passes 41
+and receives 42. Check `is_unique` before treating any candidate as the
+answer. The native plugin offers the same three queries from the
+disassembly view. See [scoping, limits and diagnostics](document/user_manual.md#316-tracing-values-across-functions).
+
+## Batch analysis in 0.4.0
 
 Analyze multiple functions, group calls by caller or argument, and export a
 selection to CSV, offline HTML or JSON. This x86 example uses two cdecl
@@ -173,6 +201,7 @@ src/idanalysister/
   typespec/       binds a post-processor chain to an argument index
   config/         builds all of the above from a plain dict (for declarative/JSON config)
   adapters/       IDA analysis APIs, IDB notifications and test doubles
+  interproc/      function summaries and bounded argument and return tracing
   ui/             optional native IDA forms, tables and actions
 ```
 

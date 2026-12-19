@@ -185,6 +185,69 @@ def tracking(result, reg_name):
         yield Detail(ea, "Last use" if result.last_use == ea else "Possible last use", address(ea))
 
 
+def _count(items, noun):
+    return f"{len(items)} {noun}{'' if len(items) == 1 else 's'}"
+
+
+def function_summary(result, reg_name):
+    """Keep call, target and exit addresses independently navigable."""
+    ea = result.func_ea
+    if result.failure:
+        yield Detail(ea, "Failed", display(result.failure))
+    if result.layout_failure:
+        yield Detail(ea, "Layout", display(result.layout_failure))
+    if result.failure:
+        return
+    yield Detail(ea, "Function", f"{_count(result.calls, 'call')} · {_count(result.return_sites, 'exit')}")
+    if result.is_wrapper:
+        yield Detail(result.wrapper_target, "Wrapper target", address(result.wrapper_target))
+    for i, slot in enumerate(result.entries):
+        if slot is None:
+            yield Detail(ea, "Entry", f"arg{i} · unknown location")
+        else:
+            where = reg_name(slot.reg, slot.size) if slot.reg is not None else f"SP{slot.stack_offset:+#x}"
+            yield Detail(ea, "Entry", f"arg{i} in {where} ({slot.size} B)")
+    yield Detail(ea, "Return", display(result.return_value.value))
+    for site in result.return_sites:
+        yield Detail(site, "Exit", address(site))
+    for index in result.modified_arguments:
+        yield Detail(ea, "Observed write", f"To or through arg{index}")
+    if result.unknown_effects:
+        yield Detail(ea, "Effects", "Additional effects are possible.")
+    for call in result.calls:
+        target = address(call.target_ea) or "unknown target"
+        yield Detail(call.call_ea, "Tail jump" if call.is_tail else "Call", target)
+        if call.target_ea is not None:
+            yield Detail(call.target_ea, "Target", target)
+        if call.failure:
+            yield Detail(call.call_ea, "Unavailable", display(call.failure))
+        for i, argument in enumerate(call.arguments):
+            if argument.is_forwarded:
+                yield Detail(call.call_ea, "Forward", f"entry arg{argument.arg_index} → target arg{i}")
+            else:
+                yield Detail(call.call_ea, f"Target arg{i}", display(argument.value))
+
+
+def origins(result):
+    """Path values include all substitutions. Steps retain their local values."""
+    label = "Return" if result.arg_index is None else f"Argument {result.arg_index}"
+    yield Detail(result.call_ea, label, display(result.value))
+    status = "Complete" if result.complete else "Incomplete"
+    if result.truncated:
+        status += " · truncated"
+    counts = f"{_count(result.paths, 'path')} · {_count(result.candidates, 'known value')}"
+    yield Detail(None, "Coverage", f"{status} · {counts}")
+    for i, path in enumerate(result.paths, 1):
+        source = path.steps[-1].call_ea if path.steps else result.call_ea
+        yield Detail(source, f"Path {i}", display(path.value))
+        for step in path.steps:
+            transfer = "tail jump" if step.tail_call else "call"
+            parameter = "return" if step.arg_index is None else f"arg{step.arg_index}"
+            edge = f"{address(step.caller_ea) or '?'} → {address(step.func_ea) or '?'}"
+            text = f"{transfer} {edge} · {parameter} = {display(step.value)}"
+            yield Detail(step.call_ea, f"Path {i} · depth {step.depth}", text)
+
+
 def summary(report):
     stats = report.statistics()
     lines = [

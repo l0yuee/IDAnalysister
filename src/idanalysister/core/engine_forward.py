@@ -39,6 +39,7 @@ architecture notes for why that is a deliberate boundary, not an oversight.
 from __future__ import annotations
 
 import heapq
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from idanalysister.core.bitslice import int_of
@@ -83,6 +84,11 @@ def _defines_forward_semantics(locator) -> bool:
 
 
 class ForwardSymbolicEngine:
+    # Legacy single-argument walks may use relative frame cells in
+    # prologue-free fragments. Whole-function summaries require a proven
+    # stack address even when the frame register has no other known value.
+    _require_verified_frame = False
+
     def __init__(
         self,
         port: "IdaPort",
@@ -138,6 +144,7 @@ class ForwardSymbolicEngine:
             self._history = None
         if isinstance(result, Unknown):
             return result
+        assert result is not None  # a target was requested
         if history is not None:
             history.finish(cfg, entry_block, target_block, target_ea, result, self._frame.complete)
         value = (result.get_register(initial_reg, size) if initial_reg is not None
@@ -149,23 +156,29 @@ class ForwardSymbolicEngine:
         self,
         cfg: CfgModel,
         entry_block: BasicBlockInfo,
-        target_block: BasicBlockInfo,
+        target_block: BasicBlockInfo | None,
         target_ea: int,
         initial_state: AbstractState,
         func_ea: int,
-    ) -> AbstractState | Unknown:
+    ) -> AbstractState | Unknown | None:
         """The state just before the target, once every path has contributed.
-        A snapshot from an unfinished walk cannot safely be reported."""
+        A snapshot from an unfinished walk cannot safely be reported.
+        With no target, visit all reachable blocks for a function summary
+        and return None on convergence."""
         by_start = {b.start_ea: b for b in cfg.blocks}
         order = cfg.reverse_postorder(entry_block)
-        on_the_way = self._blocks_before(cfg, target_block)
-        target_state: AbstractState | Unknown = unknown(
-            UnknownReason.NO_DEFINITION_FOUND, detail="target block never reached in forward walk"
-        )
+        on_the_way = self._blocks_before(cfg, target_block) if target_block is not None else set(order)
+        target_state = None
+        if target_block is not None:
+            target_state = unknown(
+                UnknownReason.NO_DEFINITION_FOUND, detail="target block never reached in forward walk"
+            )
         # Reverse reachability follows predecessor lists. A missing edge
         # there can silently discard a reachable definition on another arm.
         for start in order:
             block = by_start[start]
+            if target_block is None and any(s not in by_start for s in block.succ_starts):
+                return unknown(UnknownReason.INDIRECT_CONTROL_FLOW, detail=f"unknown successor at {start:#x}")
             if any(s in on_the_way and start not in by_start[s].pred_starts for s in block.succ_starts):
                 return unknown(UnknownReason.INDIRECT_CONTROL_FLOW, detail=f"missing successor edge from {start:#x}")
         for start in on_the_way:
@@ -295,6 +308,14 @@ class ForwardSymbolicEngine:
             budget["instr"] += 1
             if budget["instr"] > self.max_instructions:
                 return state, unknown(UnknownReason.BUDGET_EXCEEDED, detail="forward walk exceeded its instruction limit")
+            if instr.mnem == "pop":
+                dst = instr.operand(0)
+                if dst and dst.is_memory and dst.reg == self.port.stack_pointer_reg():
+                    # A POP targeting [SP+disp] computes its destination
+                    # after advancing SP. Frame positions are pre-instruction.
+                    if dst.dtype_size not in (2, self.port.pointer_size()) or len(instr.operands) != 1:
+                        return state, unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "unsupported stack POP")
+                    instr = replace(instr, operands=(replace(dst, disp=dst.disp + dst.dtype_size),))
             if self._history is not None:
                 self._history.reads(instr, state, self._frame)
             try:
@@ -457,6 +478,18 @@ class ForwardSymbolicEngine:
         frame = self._frame_for(func_ea)
         location = frame.locate(op.reg, op.disp, instr.ea)
         if location is not None and not op.has_index and not instr.is_repeated:
+            if location[0] == FRAME and (
+                self._require_verified_frame or not isinstance(state.get_register(op.reg), Unknown)
+            ):
+                # EBP/RBP can hold an argument pointer or another non-stack
+                # value. A write through it can alias an exposed local, and
+                # a later store or call can change the pointed-to memory.
+                self._forget_space(FRAME, state)
+                if frame.frame_pointer_may_point_into_stack(instr.ea):
+                    self._forget_overlapping(None, state, func_ea)
+                else:
+                    self._forget_exposed_cells(instr, state, func_ea, max(0, -op.disp))
+                return
             self._store_at(instr, location, op.dtype_size or self.port.pointer_size(), value, state, func_ea, op.number)
             return
         if any(

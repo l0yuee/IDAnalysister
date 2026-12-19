@@ -29,8 +29,13 @@ from idanalysister.core.values import (
     ValueKind,
     ValueLattice,
 )
+from idanalysister.interproc.models import CallRelation, FunctionSummary, Transform, ValueRelation
+from idanalysister.interproc.origins import OriginPath, OriginResult, OriginStep
 
-_Result = ExtractionReport | BatchReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
+_Result = (
+    ExtractionReport | BatchReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
+    | FunctionSummary | CallRelation | ValueRelation | OriginResult | OriginPath | OriginStep
+)
 _MAX_SAFE_INTEGER = (1 << 53) - 1
 _MAX_DEREFERENCES = 64
 
@@ -176,6 +181,100 @@ def _access(event: ArgumentAccess) -> dict:
     }
 
 
+def _flag(value: bool) -> bool:
+    if type(value) is not bool:
+        raise TypeError("expected a boolean flag")
+    return value
+
+
+def _transform(op: Transform) -> dict:
+    if type(op) is not Transform or type(op.operand) is not int:
+        raise TypeError("expected an integer scalar transformation")
+    operand = op.operand if abs(op.operand) <= _MAX_SAFE_INTEGER else hex(op.operand)
+    return {"operation": _text(op.operation), "size": _count(op.size), "operand": operand}
+
+
+def _failure(value: Unknown | None) -> dict | None:
+    if value is not None and type(value) is not Unknown:
+        raise TypeError("expected an Unknown diagnostic")
+    return None if value is None else _value(value)
+
+
+def _entry(entry: EntrySlot | None) -> dict | None:
+    if entry is None:
+        return None
+    if type(entry) is not EntrySlot:
+        raise TypeError("expected an EntrySlot")
+    return {"index": _count(entry.index), **_slot(entry)}
+
+
+def _interprocedural(result: _Result) -> dict:
+    if type(result) is FunctionSummary:
+        return {
+            "type": "FunctionSummary",
+            "func_ea": _address(result.func_ea),
+            "entries": [_entry(slot) for slot in result.entries],
+            "calls": [_result(call, CallRelation) for call in result.calls],
+            "return_value": _result(result.return_value, ValueRelation),
+            "return_sites": [_address(ea) for ea in result.return_sites],
+            "modified_arguments": [_count(i) for i in result.modified_arguments],
+            "unknown_effects": _flag(result.unknown_effects),
+            "is_wrapper": result.is_wrapper,
+            "wrapper_target": None if result.wrapper_target is None else _address(result.wrapper_target),
+            "failure": _failure(result.failure),
+            "layout_failure": _failure(result.layout_failure),
+        }
+    if type(result) is CallRelation:
+        return {
+            "type": "CallRelation",
+            "call_ea": _address(result.call_ea),
+            "target_ea": None if result.target_ea is None else _address(result.target_ea),
+            "arguments": [_result(arg, ValueRelation) for arg in result.arguments],
+            "is_tail": _flag(result.is_tail),
+            "failure": _failure(result.failure),
+        }
+    if type(result) is ValueRelation:
+        return {
+            "type": "ValueRelation",
+            "value": _value(result.value),
+            "size": _count(result.size),
+            "arg_index": None if result.arg_index is None else _count(result.arg_index),
+            "return_call_ea": None if result.return_call_ea is None else _address(result.return_call_ea),
+            "source_size": None if result.source_size is None else _count(result.source_size),
+            "transforms": [_transform(op) for op in result.transforms],
+        }
+    if type(result) is OriginResult:
+        return {
+            "type": "OriginResult",
+            "call_ea": _address(result.call_ea),
+            "arg_index": None if result.arg_index is None else _count(result.arg_index),
+            "value": _value(result.value),
+            "paths": [_result(path, OriginPath) for path in result.paths],
+            "complete": _flag(result.complete),
+            "truncated": _flag(result.truncated),
+            "is_unique": _flag(result.is_unique),
+            "candidates": [_value(v) for v in result.candidates],
+        }
+    if type(result) is OriginPath:
+        return {
+            "type": "OriginPath",
+            "value": _value(result.value),
+            "steps": [_result(step, OriginStep) for step in result.steps],
+        }
+    if type(result) is OriginStep:
+        return {
+            "type": "OriginStep",
+            "call_ea": _address(result.call_ea),
+            "caller_ea": None if result.caller_ea is None else _address(result.caller_ea),
+            "func_ea": None if result.func_ea is None else _address(result.func_ea),
+            "arg_index": None if result.arg_index is None else _count(result.arg_index),
+            "value": _value(result.value),
+            "depth": _count(result.depth),
+            "tail_call": _flag(result.tail_call),
+        }
+    raise TypeError("expected a public analysis result")
+
+
 def _result(result: _Result, expected: type | None = None) -> dict:
     if expected is not None and type(result) is not expected:
         raise TypeError("unexpected result type in report")
@@ -240,7 +339,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             "cancelled": result.cancelled,
             "complete": result.complete,
         }
-    raise TypeError("expected an ExtractionReport, BatchReport, CallSiteResult, ArgumentResult or ArgumentTrackingResult")
+    return _interprocedural(result)
 
 
 def to_dict(result: _Result) -> dict:

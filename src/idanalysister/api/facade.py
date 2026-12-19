@@ -16,7 +16,7 @@ registering a custom locator on one session cannot affect another (see
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -34,6 +34,9 @@ from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.tracking import TrackingHistory
 from idanalysister.core.values import Unknown, ValueLattice, unknown
 from idanalysister.errors import ConventionError
+from idanalysister.interproc import queries
+from idanalysister.interproc.models import FunctionSpec, FunctionSummary
+from idanalysister.interproc.origins import OriginResult
 from idanalysister.locators.base import LocatorRegistry, default_registry
 from idanalysister.logging_ import get_logger
 from idanalysister.postproc.base import PostProcessorChain
@@ -311,6 +314,36 @@ class ParamExtractor:
             definitions=history.definitions, uses=history.uses, last_uses=history.last_uses,
             last_use=history.last_use, stack_complete=history.stack_complete,
         )
+
+    # -- Bounded interprocedural queries --------------------------------------------------
+    def summarize_function(
+        self, func_ea: int, convention: CallingConvention | None = None, num_args: int | None = None, *,
+        return_size: int | None = None, signatures: Mapping[int, FunctionSpec] | None = None,
+    ) -> FunctionSummary:
+        """Report local input, forwarding, write and return relationships."""
+        return queries.summarize(self, func_ea, convention, num_args, return_size, signatures)
+
+    def trace_origin(
+        self, call_ea: int, arg_index: int, max_depth: int = 3, *,
+        convention: CallingConvention | None = None, num_args: int | None = None,
+        signatures: Mapping[int, FunctionSpec] | None = None, max_paths: int = 64,
+        caller_chain: Sequence[int] | None = None, max_functions: int = 128,
+    ) -> OriginResult:
+        """Trace one argument through direct callers and bound return values."""
+        if arg_index is None:
+            raise ValueError("arg_index must be an integer")
+        return queries.origin(self, call_ea, arg_index, max_depth, convention, num_args, None,
+                              signatures, max_paths, caller_chain, max_functions)
+
+    def trace_return(
+        self, call_ea: int, max_depth: int = 3, *,
+        convention: CallingConvention | None = None, num_args: int | None = None,
+        return_size: int | None = None, signatures: Mapping[int, FunctionSpec] | None = None,
+        max_paths: int = 64, caller_chain: Sequence[int] | None = None, max_functions: int = 128,
+    ) -> OriginResult:
+        """Resolve a scalar return under the bindings of this particular call."""
+        return queries.origin(self, call_ea, None, max_depth, convention, num_args, return_size,
+                              signatures, max_paths, caller_chain, max_functions)
 
     # -- internals ------------------------------------------------------------------------
     def _transfer_at(self, ea: int) -> Instruction | None:

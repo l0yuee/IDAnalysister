@@ -24,6 +24,7 @@
    - [3.13 跟踪参数副本与派生值](#313-跟踪参数副本与派生值)
    - [3.14 批量分析与报告](#314-批量分析与报告)
    - [3.15 IDA 原生插件](#315-ida-原生插件)
+   - [3.16 跨函数追溯参数和返回值](#316-跨函数追溯参数和返回值)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -61,6 +62,7 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —— 对应需求文档 3.3：解析某个参数在 `func_ea` 函数体内某一具体位置处的值。
 - `entry_layout(func_ea, convention=None, num_args=None)` 查询函数入口的寄存器视图和栈偏移。
 - `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` 返回副本、派生值和访问记录，见 §3.13。
+- `summarize_function`、`trace_origin` 和 `trace_return` 分别用于生成函数摘要、追溯实参来源和查询特定调用的返回值，见 §3.16。
 
 **每一个被解析出的值**都是以下五种形态之一（定义在 `idanalysister.core.values` 中），你会一直用类型判断来处理它们：
 
@@ -638,6 +640,71 @@ print(partial.cancelled, partial.complete, partial.call_count)
 
 批量任务通过 IDA 主线程计时器分步执行，进度框可取消。检测到 IDB 变更后，插件会阻止跳转、导出和沿用旧地址重跑。导出时还会检查目标路径，防止覆盖当前 IDB 或输入文件。请按新地址重新运行。关闭数据库会释放会话、计时器和窗口。
 
+## 3.16 跨函数追溯参数和返回值
+
+### 先确定要回答的问题
+
+| 查询 | 传入的地址 | 结果 |
+|---|---|---|
+| `summarize_function(func_ea)` | 函数入口 | `FunctionSummary`，描述入口参数、内部调用、返回值和可能的写入 |
+| `trace_origin(call_ea, arg_index, max_depth=3)` | 直接调用或尾跳转指令 | `OriginResult`，追溯该次调用的一个实参，序号从 0 开始 |
+| `trace_return(call_ea, max_depth=3)` | 直接调用或尾跳转指令 | `OriginResult`，追溯这次调用返回的标量值 |
+
+这三项查询按需执行，原有的提取、跟踪和批量接口保持原来的分析范围。地址使用指令起始地址。请先核对函数边界、原型和调用指令。使用插件时，在函数内右键选择 **Summarize this function**，或在调用点选择 **Trace argument origin**、**Trace return value**。选择自动推断，或填写调用约定和参数数量。深度按十进制填写，可选调用链由逗号分隔的十六进制调用指令地址组成，顺序从近到远。双击带地址的行可跳转。在对应窗口右键用 **Export summary JSON**、**Export origin JSON** 或 **Export return JSON** 保存独立快照。
+
+### 两个调用者共用一个包装函数
+
+假设有两个 x86 fastcall 调用点。左侧 `0x401005` 调用 `wrapper(41)`，右侧 `0x401105` 调用 `wrapper(72)`。`wrapper` 的第一条指令就在入口 `0x402000`，它直接调用 `leaf(x)` 并返回其结果。`leaf` 位于 `0x403000`，返回 `x + 1`。请根据当前数据库替换地址和原型，选择可写的导出目录。
+
+```python
+from idanalysister import FASTCALL, FunctionSpec, ParamExtractor
+
+wrapper, leaf = 0x402000, 0x403000
+inner_call, left_call = 0x402000, 0x401005
+specs = {ea: FunctionSpec(FASTCALL, 1, 4) for ea in (wrapper, leaf)}
+
+with ParamExtractor() as extractor:
+    summary = extractor.summarize_function(wrapper, signatures=specs)
+    origin = extractor.trace_origin(inner_call, 0, max_depth=3, signatures=specs)
+    left = extractor.trace_origin(inner_call, 0, caller_chain=(left_call,), signatures=specs)
+    returned = extractor.trace_return(left_call, signatures=specs)
+
+site = summary.call(inner_call)
+print(summary.wrapper_target, site.forwarding if site else summary.failure)
+print(origin.candidates, origin.complete, origin.is_unique)
+print(left.value, returned.value)
+origin.export_json("origin.json")
+```
+
+- `summary.wrapper_target` 指向 `leaf`。`site.forwarding == ((0, 0),)` 表示入口参数 0 原样传给目标参数 0。调序、重复传入和固定常量可以同时出现。用 `site.argument(i)` 查看目标参数，常量存放在关系的 `value` 中。
+- `origin.candidates` 包含 41 和 72。两个上下文均可解析，因此 `complete=True`。两者不一致，故 `is_unique=False`，汇总值为 `Unknown(DIVERGENT_PATHS)`。
+- `caller_chain=(left_call,)` 将内层查询限定到左侧调用点，得到 41。查询左侧调用的返回值会自动绑定到同一次调用，得到 42。右侧的 72 不会混入。
+
+### 签名、输入与返回关系
+
+原型可靠时可省略 `signatures`。该映射以**函数入口地址**为键，每个值为 `FunctionSpec(convention=None, num_args=None, return_size=None)`。直接传入的同名选项覆盖初始目标的相应字段。对摘要，目标是待分析函数。对两种追溯，目标是光标处调用指令的被调函数。用映射单独指定其他函数的签名。插件中的手动设置也只应用于初始目标。
+
+- 缺少原型时优先显式指定约定和数量。仅有数量时尝试数据库默认约定。无原型的初始实参查询可以用 `arg_index + 1` 作为参数数量下界，其他层不会继承这一假设。每个函数最多 256 个参数，`ParamExtractor(max_arguments=...)` 可进一步收紧限制。64 位数据库请按 ABI 选择 `MS_X64` 或 `SYSV_X64`。
+- 两种返回宽度设置途径是 `FunctionSpec.return_size` 和摘要或返回查询的 `return_size=`。单位为字节，支持 1、2、4、8，且不超过机器字长。0 表示 `void`。缺少显式或已声明的返回类型时，假设整数返回寄存器的宽度为机器字长。请核实 IDA 猜测的原型，必要时补充签名。浮点、分散在多个寄存器中的返回值和已知的 `void` 均无法得到标量答案。
+- `summary.entries` 按参数序号排列，无法确定的入口为 `None`。`calls` 列出可达调用，`is_tail` 标记尾跳转。`return_sites` 列出出口，`return_value` 合并各出口的关系。依赖入口的关系带 `arg_index`，依赖先前调用结果的关系带 `return_call_ea`。`transforms` 按顺序记录位截取、符号扩展、零扩展和常量加减。`apply(Concrete(41))` 可代入已知值，运算按位宽回绕。
+- `modified_arguments` 记录观察到的入口栈槽写入和通过参数派生地址的写入。重新使用参数寄存器不代表修改了调用者的数据。`unknown_effects=True` 提示包括其他调用在内的副作用尚未穷尽。`is_wrapper` 标识可识别的简单包装模式或纯跳转，不能据此断言没有副作用。
+- `failure` 表示整个摘要失败。`layout_failure` 表示缺少可靠入口布局，此时独立常量可能仍可用。各调用也有自己的 `failure`。分析期间检测到数据库或定位器注册表变更时，丢弃本次结果并返回 `ANALYSIS_CHANGED`，请重新执行查询。
+
+### 限制范围并检查证据
+
+两种追溯接受以下限制。无效的选项会引发 `ValueError` 或 `TypeError`。
+
+| 选项 | 默认值 | 范围及语义 |
+|---|---|---|
+| `max_depth` | 3 | 0–16。读取当前实参从 0 开始，进入被调函数查询返回值或向外查找一层调用者各消耗 1。回到已绑定调用点代入实参不额外计费 |
+| `max_paths` | 64 | 1–4096。最多保留的调用上下文路径数 |
+| `max_functions` | 128 | 1–1024。单次查询最多生成的函数摘要数 |
+| `caller_chain` | `None` | 最多 16 个外层调用指令地址组成的列表或元组，从当前函数的直接调用者开始。逐条校验，超出指定前缀后继续按引用查找 |
+
+沿 `result.paths` 查看每个上下文的最终 `value`。其中的 `steps` 从查询点指向来源，每一步的 `value` 均为代入前的局部值，`arg_index=None` 表示返回值。结果对象及其中的关系、路径和步骤均可用 `to_dict()`、`to_json()`、`export_json(path)` 保存，沿用版本 1 的 JSON 格式。地址采用十六进制字符串。
+
+`complete` 只覆盖选定范围内可验证的直接调用，受 IDB 交叉引用和原型质量影响。间接调用、递归依赖、无法确定的内存影响或不支持的表达式可能使结果不完整。深度、路径、函数或内部工作量超限会返回 `BUDGET_EXCEEDED` 并设置 `truncated=True`。已完成路径的候选值可供复核，即使只剩一个也应先检查 `is_unique`。
+
 ## 4. 逐模块参考
 
 绝大多数用户只需要用到 `api`、`conventions`、`typespec`、`postproc` 和 `config`。其余部分（`core`、`locators`、`adapters`）在你需要扩展框架或调试其行为时才会用到。
@@ -646,6 +713,7 @@ print(partial.cancelled, partial.complete, partial.call_count)
 
 - **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls`、`extract_batch`、`start_batch`、`entry_layout`、`track_argument` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
 - **`api.batch`**、**`api.analysis`** 和 **`api.exports`** 分别提供批量任务、报告查询和导出功能，见 §3.14。**`ui`** 提供可选原生插件，见 §3.15。
+- **`interproc`** 提供 §3.16 的签名配置和关系模型。通过 `ParamExtractor.summarize_function`、`trace_origin` 和 `trace_return` 查询，从包顶层导入 `FunctionSpec`、`FunctionSummary`、`CallRelation`、`ValueRelation`、`Transform`、`OriginResult`、`OriginPath` 和 `OriginStep`。
 - **`core.tracking`** 记录 `TrackedLocation` 和 `ArgumentAccess`，用于构造 §3.13 中的 `ArgumentTrackingResult`。
 - **`core.evidence`** 提供 `EvidenceStep`、`Candidate` 和冻结的 `ArgumentTrace`。查询结果属性和 JSON 格式见 §3.12。
 - **`api.results`** —— `CallSiteResult`（一个调用点：`.call_ea`、`.func_ea`、`.arguments`、`.argument(index)`）、`ArgumentResult`（一个参数：`.index`、`.raw_value`、`.processed_value`、`.label`、`.source`、`.is_known`）、`ExtractionReport`（`.func_ea`、`.call_sites`、`.call_count`）。

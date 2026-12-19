@@ -28,6 +28,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.13 Track argument copies and derived values](#313-track-argument-copies-and-derived-values)
    - [3.14 Batch analysis and reports](#314-batch-analysis-and-reports)
    - [3.15 Native IDA plugin](#315-native-ida-plugin)
+   - [3.16 Tracing values across functions](#316-tracing-values-across-functions)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -74,6 +75,7 @@ instruction cache, a locator registry) and provides these queries.
   `func_ea`'s body.
 - `entry_layout(func_ea, convention=None, num_args=None)` shows the incoming register views and stack offsets.
 - `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` reports copies, derived values and observed accesses (§3.13).
+- `summarize_function`, `trace_origin` and `trace_return` report local relations, argument origins and per-call returns (§3.16).
 
 **Every resolved value** is one of five shapes
 (`idanalysister.core.values`), and you'll pattern-match on these constantly:
@@ -789,6 +791,73 @@ Check coverage and filters before interpreting a diff. Cancellation and failed t
 
 Batches advance on a main-thread timer with a cancellable progress window. After a detected IDB change, the plugin blocks jumps, exports and reuse of stale addresses. It also checks export destinations against the active IDB and input file. Run a new analysis using current addresses. Closing the database releases the session, timer and windows.
 
+## 3.16 Tracing values across functions
+
+### Choose the query
+
+| Query | Address | Result |
+|---|---|---|
+| `summarize_function(func_ea)` | Function entry | A `FunctionSummary` describing inputs, calls, return and observed writes |
+| `trace_origin(call_ea, arg_index, max_depth=3)` | Direct call or tail jump | An `OriginResult` for one actual argument, indexed from zero |
+| `trace_return(call_ea, max_depth=3)` | Direct call or tail jump | An `OriginResult` for the scalar returned by this invocation |
+
+These queries run on demand. Existing extraction, tracking and batch jobs keep their scope. Use instruction start addresses. Check function boundaries, prototypes and transfers in the disassembly first.
+
+In the plugin, right-click inside a function for **Summarize this function**. At a call site choose **Trace argument origin** or **Trace return value**. Use automatic inference or enter the convention and argument count. Enter depth in decimal and an optional comma-separated list of hexadecimal caller instruction addresses, nearest first. Double-click an address row to jump. The windows offer **Export summary JSON**, **Export origin JSON** and **Export return JSON** respectively.
+
+### Two callers share a wrapper
+
+In this x86 fastcall example the call at `0x401005` invokes `wrapper(41)` and the one at `0x401105` invokes `wrapper(72)`. The wrapper's first instruction, at its entry `0x402000`, calls `leaf(x)` and the wrapper returns that result. The leaf at `0x403000` returns `x + 1`. Replace the addresses and signatures with your own and choose a writable export directory.
+
+```python
+from idanalysister import FASTCALL, FunctionSpec, ParamExtractor
+
+wrapper, leaf = 0x402000, 0x403000
+inner_call, left_call = 0x402000, 0x401005
+specs = {ea: FunctionSpec(FASTCALL, 1, 4) for ea in (wrapper, leaf)}
+
+with ParamExtractor() as extractor:
+    summary = extractor.summarize_function(wrapper, signatures=specs)
+    origin = extractor.trace_origin(inner_call, 0, max_depth=3, signatures=specs)
+    left = extractor.trace_origin(inner_call, 0, caller_chain=(left_call,), signatures=specs)
+    returned = extractor.trace_return(left_call, signatures=specs)
+
+site = summary.call(inner_call)
+print(summary.wrapper_target, site.forwarding if site else summary.failure)
+print(origin.candidates, origin.complete, origin.is_unique)
+print(left.value, returned.value)
+origin.export_json("origin.json")
+```
+
+- `summary.wrapper_target` points to the leaf. The pair in `site.forwarding == ((0, 0),)` maps input 0 to destination argument 0 unchanged. A call can reorder or repeat arguments and supply constants. Read a destination with `site.argument(i)` and check the relation's `value` for a constant.
+- `origin.candidates` contains 41 and 72. Both contexts resolve, so `complete=True`. The values disagree, giving `is_unique=False` and a combined value of `Unknown(DIVERGENT_PATHS)`.
+- `caller_chain=(left_call,)` restricts the inner query to the first caller, producing 41. Asking for the return at that outer call automatically binds the same invocation and gives 42. The other caller's 72 stays out of this result.
+
+### Signatures and relations
+
+Omit `signatures` when prototypes are reliable. Otherwise map **function entry addresses** to `FunctionSpec(convention=None, num_args=None, return_size=None)`. Direct options override the corresponding fields for the initial target. For a summary this is the function being summarized. For both traces it is the callee at the cursor. Set other functions' contracts separately in the mapping. Manual settings in the plugin also apply only to the initial target.
+
+- If a prototype is missing, supply a convention and count. With only a count the analysis tries the database default. An initial argument query without a prototype can use `arg_index + 1` as a lower bound for the count. No other function inherits that bound. Each function supports up to 256 arguments. A smaller `ParamExtractor(max_arguments=...)` further restricts this. Choose `MS_X64` or `SYSV_X64` according to the 64-bit ABI.
+- Set `FunctionSpec.return_size` or pass `return_size=` to a summary or return query. Supported widths are 1, 2, 4 and 8 bytes up to the machine word size. Zero declares `void`. Without an explicit width or declared return type, the analysis assumes a machine-word integer register result. Check IDA's guesses and supply signatures where needed. Known void, floating-point and multi-register returns cannot yield a scalar answer.
+- `summary.entries` lists locations by index, with `None` for an unavailable entry. `calls` lists reachable calls and `is_tail` marks tail jumps. `return_sites` lists exits and `return_value` merges the exit relations. A relation can refer to an input through `arg_index` or to an earlier call through `return_call_ea`. Its ordered `transforms` describe bit slices, sign or zero extension and constant adjustments. Substitute a known input with `apply(Concrete(41))`. Arithmetic wraps at the specified width.
+- `modified_arguments` lists observed writes to entry stack slots or through addresses derived from inputs. Reusing a parameter register alone does not modify the caller's data. `unknown_effects=True` flags possible additional effects, including calls. `is_wrapper` recognizes simple forwarding patterns and jump thunks. It gives no guarantee of purity.
+- `failure` marks a failed walk. `layout_failure` marks an unavailable entry layout, which may still allow independent constants. Each call can also carry its own `failure`. A detected database or locator registry change during analysis discards the result with `ANALYSIS_CHANGED`. Rerun the query.
+
+### Limit scope and read the evidence
+
+Both traces accept these controls. Invalid options raise `ValueError` or `TypeError`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `max_depth` | 3 | 0–16. Reading the current argument starts at zero. Entering a callee for its return or expanding one caller costs one. Substitution at an already bound call costs nothing extra |
+| `max_paths` | 64 | 1–4096 retained calling contexts |
+| `max_functions` | 128 | 1–1024 function summaries per query |
+| `caller_chain` | `None` | A list or tuple of up to 16 enclosing call instruction addresses, starting with the immediate caller of the current function. Each edge is checked. Automatic reference lookup resumes beyond this prefix |
+
+Read `result.paths` for each context's final `value`. Its `steps` run from the query toward the source. Each step shows the local value before substitution, with `arg_index=None` for a return. Results, relations, paths and steps support `to_dict()`, `to_json()` and `export_json(path)` using JSON schema version 1. Addresses are hexadecimal strings.
+
+`complete` covers the verified direct calls in scope and depends on the quality of IDB references and prototypes. Indirect calls, recursive dependencies, uncertain memory effects and unsupported expressions can leave paths unresolved. Exhausting a depth, path, function or internal work budget sets `truncated=True` and returns `BUDGET_EXCEEDED`. Completed candidates remain available for review. Check `is_unique` even when the list contains only one candidate.
+
 ## 4. Module-by-module reference
 
 Most users only ever need `api`, `conventions`, `typespec`, `postproc`,
@@ -802,6 +871,7 @@ extending the framework or debugging its behavior.
   or `resolve_argument_at`. Public
   attributes include the active `registry` and `port`.
 - **`api.batch`**, **`api.analysis`** and **`api.exports`** provide batch jobs, report queries and file exports (§3.14). The optional **`ui`** package hosts the native plugin (§3.15).
+- **`interproc`** provides the signatures and relations in §3.16. Use `ParamExtractor.summarize_function`, `trace_origin` and `trace_return`. Import `FunctionSpec`, `FunctionSummary`, `CallRelation`, `ValueRelation`, `Transform`, `OriginResult`, `OriginPath` and `OriginStep` from the package root.
 - **`core.tracking`** records `TrackedLocation` and `ArgumentAccess` events
   for the public `ArgumentTrackingResult` in §3.13.
 - **`core.evidence`** provides `EvidenceStep`, `Candidate` and the frozen

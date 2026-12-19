@@ -115,10 +115,10 @@ def test_plugin_entry_and_native_form_compilation(database, monkeypatch):
     # Let IDA compile each real form. Stop before the modal UI call.
     opened = []
     monkeypatch.setattr(ida_kernwin.Form, "Execute", lambda form: opened.append(form) or 0)
-    for mode in ("call", "function", "batch", "track"):
+    for mode in ("call", "function", "batch", "track", "summary", "origin", "return"):
         assert dialogs.settings(mode, {}) is None
     assert dialogs.filters({}) is None
-    assert len(opened) == 5
+    assert len(opened) == 8
 
 
 def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
@@ -134,6 +134,10 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     monkeypatch.setattr(ida_kernwin.Form, "Execute", lambda form: 1)
     defaults = {"abi": "cdecl", "count": "2", "types": "0:int", "addresses": hex(target)}
     assert dialogs.settings("batch", defaults) == defaults
+    abi = {"abi": "cdecl", "count": "2"}
+    origin = {**abi, "depth": "4", "chain": hex(caller)}
+    for mode, fields in (("summary", abi), ("return", origin), ("origin", dict(origin, index="1"))):
+        assert dialogs.settings(mode, fields) == fields
     _, options = dialogs.filters({"caller_ea": hex(caller)})
     assert options == {"caller_ea": caller}
     report = ex.extract_calls(target, CDECL, 2, trace=True).filter(**options)

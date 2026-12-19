@@ -83,6 +83,11 @@ class FrameModel:
         self.positions.release()
 
     # -- queries --------------------------------------------------------------------
+    @property
+    def taken_count(self) -> int:
+        """Number of address-taking sites that a stack alias query may inspect."""
+        return len(self._taken)
+
     def locate(self, reg: int | None, disp: int, ea: int) -> tuple[str, int] | None:
         """The stack cell `[reg+disp]` names at `ea`, as `(space, offset)`.
 

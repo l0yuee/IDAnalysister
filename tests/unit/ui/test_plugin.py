@@ -15,7 +15,7 @@ import pytest
 import idanalysister.ui as package
 from idanalysister import ParamExtractor
 from idanalysister.adapters.fake_port import FakeIdaPort
-from idanalysister.core.ida_types import BasicBlockInfo
+from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 
 
@@ -182,7 +182,10 @@ def app(runtime):
 
 def test_popup_only_in_disassembly_and_lifecycle(runtime, app):
     _, ui = runtime
-    assert len(app.actions) == 6
+    assert set(app.actions) == {
+        f"idanalysister:{key}"
+        for key in ("call", "function", "batch", "track", "summary", "origin", "return", "last", "export")
+    }
     app.hooks.finish_populating_widget_popup(0, "popup")
     ui.attach_action_to_popup.assert_not_called()
     app.hooks.finish_populating_widget_popup(1, "popup")
@@ -194,7 +197,7 @@ def test_popup_only_in_disassembly_and_lifecycle(runtime, app):
     assert handler.activate(NS(cur_ea=0x1005)) == 1
     assert app.report is None
     app.term()
-    assert ui.unregister_action.call_count == 6
+    assert ui.unregister_action.call_count == 9
 
 
 def test_registration_collision_does_not_remove_another_plugins_command(runtime):
@@ -556,3 +559,193 @@ def test_invalid_input_keeps_existing_report(runtime, app, data):
     app.dispatch("call", 0x1005)
     assert app.current is first
     ui.warning.assert_called_once()
+
+
+@pytest.fixture
+def forwarding(runtime, app):
+    """Both caller fixtures reach a typed cdecl thunk, then a scalar identity."""
+    module, _ = runtime
+    app.extractor = module.ParamExtractor()
+    port = app.extractor.port
+    for ea in (0x2000, 0x3000):
+        port.set_function(ea, ea + 5, (BasicBlockInfo(ea, ea + 5, (), ()),))
+        port.set_prototype(ea, FunctionPrototype("cdecl", (ArgLocation(0, False, stack_offset=0, size=4),)))
+    port.add_instructions(
+        [
+            Instruction(
+                0x2000,
+                "jmp",
+                3,
+                5,
+                (Operand(OperandKind.NEAR, 0, addr=0x3000),),
+                (False,),
+                (True,),
+                is_control_transfer=True,
+            ),
+            Instruction(
+                0x3000,
+                "mov",
+                4,
+                4,
+                (
+                    Operand(OperandKind.REG, 0, reg=port.register_by_name("eax"), dtype_size=4),
+                    Operand(OperandKind.MEM_DISPL, 1, reg=port.stack_pointer_reg(), disp=4, dtype_size=4),
+                ),
+                (True, False),
+                (False, True),
+            ),
+            Instruction(0x3004, "ret", 5, 1, is_control_transfer=True),
+        ]
+    )
+    return app
+
+
+def test_interprocedural_actions_preserve_calls_and_update_their_own_table(runtime, forwarding):
+    module, ui = runtime
+    app = forwarding
+    ui.Form.pending.extend([dict(abi="cdecl", count="1"), {}, {}, dict(chain="1105", depth="1"), {}])
+    app.dispatch("call", 0x1005)
+    report = app.current
+    app.actions["idanalysister:summary"].activate(NS(cur_ea=0x2002))
+    summary = app.tables[module._SUMMARY]
+    assert summary.OnGetLine(0)[0] == "0x2000"
+    assert any(row.kind == "Forward" for row in summary.rows)
+    summary.OnSelectLine(next(i for i, row in enumerate(summary.rows) if row.kind == "Wrapper target"))
+    ui.jumpto.assert_called_once_with(0x3000)
+    app.actions["idanalysister:origin"].activate(NS(cur_ea=0x2000))
+    origins = app.tables[module._ORIGIN]
+    assert "DIVERGENT_PATHS" in origins.OnGetLine(0)[2]
+    assert "2 paths" in origins.OnGetLine(1)[2]
+    app.dispatch("origin", 0x2000)
+    assert app.tables[module._ORIGIN] is origins and origins.OnGetLine(0)[2] == "0xb"
+    origins.OnSelectLine(origins.OnGetSize() - 1)
+    ui.jumpto.assert_called_with(0x1105)
+    app.actions["idanalysister:return"].activate(NS(cur_ea=0x1005))
+    assert app.tables[module._RETURN].OnGetLine(0) == ["0x1005", "Return", "0xa"]
+    assert origins.OnGetLine(0)[2] == "0xb" and app.current is report
+    ui.warning.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mode, title, ea, kind",
+    [
+        ("summary", "_SUMMARY", 0x2000, "FunctionSummary"),
+        ("origin", "_ORIGIN", 0x2000, "OriginResult"),
+        ("return", "_RETURN", 0x1105, "OriginResult"),
+    ],
+)
+def test_interprocedural_json_navigation_and_late_callbacks(
+    runtime, forwarding, tmp_path, mode, title, ea, kind
+):
+    module, ui = runtime
+    app = forwarding
+    ui.Form.pending.append(dict(abi="cdecl", count="1"))
+    app.dispatch(mode, ea)
+    table = app.tables[getattr(module, title)]
+    output = tmp_path / "snapshot.json"
+    ui.ask_file.return_value = str(output)
+    command = f"Export {mode} JSON…"
+    table.command(command)
+    data = json.loads(output.read_text(encoding="utf-8"))
+    assert data["type"] == kind and data == table.snapshot.to_dict()
+    output.write_bytes(b"protected")
+    module.ida_nalt.get_input_file_path.return_value = str(output)
+    table.command(command)
+    assert "Choose a different report file" in ui.warning.call_args.args[0]
+    assert output.read_bytes() == b"protected"
+    app.extractor.port.set_memory(0x4000, b"updated")
+    table.command(command)
+    table.OnSelectLine(0)
+    assert "Database changed" in ui.warning.call_args.args[0]
+    app.hooks.database_closed()
+    table.command(command)
+    table.OnSelectLine(0)
+    assert ui.ask_file.call_count == 2 and ui.warning.call_count == 3
+    ui.jumpto.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "invalid", [dict(index="1", count="1"), dict(index="x"), dict(depth="17"), dict(chain="1105,")]
+)
+def test_invalid_or_cancelled_origin_settings_preserve_snapshot(runtime, forwarding, invalid):
+    module, ui = runtime
+    app = forwarding
+    ui.Form.pending.extend([dict(abi="cdecl", count="1", depth="0"), invalid, None])
+    app.dispatch("origin", 0x2000)
+    table = app.tables[module._ORIGIN]
+    result = table.snapshot
+    assert "truncated" in table.OnGetLine(1)[2]
+    app.dispatch("origin", 0x2000)
+    app.dispatch("origin", 0x2000)
+    ui.warning.assert_called_once()
+    assert table.snapshot is result
+
+
+def test_interprocedural_cursor_checks_and_ordered_chain(runtime, app):
+    module, ui = runtime
+    app.dispatch("summary", 0x4000)
+    app.dispatch("origin", 0x1000)
+    app.dispatch("return", 0x1001)
+    assert ui.warning.call_count == 3 and not app.tables
+    options = module.dialogs.arguments(dict(abi="Auto", count="", depth="16", chain="2005, 0x1005,2005"))
+    assert options == dict(convention=None, num_args=None, max_depth=16, caller_chain=(0x2005, 0x1005, 0x2005))
+
+
+def test_close_during_chooser_open_cannot_publish_a_stale_snapshot(runtime, forwarding, monkeypatch):
+    _, ui = runtime
+    app = forwarding
+    ui.Form.pending.append({})
+    closed = []
+
+    def show(table):
+        app.hooks.database_closed()
+        return 0
+
+    monkeypatch.setattr(Choose, "Show", show)
+    monkeypatch.setattr(Choose, "Close", lambda table: closed.append(table))
+    app.dispatch("summary", 0x2000)
+    assert not app.tables and app.extractor is None and len(closed) == 1
+    ui.warning.assert_not_called()
+
+
+@pytest.mark.parametrize("close_database", [False, True])
+def test_close_during_json_dialog_preserves_the_destination(runtime, forwarding, tmp_path, close_database):
+    module, ui = runtime
+    app = forwarding
+    ui.Form.pending.append({})
+    app.dispatch("return", 0x1005)
+    table = app.tables[module._RETURN]
+    path = tmp_path / "keep.json"
+    path.write_bytes(b"keep")
+
+    def choose_path(*args):
+        if close_database:
+            app.hooks.database_closed()
+        else:
+            table.Close()
+        return str(path)
+
+    ui.ask_file.side_effect = choose_path
+    table.command("Export return JSON…")
+    assert path.read_bytes() == b"keep" and not app.tables
+    ui.warning.assert_not_called()
+
+
+def test_reentrant_action_cannot_replace_snapshot_during_export(runtime, forwarding, tmp_path):
+    module, ui = runtime
+    app = forwarding
+    ui.Form.pending.extend([{}, {}])
+    app.dispatch("return", 0x1005)
+    table = app.tables[module._RETURN]
+    path = tmp_path / "keep.json"
+    path.write_bytes(b"keep")
+
+    def choose_path(*args):
+        app.dispatch("return", 0x1105)
+        return str(path)
+
+    ui.ask_file.side_effect = choose_path
+    table.command("Export return JSON…")
+    assert table.snapshot.call_ea == 0x1005
+    assert json.loads(path.read_text(encoding="utf-8")) == table.snapshot.to_dict()
+    ui.warning.assert_not_called()

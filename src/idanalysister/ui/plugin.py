@@ -22,12 +22,19 @@ _ACTIONS = {
     "function": "Find callers of this function…",
     "batch": "Analyze multiple targets…",
     "track": "Track a parameter to cursor…",
+    "summary": "Summarize this function…",
+    "origin": "Trace argument origin…",
+    "return": "Trace return value…",
     "last": "Show last results",
     "export": "Export call results…",
 }
 _RESULTS = "IDAnalysister · Arguments"
 _DETAILS = "IDAnalysister · Evidence"
 _TRACKING = "IDAnalysister · Parameter tracking"
+_SUMMARY = "IDAnalysister · Function summary"
+_ORIGIN = "IDAnalysister · Argument origin"
+_RETURN = "IDAnalysister · Return value"
+_JSON_TABLES = {_TRACKING: "tracking", _SUMMARY: "summary", _ORIGIN: "origin", _RETURN: "return"}
 
 
 def _warning(exc):
@@ -88,8 +95,8 @@ class _Table(ui.Choose):
         super().__init__(title, columns)
         self.owner = owner
         self.rows = rows
-        if title == _TRACKING:
-            self.tracking_command = self.AddCommand("Export tracking JSON…")
+        if title in _JSON_TABLES:
+            self.json_command = self.AddCommand(f"Export {_JSON_TABLES[title]} JSON…")
 
     def OnGetSize(self):
         return len(self.rows)
@@ -118,11 +125,11 @@ class _Table(ui.Choose):
 
     def OnCommand(self, n, cmd_id):
         if (
-            self.title == _TRACKING
-            and self.owner.tables.get(_TRACKING) is self
-            and cmd_id == self.tracking_command
+            self.title in _JSON_TABLES
+            and self.owner.tables.get(self.title) is self
+            and cmd_id == self.json_command
         ):
-            self.owner.dispatch("tracking_json", 0, self)
+            self.owner.dispatch("snapshot_json", 0, self)
 
     def OnClose(self):
         if self.owner.tables.get(self.title) is self:
@@ -282,7 +289,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
     """One plugin session per open database, with explicit teardown."""
 
     flags = 0
-    comment = "Inspect call arguments, evidence and live parameter copies"
+    comment = "Inspect call arguments, parameter uses, function summaries and return values"
     help = "Right-click in the disassembly or in the IDAnalysister results table."
     wanted_name = "IDAnalysister"
     wanted_hotkey = ""
@@ -339,10 +346,10 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         try:
             if self.task is not None:
                 raise ValueError("Finish or cancel the current analysis first.")
-            if key in ("function", "batch", "track", "call"):
-                self.analyze(key, ea, {"index": "0"})
-            elif key == "tracking_json":
-                self.export(selected.tracking, selected.revision, tracking=True)
+            if key in ("function", "batch", "track", "call", "summary", "origin", "return"):
+                self.analyze(key, ea, {"index": "0", "depth": "3"})
+            elif key == "snapshot_json":
+                self.export(selected.snapshot, selected.revision, table=selected)
             elif self.current is None:
                 raise ValueError("Analyze a call or function first.")
             elif key == "again":
@@ -382,12 +389,16 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             self.extractor = ParamExtractor()
         extractor = self.extractor
         revision = extractor._sync_database()
-        if mode in ("function", "track"):
+        if mode in ("function", "track", "summary"):
             owner = extractor.port.get_func_start(ea)
             if owner is None:
                 raise ValueError("Place the cursor inside a function.")
             if mode == "track" and not extractor.port.is_instruction_head(ea):
                 raise ValueError("Place the cursor on an instruction.")
+        elif mode in ("origin", "return"):
+            insn = extractor._transfer_at(ea) if extractor.port.is_instruction_head(ea) else None
+            if insn is None or not (insn.is_call or insn.mnem == "jmp"):
+                raise ValueError("Place the cursor on a call or tail jump.")
         data = dialogs.settings(mode, defaults)
         if data is None or self.extractor is not extractor:
             return
@@ -400,7 +411,26 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             result = extractor.track_argument(owner, index, ea, **options)
             width = extractor.port.pointer_size()
             rows = list(models.tracking(result, lambda r: ida_idp.get_reg_name(r, width) or f"reg {r}"))
-            self._table(_TRACKING, rows, revision, tracking=result)
+            self._table(_TRACKING, rows, revision, snapshot=result)
+            return
+        if mode == "summary":
+            result = extractor.summarize_function(owner, **options)
+            self._require_current(revision)
+            rows = models.function_summary(result, lambda r, size: ida_idp.get_reg_name(r, size) or f"reg {r}")
+            self._table(_SUMMARY, list(rows), revision, snapshot=result)
+            return
+        if mode in ("origin", "return"):
+            if mode == "origin":
+                index = models.number(data["index"])
+                if options["num_args"] is not None and index >= options["num_args"]:
+                    raise ValueError("The argument index must be below the argument count.")
+                result = extractor.trace_origin(ea, index, **options)
+                title = _ORIGIN
+            else:
+                result = extractor.trace_return(ea, **options)
+                title = _RETURN
+            self._require_current(revision)
+            self._table(title, list(models.origins(result)), revision, snapshot=result)
             return
         options["arg_types"] = models.types(data["types"], options["num_args"])
         if mode == "call":
@@ -434,45 +464,54 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
     def details(self, rows):
         self._table(_DETAILS, rows, self.revision)
 
-    def _table(self, title, rows, revision, *, tracking=None):
+    def _table(self, title, rows, revision, *, snapshot=None):
         if title in self.tables:
             table = self.tables[title]
             table.rows = rows
             table.revision = revision
-            table.tracking = tracking
+            table.snapshot = snapshot
             table.Refresh()
-            table.Activate()
+            if self.tables.get(title) is table:
+                table.Activate()
         else:
             if title == _RESULTS:
                 table = _Results(self, rows)
             else:
                 table = _Table(self, title, [["Address", 16], ["Event", 22], ["Details", 84]], rows)
             table.revision = revision
-            table.tracking = tracking
+            table.snapshot = snapshot
+            extractor = self.extractor
             if table.Show() < 0:
                 raise RuntimeError(f"Could not open {title}")
+            if self.extractor is not extractor:
+                # Show can dispatch database_closed before the table is registered.
+                table.Close()
+                return
             self.tables[title] = table
 
     def _require_current(self, revision):
         if self.extractor is None or revision != self.extractor._sync_database():
             raise ValueError("Database changed. Start a new analysis from the disassembly.")
 
-    def export(self, report, revision, *, tracking=False):
+    def export(self, report, revision, *, table=None):
         self._require_current(revision)
         extractor = self.extractor
         exporters = {".json": report.export_json}
-        if tracking:
-            path = ui.ask_file(True, "*.json", "Export parameter tracking (.json)")
+        json_only = _JSON_TABLES[table.title] if table is not None else None
+        if json_only:
+            path = ui.ask_file(True, "*.json", f"Export {json_only} (.json)")
         else:
             exporters.update({".csv": report.export_csv, ".html": report.export_html})
             path = ui.ask_file(True, "*.json;*.csv;*.html", "Export current calls (.json, .csv or .html)")
         if not path or self.extractor is not extractor:
             return
+        if table is not None and self.tables.get(table.title) is not table:
+            return
         self._require_current(revision)
         export = exporters.get(Path(path).suffix.lower())
         if export is None:
-            raise ValueError("Choose a .json file." if tracking else "Choose a .json, .csv or .html file.")
+            raise ValueError("Choose a .json file." if json_only else "Choose a .json, .csv or .html file.")
         _check_destination(Path(path))
         export(path)
-        what = "parameter tracking" if tracking else f"{report.call_count} calls"
+        what = json_only or f"{report.call_count} calls"
         ui.msg(f"IDAnalysister · Exported {what}.\n")

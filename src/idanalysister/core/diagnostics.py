@@ -42,3 +42,5 @@ class UnknownReason(Enum):
     #: pointer to it ran since and may have changed it: a local whose address
     #: was taken, followed by a call.
     MUTATED_MEMORY_CONTENT = auto()
+    #: A database edit or locator replacement invalidated a multi-function query.
+    ANALYSIS_CHANGED = auto()

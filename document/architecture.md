@@ -2,10 +2,10 @@
 
 ## 1. Goal and constraints
 
-`idanalysister` extracts call-site argument values and resolves argument
-values at arbitrary points inside a function body, driven by declarative
-configuration (calling-convention templates, per-argument type hints)
-rather than per-script code. It runs inside IDAPython (IDA Pro ≥ 9.3,
+`idanalysister` extracts call-site arguments, tracks their use inside a
+function and traces scalar values across direct calls. Calling-convention
+templates, per-argument type hints and per-function signatures describe
+the relevant layouts. It runs inside IDAPython (IDA Pro ≥ 9.3,
 Python ≥ 3.13) using public IDA modules. Unresolved values carry a reason
 in `Unknown`. Invalid query inputs and export errors raise exceptions so a
 caller can correct a request or choose another destination.
@@ -27,6 +27,11 @@ adapters/x86_implicit.py     pure table of what x86 instructions change beyond t
 adapters/hexrays_backend.py  optional ida_hexrays cross-check (see §10)
 
 core/                        graphs, dataflow lattice, caching — zero ida_* imports
+interproc/queries.py         public query validation and revision checks
+interproc/session.py         per-query layouts, summaries and caller references
+interproc/models.py          immutable function, call and scalar relations
+interproc/summary.py         forward dataflow over one function
+interproc/origins.py         calling contexts and bounded scalar substitution
 locators/                    instruction-form strategies (the extension mechanism)
 conventions/                 calling-convention templates, inference, custom builder
 postproc/                    post-processor interface + built-ins + registry
@@ -377,6 +382,8 @@ register view or entry stack cell specified by `EntrySlot` (§8). Other
 locations start unknown. Only the tracking query requests a
 `TrackingHistory` from `core/tracking.py`. Keeping this history outside
 `AbstractState` prevents the event log from affecting convergence.
+Function summaries (§13) use the same fixed-point iteration with all
+known entry slots seeded at once and no observation address.
 
 ### Transfers and joins
 
@@ -626,7 +633,7 @@ file closes successfully.
 ## 12. Native IDA plugin
 
 The entry point loads `ui.plugin.AnalysisPlugin`. Disassembly actions use
-`ui.dialogs` for query options. Single-call and tracking queries run
+`ui.dialogs` for query options. Single-call, tracking and interprocedural queries run
 directly. For caller lists and multiple targets an IDA timer advances
 `BatchJob` in short intervals, checks the wait box for cancellation and
 returns control to the event loop. All database access stays on the IDA
@@ -636,12 +643,99 @@ thread.
 shows raw and processed values. Separate views link calls, candidate
 origins, evidence, reads and writes to addresses. Revision checks block
 stale jumps, exports and reruns. Comment previews leave the IDB untouched.
-Tracking results have their own JSON export. Call statistics and exports
+Tracking, function summaries, argument origins and returns each have a
+separate chooser with JSON export. Call statistics and exports
 use the plugin's current report selection. IDA's
 own quick filter affects only the visible rows. Closing the database
 stops pending work, closes tables and releases the extractor.
 
-## 13. Testing strategy
+## 13. Bounded interprocedural analysis (0.5.0)
+
+### Query lifetime and layouts
+
+`summarize_function`, `trace_origin` and `trace_return` each create an
+`AnalysisSession`. It copies the supplied mapping from function entry
+addresses to `FunctionSpec` objects and memoizes layouts, caller references
+and function summaries for that query. Explicit query options override
+the corresponding fields for the initial target only. Other functions
+keep their own signatures. Missing fields can come from IDA prototypes
+and platform defaults. A change to the analysis revision during a query
+invalidates the result with `ANALYSIS_CHANGED`.
+
+The return width is measured in bytes. An explicit width takes precedence
+over a declared prototype. Without either, the analysis assumes a
+machine-word result. Scalar returns use the low 1, 2, 4 or 8 bytes of the
+integer return register, up to the machine word size. A void declaration
+or a wider result such as x86 EDX:EAX yields `Unknown`. This prevents a
+leftover EAX value from standing in for the declared result.
+
+### Function-local facts
+
+The summary walk visits reachable blocks using the register and stack
+model from §7. It observes each outgoing argument before the call applies
+its clobbers. An incomplete argument layout cannot bound the memory
+available to the callee, so the walk drops potentially stale stack values.
+A tail jump keeps the original return address on the stack,
+so reading its outgoing stack slots skips one extra machine word. The
+walk gives each supported call result its own identity and merges return
+values across exits. A missing layout is recorded in `layout_failure`
+and may leave independent facts available. A failed walk records
+`failure` and discards unfinished observations.
+
+Each `ValueRelation` describes a local value or a dependence on one
+entry argument or one earlier call result. It records widths, slices,
+constant adjustments and extensions as structured operations.
+`ValueRelation.apply` replays them on a supplied value. Display strings
+such as `arg1` play no role in substitution.
+
+`CallRelation.forwarding` lists unchanged source and destination index
+pairs. Wrapper detection recognizes a single straight-line transfer
+with forwarded inputs or constants and a forwarded scalar result.
+A pure direct jump can identify its destination even with missing type
+information. `modified_arguments` records observed writes to incoming
+stack slots or through addresses derived from inputs. `unknown_effects`
+flags possible additional effects, including calls. These fields describe
+local observations and cannot establish purity across the call graph.
+
+### Binding one invocation
+
+`trace_origin` starts with the requested actual argument at depth zero.
+An unbound entry argument expands to direct callers verified against the
+decoded instructions. `caller_chain` can constrain that expansion to a
+sequence of call-site addresses, nearest caller first. A return dependency
+enters the callee and remembers the specific call site on the current
+path. If the callee returns an input, the trace substitutes the argument
+from that saved call site without enumerating other callers or charging
+another depth step. `trace_return` begins with such a binding at depth one.
+
+For example, the x86 fixture's `reorder(a, b)` returns
+`first_of_three(b, 53, a)`. The first argument of the inner call has
+candidates 22 and 44 across the two callers. The second argument is
+always 53 and needs no caller expansion. Tracing the return of the
+particular call `reorder(11, 22)` yields only 22. The same summary can
+serve both callers because only the path carries the binding.
+
+### Limits and interpretation
+
+By default a trace allows depth 3, 64 paths and 128 function summaries.
+The analysis also limits instruction visits, expressions, call sites,
+alias checks and reference validation. IDA may still enumerate the full
+set of references or load a complete flow chart before these checks.
+Exhausting a budget produces `BUDGET_EXCEEDED` and sets
+`truncated`. Recursion can stop a path with `LOOP_NON_CONVERGENT`.
+Indirect transfers, unsupported scalar expressions and missing caller
+information can also leave a trace incomplete.
+
+`OriginPath.steps` run from query to source. Each step records the local
+relation before substitution. `arg_index=None` denotes a return. The path
+value includes all substitutions in source-to-query order. The result
+retains distinct known `candidates` even when some paths are unresolved.
+`complete` means all paths in the selected direct-call model resolved.
+Known paths can disagree, yielding `Unknown(DIVERGENT_PATHS)` with
+`complete=True`. Only `is_unique` certifies a single known answer within
+that model.
+
+## 14. Testing strategy
 
 - **`tests/unit/`** (no IDA required) — every locator, the backward/forward
   engines' merge/widening/budget semantics, convention templates/inference/
@@ -660,6 +754,9 @@ stops pending work, closes tables and releases the extractor.
   value, next to a similar one that must keep resolving. `tracking32.asm`
   and `tracking64.asm` check entry layouts, copies, arithmetic, merged
   paths and actual use addresses at a designated observation call.
+  `interproc32.asm` and `interproc64.asm` cover wrapper calls, tail jumps,
+  scalar return widths, stack arguments, caller isolation, recursive
+  edges, query limits and edits between queries.
   `test_batch.py` checks batch exports, edits to instruction bytes and
   references, plugin loading and native form compilation. Headless tests
   cannot exercise interactive rendering. Tests marked `requires_hexrays`
