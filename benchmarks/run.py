@@ -5,6 +5,7 @@ import json
 import platform
 import sys
 import tomllib
+import tracemalloc
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -13,7 +14,15 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import idanalysister
-from idanalysister import MS_X64, CallSiteResult, Concrete, ExtractionReport, ParamExtractor, Unknown, UnknownReason
+from idanalysister import (
+    MS_X64,
+    CallSiteResult,
+    Concrete,
+    ExtractionReport,
+    ParamExtractor,
+    Unknown,
+    UnknownReason,
+)
 from idanalysister.adapters.fake_port import FakeIdaPort
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -45,7 +54,7 @@ def _mov(ea: int, value: int) -> Instruction:
 
 def _transfer(ea: int, mnem: str, target: int) -> Instruction:
     operand = Operand(OperandKind.NEAR, 0, addr=target, dtype_size=8)
-    size = 5 if mnem == "call" else 2
+    size = 5 if mnem == "call" or not -128 <= target - (ea + 2) <= 127 else 2
     return Instruction(ea, mnem, 2, size, (operand,), (False,), (True,), is_control_transfer=True)
 
 
@@ -100,7 +109,9 @@ def _check(case: str, calls: tuple[int, ...], trace: bool, result: CallSiteResul
         if case == "branch":
             if not isinstance(raw, Unknown) or raw.reason != UnknownReason.DIVERGENT_PATHS:
                 raise RuntimeError("branch: expected conflicting definitions")
-            if trace and (not arg.is_complete or {c.value for c in arg.candidates} != {Concrete(1), Concrete(2)}):
+            if trace and (
+                not arg.is_complete or {c.value for c in arg.candidates} != {Concrete(1), Concrete(2)}
+            ):
                 raise RuntimeError("branch: incorrect candidates")
         elif raw != Concrete(i):
             raise RuntimeError(f"{case}: expected {i}, got {raw!r}")
@@ -122,6 +133,37 @@ def _statistics(samples_ns: list[int], sites: int) -> dict:
     }
 
 
+def _profile(extractor, port, query, check) -> dict:
+    """One untimed query. Do not perturb a profiler that already owns tracemalloc."""
+    lookups = 0
+    before = port.decodes
+    get = extractor.cache.get
+
+    def count(ea):
+        nonlocal lookups
+        lookups += 1
+        return get(ea)
+
+    own_trace = not tracemalloc.is_tracing()
+    extractor.cache.get = count
+    try:
+        if own_trace:
+            tracemalloc.start()
+        result = query()
+        peak = tracemalloc.get_traced_memory()[1] if own_trace else None
+    finally:
+        del extractor.cache.get
+        if own_trace:
+            tracemalloc.stop()
+    check(result)
+    misses = port.decodes - before
+    return {
+        "instruction_lookups": lookups,
+        "instruction_hit_rate": (lookups - misses) / lookups if lookups else None,
+        "peak_python_bytes": peak,
+    }
+
+
 def _measure(case: str, cache: str, trace: bool, iterations: int, batch_size: int) -> dict:
     port, calls = _fixture(case, batch_size)
     extractor = ParamExtractor(port=port)
@@ -136,13 +178,14 @@ def _measure(case: str, cache: str, trace: bool, iterations: int, batch_size: in
     samples = []
     for _ in range(iterations):
         if cache == "cold":
+            extractor.close()
             extractor = ParamExtractor(port=port)
         start = perf_counter_ns()
         result = query()
         samples.append(perf_counter_ns() - start)
         _check(case, calls, trace, result)
         del result
-    return {
+    row = {
         "case": case,
         "cache": cache,
         "trace": trace,
@@ -151,6 +194,12 @@ def _measure(case: str, cache: str, trace: bool, iterations: int, batch_size: in
         "decodes_per_query": port.decodes / iterations,
         "xref_lookups_per_query": port.xrefs / iterations,
     }
+    if cache == "cold":
+        extractor.close()
+        extractor = ParamExtractor(port=port)
+    with extractor:
+        row.update(_profile(extractor, port, query, lambda result: _check(case, calls, trace, result)))
+    return row
 
 
 def benchmark(iterations: int = 100, batch_size: int = 32) -> dict:
@@ -195,14 +244,18 @@ def main(argv=None):
             "{iterations} queries per row / batch size {batch_size}"
         ).format(**report)
     )
-    print("case   cache trace  mean_ms   p50_ms   p95_ms   p99_ms    sites/s  decodes   xrefs")
+    print(
+        "case   cache trace  mean_ms   p50_ms   p95_ms   p99_ms    sites/s  decodes   xrefs     hits  peak_bytes"
+    )
     for row in report["results"]:
         print(
             (
                 "{case:6} {cache:5} {trace!s:5} {mean_ms:8.4f} {p50_ms:8.4f} {p95_ms:8.4f}"
                 " {p99_ms:8.4f} {sites_per_second:10.1f} {decodes_per_query:8.2f}"
                 " {xref_lookups_per_query:7.2f}"
-            ).format(**row)
+            ).format(**row),
+            f"{row['instruction_hit_rate']:8.1%}" if row["instruction_hit_rate"] is not None else "     n/a",
+            f"{row['peak_python_bytes']:11}" if row["peak_python_bytes"] is not None else "        n/a",
         )
 
 

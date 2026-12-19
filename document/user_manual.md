@@ -29,6 +29,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.14 Batch analysis and reports](#314-batch-analysis-and-reports)
    - [3.15 Native IDA plugin](#315-native-ida-plugin)
    - [3.16 Tracing values across functions](#316-tracing-values-across-functions)
+   - [3.17 Types and engine comparison](#317-types-and-engine-comparison)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -76,6 +77,7 @@ instruction cache, a locator registry) and provides these queries.
 - `entry_layout(func_ea, convention=None, num_args=None)` shows the incoming register views and stack offsets.
 - `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` reports copies, derived values and observed accesses (§3.13).
 - `summarize_function`, `trace_origin` and `trace_return` report local relations, argument origins and per-call returns (§3.16).
+- Use `DataType`, `ArgTypeSpec.buffer` and `engine_mode="compare"` to interpret and verify arguments (§3.17).
 
 **Every resolved value** is one of five shapes
 (`idanalysister.core.values`), and you'll pattern-match on these constantly:
@@ -858,6 +860,58 @@ Read `result.paths` for each context's final `value`. Its `steps` run from the q
 
 `complete` covers the verified direct calls in scope and depends on the quality of IDB references and prototypes. Indirect calls, recursive dependencies, uncertain memory effects and unsupported expressions can leave paths unresolved. Exhausting a depth, path, function or internal work budget sets `truncated=True` and returns `BUDGET_EXCEEDED`. Completed candidates remain available for review. Check `is_unique` even when the list contains only one candidate.
 
+## 3.17 Types and engine comparison
+
+### Read a buffer with its length
+
+In this x86 fastcall example, ECX points to bytes and EDX holds their count. Replace the example address with the address of the call in your IDB. The example writes `verified.json` in the current directory.
+
+```python
+from idanalysister import FASTCALL, ArgTypeSpec, DataType, ParamExtractor
+
+specs = {
+    0: ArgTypeSpec.buffer(0, length_from_arg=1, max_length=64),
+    1: ArgTypeSpec.typed(1, DataType.integer(4)),
+}
+with ParamExtractor(engine_mode="compare") as extractor:
+    site = extractor.extract_call(0x40100A, convention=FASTCALL, num_args=2, arg_types=specs, trace=True)
+
+arg = site.argument(0)
+print(arg.comparison.status if arg.comparison else arg.raw_value, arg.processed_value)
+site.export_json("verified.json")
+```
+
+A four-byte length preserves all four bytes, including embedded zeros. A length above 64, an unresolved pointer to nonempty data or an incomplete read leaves the interpretation unknown. The pointer remains in `raw_value`. Reads describe the IDB snapshot. Check whether the program could have changed the bytes before the call.
+
+The extractor chooses all arguments before interpreting any of them. A context-aware processor receives a `CallContext` for this call. Its `raw_values` tuple includes the selected, unprocessed inputs. Formatting the count as hexadecimal cannot change the buffer length. Legacy processors still work.
+
+- [Data types and configuration](types.md) covers signed integers, floats, enums, flags, strings, arrays, structures, pointer chains, buffers and IDA local types. A top-level structure uses an address. Specify field offsets and padding in bytes. The default limits for `ArgTypeSpec.typed` are 65,536 bytes, 1,024 elements and depth 8 per interpretation. Read a nested result with `arg.processed_value.value["samples"].value[0]` after checking its kind.
+- [Split and floating-point locations](abi.md) explains how to use a prototype, `ConventionBuilder.reg_pair`, `split` or `floating=True`. An interpretation alone cannot move an argument to XMM0. Support covers finite scalar binary32 and binary64 values and contiguous fragments up to 16 bytes. Entry tracking and interprocedural summaries exclude split and floating-point locations.
+
+### Decide which evidence to use
+
+Set `engine_mode` on `ParamExtractor`, or override it for one `extract_call`, `extract_calls`, `start_batch` or `extract_batch` operation. The default `raw` uses instructions alone. The `fallback` mode (§3.9) fills unresolved positions and marks substitutions as `hexrays_fallback`. The older `use_hexrays_fallback=True` constructor option selects that mode. Combining it with a different constructor mode raises `ValueError`.
+
+The `compare` mode requests all positions from Hex-Rays once per call site. Inspect `arg.comparison.raw` and `arg.comparison.hexrays` even with tracing off. Both precede post-processing. Comparison unwraps memory reads, keeps their addresses in the evidence, permits equal integer and pointer literals, and distinguishes positive from negative floating zero. An unavailable decompiler leaves its side unknown. Substitutions must fit the declared width and floating-point type.
+
+| `arg.comparison.status` | Selected `raw_value` | `source` |
+|---|---|---|
+| `agreement` | Both results match. Keep the instruction result. | `raw` |
+| `raw_only` | Only instructions produced a known result. | `raw` |
+| `hexrays_only` | Only the decompiler produced a known result. | `hexrays` |
+| `conflict` | Both are known and disagree. Return `Unknown(ENGINE_CONFLICT)` and skip interpretation. | `conflict` |
+| `unresolved` | Both are unknown. Keep the instruction diagnostic. | `raw` |
+
+A conflicting length cannot drive a buffer read. Agreement still depends on the prototype and the two engines' assumptions. A detected edit during extraction invalidates the comparison. Check for `ANALYSIS_CHANGED` and rerun on a stable IDB. An argument can have `comparison=None` outside compare mode or after a failed extraction.
+
+For a report, use `report.filter_conflicts(index=0)`, `report.filter(comparison="agreement")` or `report.statistics().comparisons`. Diff and deduplication retain differences in either source. JSON adds an optional `comparison` object and uses `kind` and `items` for aggregate data. CSV appends `comparison`, `instruction_value` and `hexrays_value`. HTML includes both results and status counts.
+
+In the IDA call, function or batch dialog, choose **Engine mode** and enter **Argument types** such as `0:buffer@1, 1:u32, 2:f64, 3:utf8, 4:named=Item` for a five-argument call. Signed and unsigned widths range from 8 to 128 bits in powers of two. Float choices are `f32` and `f64`. String choices include `utf8`, `utf16` and `utf32`. Open **Evidence and alternatives** for both values or use **Filter calls… → Engine comparison**.
+
+### Measure accuracy
+
+From the checkout run `python -m benchmarks.accuracy --json > baseline.json`. After a change run `python -m benchmarks.accuracy --baseline baseline.json --fail-on-regression`. Use `--suite compiled` with IDA to compare compiler configurations. The [evaluation guide](../benchmarks/README.md) defines the denominators and how to read missing builds, incorrect constants, unknowns, symbolic values and candidate coverage. These fixtures score raw integer arguments only.
+
 ## 4. Module-by-module reference
 
 Most users only ever need `api`, `conventions`, `typespec`, `postproc`,
@@ -865,6 +919,8 @@ and `config`. The rest (`core`, `locators`, `adapters`) matter when you're
 extending the framework or debugging its behavior.
 
 ### `api` — what you call
+
+- **`api.comparison`** exposes `EngineComparison` and `ComparisonStatus` through the package root. See §3.17 for selection and reporting.
 
 - **`api.facade.ParamExtractor`** — construct one per analysis session.
   Use `extract_call`, `extract_calls`, `extract_batch`, `start_batch`, `entry_layout`, `track_argument`

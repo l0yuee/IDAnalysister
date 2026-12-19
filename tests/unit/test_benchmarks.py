@@ -1,6 +1,7 @@
 """Benchmark conformance. No wall-clock thresholds."""
 
 import json
+import tracemalloc
 
 import pytest
 
@@ -34,9 +35,25 @@ def test_benchmark_json_covers_all_cases_and_cache_modes(capsys):
             cold, warm = by_cache["cold"], by_cache["warm"]
             assert cold["sites_per_query"] == warm["sites_per_query"] == (3 if case == "batch" else 1)
             assert cold["decodes_per_query"] > warm["decodes_per_query"]
+            assert 0 <= cold["instruction_hit_rate"] < warm["instruction_hit_rate"] == 1
+            assert cold["instruction_lookups"] > 0
+            if not tracemalloc.is_tracing():
+                assert warm["peak_python_bytes"] > 0
             if case == "batch":
                 assert cold["xref_lookups_per_query"] == 1
                 assert warm["xref_lookups_per_query"] == 0
+
+
+def test_memory_probe_preserves_external_tracer():
+    owned = not tracemalloc.is_tracing()
+    if owned:
+        tracemalloc.start()
+    try:
+        row = run._measure("single", "warm", False, 1, 1)
+        assert row["peak_python_bytes"] is None and tracemalloc.is_tracing()
+    finally:
+        if owned:
+            tracemalloc.stop()
 
 
 def test_table_handles_single_sample_and_single_site_batch(capsys):

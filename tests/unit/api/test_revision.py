@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from idanalysister import FASTCALL, Concrete, ParamExtractor
-from idanalysister.adapters.idb_events import subscribe
+from idanalysister.adapters.idb_events import TypeEvent, subscribe
 from idanalysister.core.insn_model import Operand, OperandKind
 
 from ..conftest import ECX, blocks, imm, insn, reg
@@ -108,7 +108,7 @@ def test_independent_subscriptions_and_close(port, monkeypatch):
     assert ref() is None and not active
 
 
-@pytest.mark.parametrize("change", [START, TARGET, None])
+@pytest.mark.parametrize("change", [START, TARGET, None, TypeEvent.LOCAL_TYPES])
 def test_only_unrelated_decompiler_type_updates_can_continue(change, monkeypatch, port):
     setup(port, 4)
     observers = []
@@ -119,8 +119,8 @@ def test_only_unrelated_decompiler_type_updates_can_continue(change, monkeypatch
         with ex._guard.decompiling(TARGET):
             observers[0](change)
         batch = job.run()
-        assert batch.complete == (change == START)
-        assert batch.cancelled == (change != START)
+        assert batch.complete == (change in (START, TypeEvent.LOCAL_TYPES))
+        assert batch.cancelled == (change not in (START, TypeEvent.LOCAL_TYPES))
         assert ex.cache.generation == 1
         observers[0](START)
         assert extract(ex) == Concrete(4) and ex.cache.generation == 2
@@ -162,9 +162,10 @@ def test_ida_hooks_never_veto_a_reference_and_release_exactly_once(monkeypatch):
     database.byte_patched(123, 0)
     database.frame_udm_changed(123, 0)
     database.function_updated(123)
+    database.local_types_changed()
     database.closebase()
     assert processor.ev_add_cref(1, 2, 3) == processor.ev_del_cref(1, 2, False) == 0
-    assert edits == [None, 123, None, None, None, None]
+    assert edits == [None, 123, None, TypeEvent.LOCAL_TYPES, None, None, None]
     detach()
     detach()
     assert released == [processor, database]

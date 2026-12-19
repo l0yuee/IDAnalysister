@@ -22,7 +22,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind, split_size
+from idanalysister.core.ida_types import ArgPart
 from idanalysister.errors import ConventionError
 
 if TYPE_CHECKING:
@@ -70,18 +71,53 @@ class ConventionBuilder:
         if entry_stack_offset is not None and (type(entry_stack_offset) is not int or entry_stack_offset < 0):
             raise ConventionError("entry_stack_offset must be a non-negative byte offset")
 
-    def reg(self, index: int, register_name: str, *, size: int | None = None) -> "ConventionBuilder":
+    @staticmethod
+    def _validate_float(size: int | None, floating: bool) -> None:
+        if type(floating) is not bool or (floating and size not in (4, 8)):
+            raise ConventionError("floating must be a boolean and floating arguments require size 4 or 8")
+
+    def split(self, index: int, *parts: ArgPart, floating: bool = False) -> "ConventionBuilder":
+        """Combine register and/or stack fragments by logical byte offset."""
+        self._validate(index, None)
+        size = split_size(parts)
+        self._validate_float(size, floating)
+        self._register_names.pop(index, None)
+        self._slot_specs[index] = ArgSlot(index, SlotKind.COMPOSITE, size=size, parts=parts, floating=floating)
+        return self
+
+    def reg_pair(
+        self, index: int, low: str, high: str, *, part_size: int = 4, floating: bool = False
+    ) -> "ConventionBuilder":
+        """A two-register value, least significant register first."""
+        return self.split(
+            index,
+            ArgPart(0, part_size, reg_name=low),
+            ArgPart(part_size, part_size, reg_name=high),
+            floating=floating,
+        )
+
+    def reg(
+        self, index: int, register_name: str, *, size: int | None = None, floating: bool = False
+    ) -> "ConventionBuilder":
         self._validate(index, size)
+        self._validate_float(size, floating)
         if not isinstance(register_name, str) or not register_name.strip():
             raise ConventionError("reg must be a register name")
-        self._slot_specs[index] = ArgSlot(index=index, kind=SlotKind.REGISTER, size=size)
+        self._slot_specs[index] = ArgSlot(index=index, kind=SlotKind.REGISTER, size=size, floating=floating)
         self._register_names[index] = register_name
         return self
 
     def stack_offset(
-        self, index: int, offset: int, *, entry_stack_offset: int | None = None, size: int | None = None
+        self,
+        index: int,
+        offset: int,
+        *,
+        entry_stack_offset: int | None = None,
+        size: int | None = None,
+        floating: bool = False,
     ) -> "ConventionBuilder":
         self._validate(index, size, entry_stack_offset)
+        self._validate_float(size, floating)
         if type(offset) is not int:
             raise ConventionError("stack_offset must be a byte offset")
         self._register_names.pop(index, None)
@@ -91,16 +127,24 @@ class ConventionBuilder:
             stack_offset=offset,
             entry_stack_offset=entry_stack_offset,
             size=size,
+            floating=floating,
         )
         return self
 
     def stack_push(
-        self, index: int, position: int, *, entry_stack_offset: int | None = None, size: int | None = None
+        self,
+        index: int,
+        position: int,
+        *,
+        entry_stack_offset: int | None = None,
+        size: int | None = None,
+        floating: bool = False,
     ) -> "ConventionBuilder":
         """`position` counts from the top of the (non-register) push
         sequence at call time: 0 = the first stack argument (the last one
         pushed, i.e. closest to the call instruction)."""
         self._validate(index, size, entry_stack_offset)
+        self._validate_float(size, floating)
         if type(position) is not int or position < 0:
             raise ConventionError("stack_push must be a non-negative position")
         self._register_names.pop(index, None)
@@ -110,6 +154,7 @@ class ConventionBuilder:
             stack_push_position=position,
             entry_stack_offset=entry_stack_offset,
             size=size,
+            floating=floating,
         )
         return self
 

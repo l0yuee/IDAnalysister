@@ -13,6 +13,7 @@ from os import PathLike
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from idanalysister.api.comparison import EngineComparison
 from idanalysister.api.results import (
     ArgumentResult, ArgumentTrackingResult, BatchFailure, BatchReport, CallSiteResult, ExtractionReport,
 )
@@ -31,6 +32,7 @@ from idanalysister.core.values import (
 )
 from idanalysister.interproc.models import CallRelation, FunctionSummary, Transform, ValueRelation
 from idanalysister.interproc.origins import OriginPath, OriginResult, OriginStep
+from idanalysister.typespec import AggregateValue
 
 _Result = (
     ExtractionReport | BatchReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
@@ -65,6 +67,8 @@ def _payload(value: Concrete):
     data = value.value
     if value.kind is ValueKind.POINTER:
         return _address(data)
+    if type(data) is AggregateValue and value.kind is ValueKind.AGGREGATE:
+        return data.to_dict()
     if type(data) is int:
         return data if abs(data) <= _MAX_SAFE_INTEGER else hex(data)
     if type(data) in (bytes, bytearray):
@@ -298,8 +302,19 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             "stack_complete": result.stack_complete,
         }
     if type(result) is ArgumentResult:
+        fields = {}
+        if result.comparison is not None:
+            pair = result.comparison
+            if type(pair) is not EngineComparison:
+                raise TypeError("expected an EngineComparison")
+            fields["comparison"] = {
+                "raw": _value(pair.raw),
+                "hexrays": _value(pair.hexrays),
+                "status": pair.status.value,
+            }
         return {
             "type": "ArgumentResult",
+            **fields,
             "index": _count(result.index),
             "raw_value": _value(result.raw_value),
             "processed_value": _value(result.processed_value),

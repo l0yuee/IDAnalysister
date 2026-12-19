@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Sequence
 
+from idanalysister.core.ida_types import ArgPart
 from idanalysister.errors import ConventionError
 
 if TYPE_CHECKING:
@@ -35,6 +36,8 @@ class SlotKind(Enum):
     #: moment of the call (written via `mov [esp+N], ...` rather than a
     #: `push`, or reported directly by IDA's type system).
     STACK_OFFSET = auto()
+    #: One scalar distributed across explicitly positioned fragments.
+    COMPOSITE = auto()
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,32 @@ class ArgSlot:
     #: For custom conventions only. Bytes above SP just inside the callee,
     #: already including any return address. None leaves the entry unknown.
     entry_stack_offset: int | None = None
+    parts: tuple[ArgPart, ...] = ()
+    floating: bool = False
+
+
+def split_size(parts: tuple[ArgPart, ...]) -> int:
+    """Reject gaps, overlaps and ambiguous locations before resolving a split."""
+    if type(parts) is not tuple or not 2 <= len(parts) <= 16 or not all(
+        isinstance(part, ArgPart) and type(part.offset) is int for part in parts
+    ):
+        raise ConventionError("split requires 2 to 16 ArgPart objects with integer offsets")
+    width = 0
+    for part in sorted(parts, key=lambda p: p.offset):
+        if part.offset != width or type(part.size) is not int or part.size not in (1, 2, 4, 8):
+            raise ConventionError("split parts must cover consecutive bytes starting at offset 0")
+        if sum(v is not None for v in (part.reg, part.stack_offset, part.reg_name)) != 1:
+            raise ConventionError("each split part requires exactly one location")
+        if part.reg is not None and (type(part.reg) is not int or not 0 <= part.reg < 1 << 32):
+            raise ConventionError("invalid register number for split part")
+        if part.reg_name is not None and (type(part.reg_name) is not str or not part.reg_name.strip()):
+            raise ConventionError("invalid register name for split part")
+        if part.stack_offset is not None and (type(part.stack_offset) is not int or part.stack_offset < 0):
+            raise ConventionError("invalid byte offset for split stack part")
+        width += part.size
+    if width > 16:
+        raise ConventionError("a split argument may occupy at most 16 bytes")
+    return width
 
 
 @dataclass(frozen=True)
@@ -66,13 +95,59 @@ class EntrySlot:
     size: int
 
 
+def _reserved_ranges(slots: Sequence[ArgSlot], port: "IdaPort", *, caller: bool):
+    """Reserve each physical fragment even when its value cannot be tracked.
+
+    Both layouts use the stack namespace above the return address. A custom
+    entry offset applies only on the callee side. Otherwise, reserve the
+    location after a near call, without seeding a symbolic value there.
+    """
+    word = port.pointer_size()
+    for index, slot in enumerate(slots):
+        if slot.kind is SlotKind.COMPOSITE:
+            if not isinstance(slot.parts, tuple) or len(slot.parts) > 16:
+                continue
+            parts = slot.parts
+        elif slot.floating and type(slot.size) is int:
+            if slot.kind is SlotKind.REGISTER:
+                parts = (ArgPart(0, slot.size, reg=slot.reg),)
+            else:
+                offset = slot.stack_offset
+                if not caller and type(slot.entry_stack_offset) is int:
+                    offset = slot.entry_stack_offset - word
+                elif slot.kind is SlotKind.STACK_PUSH and type(slot.stack_push_position) is int:
+                    offset = slot.stack_push_position * word
+                parts = (ArgPart(0, slot.size, stack_offset=offset),)
+        else:
+            continue
+        for part in parts:
+            if not isinstance(part, ArgPart) or type(part.size) is not int or part.size not in (1, 2, 4, 8):
+                continue
+            if type(part.stack_offset) is int and part.stack_offset >= 0:
+                parent, start = -1, (word + part.stack_offset) * 8
+            else:
+                reg = port.register_by_name(part.reg_name) if isinstance(part.reg_name, str) else part.reg
+                if type(reg) is not int or not 0 <= reg < 1 << 32:
+                    continue
+                view = port.register_view(reg, part.size)
+                parent, start = (reg, 0) if view is None else (view.parent, view.bit_offset)
+            yield parent, start, start + part.size * 8, index
+
+
 def validate_entry_slots(
-    entries: Sequence[EntrySlot | None], num_args: int, port: "IdaPort"
+    entries: Sequence[EntrySlot | None],
+    num_args: int,
+    port: "IdaPort",
+    *,
+    slots: Sequence[ArgSlot] = (),
+    caller: bool = False,
 ) -> list[EntrySlot | None]:
     """Check an extension's callee layout and discard ambiguous entries.
 
     A missing slot is an explicit None. Reject malformed metadata before it
-    can become a register query, stack offset or bit-mask size.
+    can become a register query, stack offset or bit-mask size. Supply the
+    original slots so untracked split or floating values still reserve
+    their storage when checking the remaining scalar entries.
     """
     if type(num_args) is not int or num_args < 0:
         raise ConventionError("num_args must be a non-negative integer")
@@ -82,7 +157,9 @@ def validate_entry_slots(
     word = port.pointer_size()
     if type(word) is not int or word not in (4, 8):
         return [None] * num_args
-    ranges = []
+    if slots and len(slots) != num_args:
+        raise ConventionError("expected one ordered slot per argument")
+    ranges = list(_reserved_ranges(slots, port, caller=caller))
     for index, entry in enumerate(entries):
         if entry is None:
             continue
@@ -157,6 +234,9 @@ class CallingConvention(ABC):
         # duck-typed convention which has no ABI translation hook.
         translate = getattr(self, "_entry_stack_offset", None)
         for slot in slots:
+            if slot.floating or slot.kind is SlotKind.COMPOSITE:
+                # Forward and interprocedural tracking only seed integer slots.
+                continue
             size = slot.size if slot.size is not None else word
             if type(size) is not int or size not in (1, 2, 4, 8):
                 continue
@@ -173,7 +253,7 @@ class CallingConvention(ABC):
                 )
                 if type(offset) is int and word <= offset and offset + size <= 1 << (8 * word):
                     entries[slot.index] = EntrySlot(slot.index, None, offset, size)
-        return validate_entry_slots(entries, num_args, port)
+        return validate_entry_slots(entries, num_args, port, slots=slots)
 
     def _entry_stack_offset(self, slot: ArgSlot, port: "IdaPort") -> int | None:
         return slot.entry_stack_offset

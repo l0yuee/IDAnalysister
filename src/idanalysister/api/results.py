@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from os import PathLike
 
 from idanalysister.api.analysis import ReportQueries
+from idanalysister.api.comparison import ComparisonStatus, EngineComparison
 from idanalysister.api.exports import ExportMixin
 from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
@@ -66,18 +67,19 @@ class ArgumentResult(_JsonResult):
     #: otherwise.
     processed_value: ValueLattice
     label: str | None = None
-    #: Which engine ultimately produced `raw_value`: `"raw"` (the default
-    #: instruction-level backward resolver) or `"hexrays_fallback"` (the
-    #: optional Hex-Rays cross-check, only ever used when the raw walk
-    #: itself returned `Unknown` and `ParamExtractor(use_hexrays_fallback=True)`
-    #: — see `adapters.hexrays_backend`). Never silently blended: a caller
-    #: can always tell which engine is responsible for a given value.
+    #: Origin of raw_value before interpretation. In compare mode a conflict
+    #: selects Unknown and keeps both originals in comparison.
     source: str = "raw"
     #: Optional evidence from the original raw pass, even if a later
     #: decompiler fallback or post-processor supplied a different answer.
     trace: ArgumentTrace | None = None
     #: The declared interpretation, independent of the value actually found.
     type_name: str | None = None
+    comparison: EngineComparison | None = None
+
+    @property
+    def has_conflict(self) -> bool:
+        return self.comparison is not None and self.comparison.status is ComparisonStatus.CONFLICT
 
     @property
     def evidence(self) -> tuple[EvidenceStep, ...]:
@@ -105,6 +107,8 @@ class ArgumentResult(_JsonResult):
     @property
     def is_unique(self) -> bool | None:
         """A single raw alternative with no missing outcomes."""
+        if self.has_conflict:
+            return False
         return self.is_complete and len(self.candidates) == 1
 
     @property

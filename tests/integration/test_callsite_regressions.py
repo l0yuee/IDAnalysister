@@ -289,7 +289,7 @@ def test_write_that_cannot_be_followed_is_not_skipped(callers, caller):
 def test_pop_into_the_stack_lands_where_the_processor_puts_it(callers):
     first, second = args_of("pop_to_stack", num_args=2)
     assert number(first) == 1
-    assert isinstance(second, Unknown), "2 is what the `pop` replaced"
+    assert number(second) == 7, "the value was popped from the previous stack top, replacing 2"
 
 
 def test_address_of_an_array_element_is_not_that_of_the_variable_at_its_displacement(callers):
@@ -372,7 +372,10 @@ def test_register_pair_is_not_reported_as_its_low_half(callers):
         assert idc.SetType(target, "int __usercall target@<eax>(__int64 a@<edx:eax>, int b@<ecx>);")
         convention_slots = ParamExtractor().port.get_prototype(target)
         assert convention_slots.arg_count == 2
-        assert [loc.index for loc in convention_slots.arg_locations] == [1]
+        assert [loc.index for loc in convention_slots.arg_locations] == [0, 1]
+        low, high = convention_slots.arg_locations[0].parts
+        assert (low.offset, high.offset) == (0, 4)
+        assert low.size == high.size == 4
     finally:
         idc.SetType(target, TARGET_TYPE)
 
@@ -383,7 +386,7 @@ def test_two_slot_stack_argument_is_not_reported_as_its_low_half(callers):
     target = function_ea("wide_target")
     assert idc.SetType(target, "int __cdecl wide_target(__int64 a, int b);")
     wide, narrow = args_of("call_wide", target="wide_target", convention=None, num_args=None)
-    assert isinstance(wide, Unknown)
+    assert number(wide) == 0x180000000
     assert number(narrow) == 3
 
 

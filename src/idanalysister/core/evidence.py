@@ -60,6 +60,8 @@ def describe(value: ValueLattice) -> str:
         return f"{value.reason.name}: {value.detail}" if value.detail else value.reason.name
     if isinstance(value, Concrete) and type(value.value) is int:
         return f"Concrete({value.value:#x})"
+    if isinstance(value, Concrete) and type(value.value) is float:
+        return f"Concrete({value.value!r})"
     return type(value).__name__
 
 

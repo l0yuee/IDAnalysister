@@ -59,14 +59,25 @@ class PrototypeConvention(CallingConvention):
         for index in range(self.arg_count):
             loc = by_index.get(index)
             if loc is None:
-                # Split over several registers or stack slots. An unresolved
-                # register slot makes it `Unknown` rather than a guess.
+                # No supported, unambiguous layout for this parameter.
                 declared.append(_nowhere(index))
+            elif loc.parts:
+                declared.append(
+                    ArgSlot(index, SlotKind.COMPOSITE, size=loc.size, parts=loc.parts, floating=loc.floating)
+                )
             elif loc.is_register:
-                declared.append(ArgSlot(index=index, kind=SlotKind.REGISTER, reg=loc.reg, size=loc.size))
+                declared.append(
+                    ArgSlot(index, SlotKind.REGISTER, reg=loc.reg, size=loc.size, floating=loc.floating)
+                )
             else:
                 declared.append(
-                    ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=loc.stack_offset, size=loc.size)
+                    ArgSlot(
+                        index,
+                        SlotKind.STACK_OFFSET,
+                        stack_offset=loc.stack_offset,
+                        size=loc.size,
+                        floating=loc.floating,
+                    )
                 )
         if num_args <= len(declared):
             return declared[:num_args]

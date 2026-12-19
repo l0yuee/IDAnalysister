@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 import idanalysister.ui as package
-from idanalysister import ParamExtractor
+from idanalysister import Concrete, DataType, ParamExtractor
 from idanalysister.adapters.fake_port import FakeIdaPort
 from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -235,6 +235,70 @@ def test_single_call_then_evidence_navigation_preview_and_abi_rerun(runtime, app
     table.Close()
     app.dispatch("last", 0)
     assert app.tables[module._RESULTS] is not table
+    ui.warning.assert_not_called()
+
+
+def test_compare_form_filter_statistics_and_conflict_evidence(runtime, app, monkeypatch):
+    from idanalysister.adapters import hexrays_backend
+
+    module, ui = runtime
+    resolver = Mock(return_value={0: Concrete(10)})
+    monkeypatch.setattr(hexrays_backend, "available", lambda: True)
+    monkeypatch.setattr(hexrays_backend, "HexraysBackend", lambda: NS(resolve_call_args=resolver))
+    app.extractor = module.ParamExtractor()
+    app.extractor.port.set_named_type("Item", DataType.struct({"id": (0, DataType.integer(1))}))
+    app.extractor.port.set_memory(10, b"\x07\x08")
+    ui.Form.pending.append(dict(abi="cdecl", count="1", types="0:named=Item", engine="compare"))
+    app.dispatch("function", 0x2000)
+    assert app.task.tick() == -1
+    ui.warning.assert_not_called()
+    table = app.tables[module._RESULTS]
+    assert table.OnGetSize() == 2
+    agreed = table.OnGetLine(0)
+    assert agreed[4:6] == ["arg0 (named) · agreement", "0xa"]
+    assert json.loads(agreed[6]) == {"kind": "struct", "items": {"id": 7}}
+    table.command("Statistics")
+    assert "Comparison · agreement · 1" in ui.info.call_args.args[0]
+    assert "Comparison · conflict · 1" in ui.info.call_args.args[0]
+    ui.Form.pending.append(dict(comparison="conflict", reason="ENGINE_CONFLICT", type_name="named"))
+    table.command("Filter calls…")
+    assert table.OnGetSize() == 1
+    conflict = table.OnGetLine(0)
+    assert conflict[0] == "0x1105" and conflict[4] == "arg0 (named) · conflict"
+    assert conflict[5] == conflict[6] and "ENGINE_CONFLICT" in conflict[5]
+    table.command("Evidence and alternatives")
+    details = app.tables[module._DETAILS]
+    evidence = [details.OnGetLine(n) for n in range(details.OnGetSize())]
+    assert ["0x1105", "Comparison", "conflict"] in evidence
+    assert ["0x1105", "Instructions", "0xb"] in evidence
+    assert ["0x1105", "Hex-Rays", "0xa"] in evidence
+    table.command("Statistics")
+    assert "Comparison · conflict · 1" in ui.info.call_args.args[0]
+    assert "agreement" not in ui.info.call_args.args[0]
+    ui.Form.pending.append(dict(comparison="agreement", reason="Any"))
+    table.command("Filter calls…")
+    assert table.OnGetSize() == 1 and table.OnGetLine(0) == agreed
+    table.command("Clear filter")
+    assert table.OnGetSize() == 2
+    assert resolver.call_count == 2
+    ui.warning.assert_not_called()
+
+
+def test_compare_single_call_without_hexrays_and_change_engine_on_rerun(runtime, app, monkeypatch):
+    from idanalysister.adapters import hexrays_backend
+
+    module, ui = runtime
+    monkeypatch.setattr(hexrays_backend, "available", lambda: False)
+    ui.Form.pending.extend([dict(abi="cdecl", count="1", types="0:u8", engine="compare"), dict(engine="raw")])
+    app.dispatch("call", 0x1005)
+    table = app.tables[module._RESULTS]
+    assert table.OnGetLine(0)[4:] == ["arg0 (integer) · raw_only", "0xa", "0xa"]
+    table.command("Evidence and alternatives")
+    evidence = app.tables[module._DETAILS]
+    assert any(row.kind == "Hex-Rays" and "unavailable" in row.text for row in evidence.rows)
+    table.command("Analyze again…")
+    assert table.OnGetLine(0)[4:] == ["arg0 (integer)", "0xa", "0xa"]
+    assert app.current.call_sites[0].argument(0).comparison is None
     ui.warning.assert_not_called()
 
 
@@ -548,7 +612,16 @@ def test_tracking_export_revalidates_path_revision_and_suffix(runtime, app, tmp_
     assert list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("data", [dict(abi="cdecl"), dict(count="-1"), dict(count="1", target="zz")])
+@pytest.mark.parametrize(
+    "data",
+    [
+        dict(abi="cdecl"),
+        dict(count="-1"),
+        dict(count="1", target="zz"),
+        dict(count="1", types="0:buffer@1"),
+        dict(count="1", types="0:named="),
+    ],
+)
 def test_invalid_input_keeps_existing_report(runtime, app, data):
     _, ui = runtime
     ui.Form.pending.append(dict(abi="cdecl", count="0"))

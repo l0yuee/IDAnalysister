@@ -12,6 +12,7 @@ from __future__ import annotations
 from idanalysister.adapters.ida_port import IdaPort
 from idanalysister.core.ida_types import BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction
+from idanalysister.typespec import DataType
 
 
 class FakeIdaPort(IdaPort):
@@ -39,6 +40,9 @@ class FakeIdaPort(IdaPort):
         "ah": 20, "ch": 21, "dh": 22, "bh": 23,
         "gs": 100,
         "fs": 101,
+        **{f"xmm{i}": 200 + i for i in range(32)},
+        **{f"ymm{i}": 240 + i for i in range(32)},
+        **{f"zmm{i}": 280 + i for i in range(32)},
     }
 
     #: Register numbers of the 8-bit views, mapped to (parent, bit offset).
@@ -51,11 +55,18 @@ class FakeIdaPort(IdaPort):
         self._revision = 0
         self._pointer_size = pointer_size
         self._registers = dict(registers) if registers is not None else dict(self.DEFAULT_REGISTERS)
+        self._vectors = {
+            reg: (self._registers.get("xmm" + name[3:], reg), {"x": 16, "y": 32, "z": 64}[name[0]])
+            for name, reg in self._registers.items()
+            if name.startswith(("xmm", "ymm", "zmm")) and name[3:].isdigit()
+        }
+        self._volatile_vectors = frozenset(parent for parent, _ in self._vectors.values())
         self._instructions: dict[int, Instruction] = {}
         self._memory: dict[int, int] = {}  # byte-addressable: addr -> 0..255
         self._func_bounds: dict[int, tuple[int, int]] = {}  # func_ea -> (start, end)
         self._blocks: dict[int, tuple[BasicBlockInfo, ...]] = {}  # func_ea -> blocks
         self._prototypes: dict[int, FunctionPrototype] = {}
+        self._named_types: dict[str, DataType] = {}
         self._sp_deltas: dict[tuple[int, int], int] = {}  # (func_ea, ea) -> delta
         self._stack_variables: dict[int, list[tuple[int, int]]] = {}  # func_ea -> [(low, high)]
         self._default_convention: str | None = None
@@ -83,6 +94,13 @@ class FakeIdaPort(IdaPort):
         self._revision += 1
         for offset, byte_value in enumerate(data):
             self._memory[addr + offset] = byte_value
+
+    def set_named_type(self, name: str, declaration: DataType) -> None:
+        self._named_types[name] = declaration
+        self._revision += 1
+
+    def get_named_type(self, name: str) -> DataType | None:
+        return self._named_types.get(name)
 
     def set_prototype(self, func_ea: int, proto: FunctionPrototype) -> None:
         self._revision += 1
@@ -227,6 +245,8 @@ class FakeIdaPort(IdaPort):
             return None
         if self.DEFAULT_REGISTERS[name] in self.SUB_REGISTERS:
             return 1
+        if name.startswith(("xmm", "ymm", "zmm")):
+            return {"x": 16, "y": 32, "z": 64}[name[0]]
         if name.startswith("e") or name.endswith("d"):
             return 4
         return 8 if name.startswith("r") else 2
@@ -237,7 +257,7 @@ class FakeIdaPort(IdaPort):
             names = ("rax", "rcx", "rdx", "r8", "r9", "r10", "r11")
             if self.default_convention() == "sysv_x64":
                 names += ("rsi", "rdi")
-        return frozenset(r for r in (self._registers.get(n) for n in names) if r is not None)
+        return self._volatile_vectors | frozenset(r for r in (self._registers.get(n) for n in names) if r is not None)
 
     def register_view(self, reg: int, size_bytes: int = 0) -> RegisterView | None:
         parent_bits = self._pointer_size * 8
@@ -250,6 +270,10 @@ class FakeIdaPort(IdaPort):
                 parent_bit_size=parent_bits,
                 write_defines_parent=False,
             )
+        if reg in self._vectors:
+            parent, width = self._vectors[reg]
+            lane = size_bytes or width
+            return RegisterView(parent, 0, lane * 8, 512, write_defines_parent=lane == 64)
         if reg not in self._registers.values():
             return None
         bit_size = size_bytes * 8 if size_bytes else parent_bits

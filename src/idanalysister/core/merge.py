@@ -9,6 +9,7 @@ honest `Unknown` for a reverse engineer.
 
 from __future__ import annotations
 
+import math
 from typing import Iterable
 
 from idanalysister.core.bitslice import read_argument_view
@@ -45,6 +46,11 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
         return b
     if isinstance(a, Concrete) and isinstance(b, Concrete):
         if a.value == b.value:
+            if type(a.value) is float or type(b.value) is float:
+                # IEEE +0 and -0 compare equal in Python, but have distinct
+                # bit patterns and remain separate argument candidates.
+                if type(a.value) is not type(b.value) or math.copysign(1, a.value) != math.copysign(1, b.value):
+                    return unknown(UnknownReason.DIVERGENT_PATHS, "different floating-point values")
             # `kind` is a formatting hint, not part of the value: `mov eax,
             # offset x` and `lea eax, x` agree. Keep the more telling one.
             return b if b.kind is ValueKind.POINTER else a

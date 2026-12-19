@@ -21,6 +21,21 @@ class BasicBlockInfo:
 
 
 @dataclass(frozen=True)
+class ArgPart:
+    """One piece of a little-endian scalar, at byte offset from its low end.
+
+    Supply exactly one location: a register number, a register name, or a
+    byte offset relative to the argument area at the call instruction.
+    """
+
+    offset: int
+    size: int
+    reg: int | None = None
+    stack_offset: int | None = None
+    reg_name: str | None = None
+
+
+@dataclass(frozen=True)
 class ArgLocation:
     """Where a single argument lives, as reported by IDA's type system
     (`ida_typeinf.func_type_data_t` / `argloc_t`)."""
@@ -31,6 +46,8 @@ class ArgLocation:
     reg_name: str | None = None
     stack_offset: int | None = None  # offset from the argument area base, if not a register
     size: int | None = None  # size of the argument in bytes, if its type has one
+    parts: tuple[ArgPart, ...] = ()
+    floating: bool = False
 
 
 @dataclass(frozen=True)
@@ -39,9 +56,8 @@ class FunctionPrototype:
     inference (`conventions.inference`)."""
 
     calling_convention: str  # "cdecl" | "stdcall" | "fastcall" | "thiscall" | "ms_x64" | "sysv_x64" | "unknown"
-    #: One entry per argument whose location a single `ArgSlot` can
-    #: describe. An argument split over several places (a register pair, a
-    #: scattered struct) has none, so this can be shorter than `arg_count`.
+    #: A split argument occupies one location with explicit parts. Unsupported
+    #: layouts are omitted, so this can be shorter than `arg_count`.
     arg_locations: tuple[ArgLocation, ...]
     is_variadic: bool = False
     #: Number of declared arguments; defaults to what `arg_locations` covers.

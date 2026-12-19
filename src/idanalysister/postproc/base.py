@@ -12,6 +12,7 @@ already-`Unknown` input short-circuits without running later steps.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from idanalysister.core.diagnostics import UnknownReason
@@ -23,6 +24,21 @@ if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
 
 _logger = get_logger("postproc.base")
+
+
+@dataclass(frozen=True)
+class CallContext:
+    """One actual argument and its siblings, captured before any processing."""
+
+    call_ea: int
+    func_ea: int
+    index: int
+    raw_values: tuple[ValueLattice, ...]
+
+    def argument(self, index: int) -> ValueLattice:
+        if type(index) is int and 0 <= index < len(self.raw_values):
+            return self.raw_values[index]
+        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "missing sibling argument")
 
 
 class PostProcessor(ABC):
@@ -38,18 +54,41 @@ class PostProcessor(ABC):
         return f"<PostProcessor {self.name}>"
 
 
+class ContextProcessor(PostProcessor):
+    """Opt into access to sibling raw values without changing legacy process()."""
+
+    def process(self, value: ValueLattice, port: IdaPort) -> ValueLattice:
+        return self.process_context(value, port, None, None)
+
+    @abstractmethod
+    def process_context(
+        self, value: ValueLattice, port: IdaPort, context: CallContext | None, recorder: TraceRecorder | None
+    ) -> ValueLattice:
+        """Context and recorder are optional for standalone chains."""
+
+
 class PostProcessorChain:
     def __init__(self, steps: list[PostProcessor] | None = None):
         self.steps: list[PostProcessor] = list(steps) if steps else []
 
-    def run(self, value: ValueLattice, port: "IdaPort", *, recorder: TraceRecorder | None = None) -> ValueLattice:
+    def run(
+        self,
+        value: ValueLattice,
+        port: IdaPort,
+        *,
+        recorder: TraceRecorder | None = None,
+        context: CallContext | None = None,
+    ) -> ValueLattice:
         current = value
         for step in self.steps:
             if not current.is_known:
                 return current
             before = current
             try:
-                current = step.process(current, port)
+                if isinstance(step, ContextProcessor):
+                    current = step.process_context(current, port, context, recorder)
+                else:
+                    current = step.process(current, port)
                 if not isinstance(current, ValueLattice):
                     raise TypeError(f"expected ValueLattice, got {type(current).__name__}")
             except Exception:

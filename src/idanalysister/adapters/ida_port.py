@@ -15,9 +15,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from idanalysister.core.ida_types import BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction
+
+if TYPE_CHECKING:
+    from idanalysister.typespec import DataType
 
 
 class IdaPort(ABC):
@@ -31,7 +35,8 @@ class IdaPort(ABC):
 
     def watch_database(self, notify: Callable[..., None]) -> Callable[[], None] | None:
         """Return an optional unsubscribe function. Call notify() on any edit,
-        or notify(ea) for type information on a data item, function or its frame."""
+        notify(ea) for type information on a data item, function or its frame,
+        or notify(TypeEvent.LOCAL_TYPES) for a local type library notification."""
         return None
 
     def clear_cached_metadata(self) -> None:
@@ -96,6 +101,10 @@ class IdaPort(ABC):
         """Read a NUL-terminated UTF-16LE string at `addr`, or `None`."""
 
     # -- calling convention / type info -------------------------------------------
+    def get_named_type(self, name: str) -> DataType | None:
+        """Optional bounded snapshot of a database type. Older adapters may omit this."""
+        return None
+
     @abstractmethod
     def get_prototype(self, func_ea: int) -> FunctionPrototype | None:
         """The recognized function prototype (calling convention + per

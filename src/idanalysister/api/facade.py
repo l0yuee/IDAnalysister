@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from idanalysister.api.batch import BatchJob, BatchProgress, BatchTarget, requests
+from idanalysister.api.comparison import EngineComparison, backend_value, check_mode
 from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, BatchReport, CallSiteResult, ExtractionReport
 from idanalysister.api.revision import RevisionGuard
 from idanalysister.conventions import inference
@@ -39,7 +40,7 @@ from idanalysister.interproc.models import FunctionSpec, FunctionSummary
 from idanalysister.interproc.origins import OriginResult
 from idanalysister.locators.base import LocatorRegistry, default_registry
 from idanalysister.logging_ import get_logger
-from idanalysister.postproc.base import PostProcessorChain
+from idanalysister.postproc.base import CallContext, PostProcessorChain
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -57,6 +58,7 @@ class _CallPlan:
     slots: list[ArgSlot] | None
     arg_types: dict[int, ArgTypeSpec] | None
     trace_origin: str | None
+    engine_mode: str
 
     def metadata(self, index: int) -> dict[str, str]:
         """Best-effort annotations even for calls where slot resolution failed."""
@@ -106,7 +108,13 @@ class ParamExtractor:
         max_candidates: int = 8,
         max_arguments: int = 65536,
         auto_invalidate: bool = True,
+        engine_mode: str | None = None,
     ):
+        if engine_mode is None:
+            engine_mode = "fallback" if use_hexrays_fallback else "raw"
+        self.engine_mode = check_mode(engine_mode)
+        if use_hexrays_fallback and engine_mode != "fallback":
+            raise ValueError("use_hexrays_fallback=True requires engine_mode='fallback'")
         if type(auto_invalidate) is not bool:
             raise ValueError("auto_invalidate must be a boolean")
         for name, limit in (("max_evidence", max_evidence), ("max_candidates", max_candidates),
@@ -122,14 +130,21 @@ class ParamExtractor:
         self.cache = InstructionCache(self.port, max_entries=cache_size)
         self._guard = RevisionGuard(self.port, self.cache, enabled=auto_invalidate)
         self.resolver = BackwardResolver(self.port, self.cache, self.registry, max_steps, max_blocks)
-        self.use_hexrays_fallback = use_hexrays_fallback
+        self.use_hexrays_fallback = engine_mode == "fallback"
         self._hexrays = None
-        if use_hexrays_fallback:
+        self._hexrays_checked = False
+        self._mode(engine_mode)
+
+    def _mode(self, mode: str | None) -> str:
+        mode = check_mode(self.engine_mode if mode is None else mode)
+        if mode != "raw" and not self._hexrays_checked:
             from idanalysister.adapters.hexrays_backend import HexraysBackend, available
 
             self._hexrays = HexraysBackend() if available() else None
+            self._hexrays_checked = True
             if self._hexrays is None:
-                _logger.info("use_hexrays_fallback requested but Hex-Rays is unavailable; raw engine only")
+                _logger.info("Hex-Rays unavailable for the requested engine mode")
+        return mode
 
     def _sync_database(self):
         return self._guard.sync(), self.registry.generation
@@ -148,18 +163,20 @@ class ParamExtractor:
     def start_batch(
         self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
         num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *, trace: bool = False,
+        engine_mode: str | None = None,
     ) -> BatchJob:
         """Create a resumable job. No target is analyzed until step() or run()."""
-        return BatchJob(self, requests(targets, convention, num_args, arg_types), trace=trace)
+        return BatchJob(self, requests(targets, convention, num_args, arg_types), trace=trace, engine_mode=engine_mode)
 
     def extract_batch(
         self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
         num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *,
         trace: bool = False, cancel: Callable[[], bool] | None = None,
         on_progress: Callable[[BatchProgress], None] | None = None,
+        engine_mode: str | None = None,
     ) -> BatchReport:
         """Analyze targets in order, isolating each target's preparation failures."""
-        job = self.start_batch(targets, convention, num_args, arg_types, trace=trace)
+        job = self.start_batch(targets, convention, num_args, arg_types, trace=trace, engine_mode=engine_mode)
         return job.run(cancel=cancel, on_progress=on_progress)
 
     # -- 3.1: call-site argument extraction ------------------------------------------
@@ -173,11 +190,12 @@ class ParamExtractor:
         trace: bool = False,
         cancel: Callable[[], bool] | None = None,
         on_progress: Callable[[BatchProgress], None] | None = None,
+        engine_mode: str | None = None,
     ) -> ExtractionReport:
         """Analyze IDA's known references, optionally recording evidence per argument."""
         _check_ea("func_ea", func_ea)
         target = BatchTarget(func_ea, convention, num_args, arg_types)
-        job = BatchJob(self, (target,), trace=trace, strict=True)
+        job = BatchJob(self, (target,), trace=trace, strict=True, engine_mode=engine_mode)
         result = job.run(cancel=cancel, on_progress=on_progress)
         return result.reports[0] if result.reports else ExtractionReport(func_ea, (), cancelled=True)
 
@@ -190,6 +208,7 @@ class ParamExtractor:
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
         *,
         trace: bool = False,
+        engine_mode: str | None = None,
     ) -> CallSiteResult:
         """Analyze one call or tail jump without enumerating other callers.
 
@@ -199,7 +218,7 @@ class ParamExtractor:
         resolution failures still return `Unknown` values.
         """
         _check_ea("call_ea", call_ea)
-        self._sync_database()
+        revision = self._sync_database()
         if func_ea is not None:
             _check_ea("func_ea", func_ea)
         call = self._transfer_at(call_ea)
@@ -219,8 +238,12 @@ class ParamExtractor:
             owner = self.port.get_func_start(func_ea)
             if call_ea == func_ea or self.port.get_func_start(call_ea) == func_ea or owner not in (None, func_ea):
                 raise ValueError("a tail jump must target another function's entry")
-        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace)
-        return self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=direct is None)
+        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace, self._mode(engine_mode))
+        result = self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=direct is None)
+        if revision != self._sync_database():
+            failure = unknown(UnknownReason.ANALYSIS_CHANGED, "analysis changed during call extraction")
+            return self._failed_call(call_ea, func_ea, plan, failure)
+        return result
 
     # -- 3.3: intra-function forward resolution ---------------------------------------
     def _entry_slots(self, convention: CallingConvention, count: int) -> tuple[EntrySlot | None, ...]:
@@ -368,6 +391,7 @@ class ParamExtractor:
         num_args: int | None,
         arg_types: dict[int, ArgTypeSpec] | None,
         trace: bool,
+        engine_mode: str,
     ) -> _CallPlan:
         if type(trace) is not bool:
             raise ValueError("trace must be a boolean")
@@ -380,7 +404,7 @@ class ParamExtractor:
                 origin = "prototype"
             else:
                 origin = "platform"
-        return _CallPlan(resolved, count, self._argument_slots(resolved, count), arg_types, origin)
+        return _CallPlan(resolved, count, self._argument_slots(resolved, count), arg_types, origin, engine_mode)
 
     def _resolve_convention(
         self, func_ea: int, convention: CallingConvention | None, num_args: int | None
@@ -426,7 +450,7 @@ class ParamExtractor:
         errors visible, but contain unexpected extension failures."""
         try:
             slots = convention.slots(num_args, self.port)
-            if len(slots) != num_args or any(slot.index != i for i, slot in enumerate(slots)):
+            if len(slots) != num_args or any(type(slot.index) is not int or slot.index != i for i, slot in enumerate(slots)):
                 raise ConventionError("expected one ordered slot per argument")
             return slots
         except ConventionError:
@@ -445,17 +469,20 @@ class ParamExtractor:
         explicit_target: bool = False,
     ) -> CallSiteResult:
         detail = "could not determine argument slots"
-        if plan.slots is not None:
+        if plan.slots is not None or plan.engine_mode == "compare":
             try:
                 return self._extract_one_call(call_ea, func_ea, plan, call, explicit_target)
             except Exception:
                 _logger.exception("Failed to extract arguments at call site %#x", call_ea)
                 detail = "call-site extraction failed"
         failure = unknown(UnknownReason.INTERNAL_ERROR, detail=detail)
+        return self._failed_call(call_ea, func_ea, plan, failure)
+
+    def _failed_call(self, call_ea: int, func_ea: int, plan: _CallPlan, failure: Unknown) -> CallSiteResult:
         trace = None
         if plan.trace_origin:
             recorder = self._new_recorder()
-            recorder.fail(detail, call_ea)
+            recorder.fail(failure.detail, call_ea)
             trace = recorder.finish()
         fallback_args = tuple(
             ArgumentResult(index=i, raw_value=failure, processed_value=failure, trace=trace, **plan.metadata(i))
@@ -499,13 +526,15 @@ class ParamExtractor:
         elif _direct_target(call) is None:
             rec.record("indirect_target", call_ea, "explicit" if explicit_target else "xref", address=func_ea)
             rec.assume("explicit_indirect_target" if explicit_target else "indirect_xref_target", call_ea)
-        if slot.kind is SlotKind.REGISTER:
+        if slot.kind is SlotKind.COMPOSITE:
+            location = f"composite ({len(slot.parts)} parts)"
+        elif slot.kind is SlotKind.REGISTER:
             location = f"register {slot.reg}"
         elif slot.kind is SlotKind.STACK_PUSH:
             location = f"push position {slot.stack_push_position}"
         else:
             location = f"stack offset {slot.stack_offset}"
-        rec.record("slot", call_ea, f"arg{slot.index}: {location}", width=slot.size)
+        rec.record("slot", call_ea, f"arg{slot.index}: {location}" + (" (float)" if slot.floating else ""), width=slot.size)
         if call and not call.is_call and slot.kind is not SlotKind.REGISTER:
             rec.record("tail_call", call_ea, "skip return address", width=self.port.pointer_size())
         return rec
@@ -518,21 +547,24 @@ class ParamExtractor:
             values = self._hexrays.resolve_call_args(call_ea, num_args)
             if values is None:
                 return {}, "no result"
-            if not isinstance(values, dict):
+            if type(values) is not dict:
                 return {}, "invalid backend result"
-            return values, "no result"
+            # True, 1.0 and non-standard equality hooks can alias an integer
+            # index in a Python dict. Copy only validated positional keys.
+            clean = {i: v for i, v in values.items() if type(i) is int and 0 <= i < num_args}
+            return clean, "no result"
         except Exception:
-            _logger.exception("Hex-Rays fallback failed at %#x", call_ea)
+            _logger.exception("Hex-Rays argument lookup failed at %#x", call_ea)
             return {}, "backend failure"
 
     def _postprocess(
-        self, raw: ValueLattice, chain: PostProcessorChain, recorder: TraceRecorder | None
+        self, raw: ValueLattice, chain: PostProcessorChain, recorder: TraceRecorder | None, context: CallContext
     ) -> ValueLattice:
         # Existing extensions can override run(value, port). Never retry them
         # with a different signature, since processing can have side effects.
         try:
-            if recorder and getattr(type(chain), "run", None) is PostProcessorChain.run:
-                return chain.run(raw, self.port, recorder=recorder)
+            if getattr(type(chain), "run", None) is PostProcessorChain.run:
+                return chain.run(raw, self.port, recorder=recorder, context=context)
             result = chain.run(raw, self.port)
             if not isinstance(result, ValueLattice):
                 raise TypeError("expected ValueLattice from post-processing")
@@ -552,17 +584,22 @@ class ParamExtractor:
         explicit_target: bool,
     ) -> CallSiteResult:
         is_tail_call = None if call is None else not call.is_call
-        # Resolved lazily: decompiling a function is expensive, so it only
-        # happens if the raw walk actually left an argument unresolved.
-        hexrays_args = None
-        hexrays_status = ""
-        arguments = []
-        assert plan.slots is not None
-        for slot in plan.slots:
+        # Resolve the entire instruction-level snapshot before any
+        # decompilation, database reads by type decoders or custom processors.
+        primary = []
+        for index in range(plan.num_args):
             recorder = None
-            if plan.trace_origin:
-                recorder = self._trace_slot(call_ea, func_ea, call, plan, slot, explicit_target)
+            if plan.slots is None:
+                raw = unknown(UnknownReason.INTERNAL_ERROR, "could not determine argument slots")
+                if plan.trace_origin:
+                    recorder = self._new_recorder()
+                    recorder.fail(raw.detail, call_ea)
+                primary.append((raw, recorder))
+                continue
+            slot = plan.slots[index]
             try:
+                if plan.trace_origin:
+                    recorder = self._trace_slot(call_ea, func_ea, call, plan, slot, explicit_target)
                 if recorder is None:
                     raw = self._resolve_slot(call_ea, slot, is_tail_call)
                 else:
@@ -572,60 +609,103 @@ class ParamExtractor:
                 if not isinstance(raw, ValueLattice):
                     raise TypeError("expected ValueLattice from slot resolution")
             except Exception:
-                _logger.exception("Failed to resolve argument %d at %#x", slot.index, call_ea)
+                _logger.exception("Failed to resolve argument %d at %#x", index, call_ea)
                 raw = unknown(UnknownReason.INTERNAL_ERROR, detail="slot resolution failed")
                 if recorder:
                     recorder.fail(raw.detail, call_ea)
+            primary.append((raw, recorder))
+
+        compare = plan.engine_mode == "compare"
+        secondary = {}
+        status = "unavailable"
+        if primary and (compare or (plan.engine_mode == "fallback" and any(not v.is_known for v, _ in primary))):
+            with self._guard.decompiling(func_ea):
+                secondary, status = self._try_hexrays(call_ea, plan.num_args)
+
+        selected = []
+        for index, (raw, recorder) in enumerate(primary):
             source = "raw"
-            if not raw.is_known and self.use_hexrays_fallback:
-                if hexrays_args is None:
-                    with self._guard.decompiling(func_ea):
-                        hexrays_args, hexrays_status = self._try_hexrays(call_ea, plan.num_args)
-                fallback_value = hexrays_args.get(slot.index)
-                status = hexrays_status
-                if fallback_value is not None and not isinstance(fallback_value, ValueLattice):
-                    status = "invalid backend result"
-                    fallback_value = None
+            comparison = None
+            if compare or (plan.engine_mode == "fallback" and not raw.is_known):
+                # Retain both independently known answers on a disagreement,
+                # but never fill a gap with a value that cannot fit the slot.
+                slot = plan.slots[index] if plan.slots is not None and not raw.is_known else None
+                fallback = backend_value(secondary.get(index), status, substitute_for=slot)
+            if compare:
+                comparison = EngineComparison(raw, fallback)
+                raw, source = comparison.select()
                 if recorder:
-                    if fallback_value is not None:
-                        status = describe(fallback_value)
-                    recorder.record("hexrays_fallback", call_ea, f"{describe(raw)} -> {status}")
-                if fallback_value is not None and fallback_value.is_known:
-                    raw = fallback_value
+                    recorder.record("engine_compare", call_ea, comparison.status.value)
+            elif plan.engine_mode == "fallback" and not raw.is_known:
+                if recorder:
+                    recorder.record("hexrays_fallback", call_ea, f"{describe(raw)} -> {describe(fallback)}")
+                if fallback.is_known:
+                    raw = fallback
                     source = "hexrays_fallback"
-            spec = plan.arg_types.get(slot.index) if plan.arg_types else None
-            processed = self._postprocess(raw, spec.postprocessors, recorder) if spec is not None else raw
+            selected.append((raw, source, recorder, comparison))
+
+        values = tuple(item[0] for item in selected)
+        arguments = []
+        for index, (raw, source, recorder, comparison) in enumerate(selected):
+            processed = raw
+            try:
+                spec = plan.arg_types.get(index) if plan.arg_types else None
+                # A disagreement must never turn into a known value via an extension.
+                if spec is not None and source != "conflict":
+                    context = CallContext(call_ea, func_ea, index, values)
+                    processed = self._postprocess(raw, spec.postprocessors, recorder, context)
+            except Exception:
+                _logger.exception("Invalid type specification for argument %d", index)
+                processed = unknown(UnknownReason.INTERNAL_ERROR, "invalid type specification")
+                if recorder:
+                    recorder.record("postprocess", call_ea, "invalid type specification")
             arguments.append(
                 ArgumentResult(
-                    index=slot.index,
+                    index=index,
                     raw_value=raw,
                     processed_value=processed,
                     source=source,
+                    comparison=comparison,
                     trace=recorder.finish() if recorder else None,
-                    **plan.metadata(slot.index),
+                    **plan.metadata(index),
                 )
             )
         return CallSiteResult(call_ea, func_ea, tuple(arguments), caller_ea=self._caller(call_ea))
 
     def _resolve_slot(self, call_ea: int, slot: ArgSlot, is_tail_call: bool | None) -> ValueLattice:
+        if slot.kind is SlotKind.COMPOSITE or slot.floating:
+            from idanalysister.core.argument_slots import resolve_special_slot
+
+            return resolve_special_slot(self.resolver, call_ea, slot, is_tail_call)
+        if slot.size is not None and (type(slot.size) is not int or slot.size not in (1, 2, 4, 8, 16)):
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid argument width")
         # A slot describes the stack as `call` finds it. `jmp target` runs
         # with the return address already in place — on top, below the
         # first stack argument — so everything is one slot further up.
         if slot.kind is SlotKind.REGISTER:
-            if slot.reg is None:
+            if type(slot.reg) is not int or not 0 <= slot.reg < 1 << 32:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved register name")
+            if slot.size is not None:
+                view = self.port.register_view(slot.reg, slot.size)
+                if (view is None and slot.size > self.port.pointer_size()) or (
+                    view is not None and (view.bit_size != slot.size * 8
+                                          or view.bit_offset + view.bit_size > view.parent_bit_size)
+                ):
+                    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid argument register width")
             return self.resolver.resolve_register(slot.reg, call_ea, slot.size or 0)
         if is_tail_call is None:
             return unknown(UnknownReason.ADAPTER_ERROR, detail="cannot determine stack layout without call opcode")
         if slot.kind is SlotKind.STACK_PUSH:
-            if slot.stack_push_position is None or slot.stack_push_position < 0:
+            if type(slot.stack_push_position) is not int or slot.stack_push_position < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved push position")
             return self.resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea, slot.size)
         if slot.kind is SlotKind.STACK_OFFSET:
-            if slot.stack_offset is None:
+            if type(slot.stack_offset) is not int or slot.stack_offset < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved stack offset")
             size = self.port.pointer_size()
             offset = slot.stack_offset + (size if is_tail_call else 0)
+            if offset + (slot.size or size) > 1 << (size * 8):
+                return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "stack offset out of range")
             return self.resolver.resolve_argument_slot(
                 offset, call_ea, slot.size or size, allow_padding=not slot.size
             )

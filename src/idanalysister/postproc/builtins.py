@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.postproc.base import PostProcessor
+from idanalysister.typespec.data import MAX_BYTES
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -21,11 +22,24 @@ def _address_of(value: ValueLattice) -> int | None:
     int content, as a candidate pointer to read further — this is what
     lets a post-processor dereference a value that was itself the content
     of a prior memory read (e.g. a global holding a string pointer)."""
-    if isinstance(value, Concrete) and isinstance(value.value, int):
+    if isinstance(value, Concrete) and type(value.value) is int:
         return value.value
-    if isinstance(value, MemoryRef) and isinstance(value.value, Concrete) and isinstance(value.value.value, int):
+    if isinstance(value, MemoryRef) and isinstance(value.value, Concrete) and type(value.value.value) is int:
         return value.value.value
     return None
+
+
+def _read_limit(port: IdaPort, addr: int, units: int, width: int = 1) -> int | Unknown:
+    """Limit legacy string reads to complete code units within the address space."""
+    word = port.pointer_size()
+    if type(units) is not int or units <= 0 or type(word) is not int or word not in (4, 8):
+        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid read size")
+    if units > MAX_BYTES // width:
+        return unknown(UnknownReason.BUDGET_EXCEEDED, "static read byte limit")
+    space = (1 << (word * 8)) - addr
+    if addr < 0 or space < width:
+        return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid read address")
+    return min(units, space // width)
 
 
 class CStringDeref(PostProcessor):
@@ -38,7 +52,10 @@ class CStringDeref(PostProcessor):
         addr = _address_of(value)
         if addr is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not a pointer-shaped value")
-        text = port.read_cstring(addr, self.max_len)
+        limit = _read_limit(port, addr, self.max_len)
+        if isinstance(limit, Unknown):
+            return limit
+        text = port.read_cstring(addr, limit)
         if text is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no C string at {addr:#x}")
         return Concrete(text, ValueKind.STRING)
@@ -54,7 +71,10 @@ class WideStringDeref(PostProcessor):
         addr = _address_of(value)
         if addr is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not a pointer-shaped value")
-        text = port.read_wstring(addr, self.max_len)
+        limit = _read_limit(port, addr, self.max_len, 2)
+        if isinstance(limit, Unknown):
+            return limit
+        text = port.read_wstring(addr, limit)
         if text is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no UTF-16 string at {addr:#x}")
         return Concrete(text, ValueKind.STRING)
@@ -104,6 +124,13 @@ class StructFieldDeref(PostProcessor):
         if base is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not a pointer-shaped value")
         addr = base + self.offset
+        if isinstance(_read_limit(port, base, 1), Unknown):
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "invalid structure address")
+        limit = _read_limit(port, addr, self.size)
+        if isinstance(limit, Unknown):
+            return limit
+        if limit != self.size:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "field crosses the address boundary")
         raw = port.read_int(addr, self.size, self.signed)
         if raw is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {addr:#x}")

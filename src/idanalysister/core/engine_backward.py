@@ -266,6 +266,10 @@ class BackwardResolver:
         each side of a branch. If the argument's width is known, pass
         `allow_padding=False` to require all its bytes to be defined."""
         self._begin_query()
+        if size > self.port.pointer_size():
+            from idanalysister.core.argument_slots import resolve_wide_stack
+
+            return resolve_wide_stack(self, call_ea, stack_offset, size)
         sp = self.port.stack_pointer_reg()
         if sp is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="no stack pointer register")
@@ -553,7 +557,9 @@ class BackwardResolver:
             if not write.write_defines_parent and (high <= query.low or query.high <= low):
                 continue  # `mov al, 5` says nothing about `ah`
             if write.write_defines_parent or (low <= query.low and query.high <= high):
-                value = slice_value(self._interpret_definition(instr, op.number, func_ea), 0, write.bit_size)
+                lane = width // 8 if write.bit_size > 64 and query.low == 0 else None
+                value = self._interpret_definition(instr, op.number, func_ea, lane)
+                value = slice_value(value, 0, write.bit_size)
                 return slice_value(value, query.low - low, width)
             # A partial write (`mov al, 5` into a tracked `eax`) leaves the
             # rest of the register holding an older value. Walking past it
@@ -768,6 +774,10 @@ class BackwardResolver:
     ) -> ValueLattice | None:
         """What the memory write to `op` means for `query`; `None` if it
         went somewhere else."""
+        if instr.mnem == "pop" and not instr.stack_destination_adjusted and op.reg == self.port.stack_pointer_reg():
+            if op.dtype_size not in (2, self.port.pointer_size()):
+                return self._possible_alias(instr)
+            op = replace(op, disp=op.disp + op.dtype_size)
         # A runtime index or a `rep` count: the write lands on *some* cells
         # starting from here.
         unbounded = op.has_index or instr.is_repeated
@@ -1070,8 +1080,10 @@ class BackwardResolver:
         func_ea = self._func_ea_for(ea)
         return self._interpret_definition(instr, dest_operand, func_ea)
 
-    def _interpret_definition(self, instr: Instruction, dest_operand: int, func_ea: int | None) -> ValueLattice:
-        key = (instr.ea, dest_operand)
+    def _interpret_definition(
+        self, instr: Instruction, dest_operand: int, func_ea: int | None, lane: int | None = None
+    ) -> ValueLattice:
+        key = (instr.ea, dest_operand, lane)
         if self._trace:
             op = instr.operand(dest_operand)
             self._trace.record(
@@ -1093,7 +1105,7 @@ class BackwardResolver:
             self._trace.current_ea = instr.ea
             self._trace.depth += 1
         try:
-            value = self._interpret(instr, dest_operand, func_ea)
+            value = self._interpret(instr, dest_operand, func_ea, lane)
         finally:
             if self._trace:
                 self._trace.depth -= 1
@@ -1105,11 +1117,21 @@ class BackwardResolver:
             self._interpreted[key] = value
         return value
 
-    def _interpret(self, instr: Instruction, dest_operand: int, func_ea: int | None) -> ValueLattice:
+    def _interpret(
+        self, instr: Instruction, dest_operand: int, func_ea: int | None, lane: int | None = None
+    ) -> ValueLattice:
         locator = self.registry.match(instr)
         if locator is None:
+            if instr.mnem == "pop" and dest_operand == 0 and len(instr.operands) == 1:
+                # The destination uses the incremented SP, but the source
+                # is the stack top *before* POP, under this walk's budget.
+                dst = instr.operands[0]
+                sp = self.port.stack_pointer_reg()
+                if (dst.is_memory and not dst.has_index and dst.reg == sp and sp is not None
+                        and dst.dtype_size in (2, self.port.pointer_size()) and not instr.is_repeated):
+                    return self._resolve_memory_impl(sp, 0, instr.ea, dst.dtype_size)
             return unknown(UnknownReason.UNSUPPORTED_INSTRUCTION, detail=f"{instr.mnem} at {instr.ea:#x}")
-        ctx = self._make_context(func_ea)
+        ctx = self._make_context(func_ea, lane)
         outcome = self._safe_extract(locator, instr, dest_operand, ctx)
         if not outcome.is_resolved:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=f"{instr.mnem} at {instr.ea:#x}")
@@ -1130,7 +1152,7 @@ class BackwardResolver:
                 UnknownReason.INTERNAL_ERROR, detail=f"locator {name} failed at {instr.ea:#x}"
             ))
 
-    def _make_context(self, func_ea: int | None) -> ResolutionContext:
+    def _make_context(self, func_ea: int | None, lane: int | None = None) -> ResolutionContext:
         def choose(kind: str, ea: int, options: tuple[int, ...]) -> int | None:
             if func_ea is not None:
                 cfg = self._cfg_for(func_ea)
@@ -1151,6 +1173,7 @@ class BackwardResolver:
             resolve_memory=self._resolve_memory_impl,
             dereference=self.dereference,
             choose=choose if self._trace else None,
+            vector_lane_size=lane,
         )
 
     # -- per-query state -----------------------------------------------------------------
@@ -1159,9 +1182,9 @@ class BackwardResolver:
         self._merges = 0
         total = ResolutionBudget(self._max_steps * _TOTAL_STEP_FACTOR)
         self._budget = ResolutionBudget(self._max_steps, self._max_blocks, parent=total)
-        # (address, operand) -> value that definition gives its operand
-        self._interpreted: dict[tuple[int, int], ValueLattice] = {}
-        self._in_progress: set[tuple[int, int]] = set()
+        # Vector copies may have different answers for low 32 and low 64 bits.
+        self._interpreted: dict[tuple[int, int, int | None], ValueLattice] = {}
+        self._in_progress: set[tuple[int, int, int | None]] = set()
         self._base_values: dict[tuple[int, int], ValueLattice] = {}
         self._base_value_seen: dict[int, int] = {}  # register -> where it was last looked up
 

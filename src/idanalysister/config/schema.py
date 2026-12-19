@@ -26,9 +26,11 @@ resulting plain `dict`; this module only interprets that structure.
 
 from __future__ import annotations
 
+from idanalysister.config.data import parse_type
 from idanalysister.conventions.base import CallingConvention
 from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.conventions.templates import by_name
+from idanalysister.core.ida_types import ArgPart
 from idanalysister.errors import ConventionError
 from idanalysister.postproc.registry import create
 from idanalysister.typespec.argtype import ArgTypeSpec
@@ -44,6 +46,19 @@ def _nonnegative_int(value, field: str) -> int:
     return value
 
 
+def _part(entry: dict) -> ArgPart:
+    if not isinstance(entry, dict) or set(entry) not in (
+        {"offset", "size", "reg"},
+        {"offset", "size", "stack_offset"},
+    ):
+        raise ValueError("expected an argument part with offset, size and one register or stack offset")
+    if "reg" in entry:
+        if type(entry["reg"]) is not str or not entry["reg"].strip():
+            raise ValueError("expected a register name")
+        return ArgPart(entry["offset"], entry["size"], reg_name=entry["reg"])
+    return ArgPart(entry["offset"], entry["size"], stack_offset=entry["stack_offset"])
+
+
 def _build_convention(spec) -> CallingConvention:
     if isinstance(spec, str):
         return by_name(spec)
@@ -51,29 +66,51 @@ def _build_convention(spec) -> CallingConvention:
         if not isinstance(spec["custom"], (list, tuple)):
             raise ValueError("custom must be a list of argument slots")
         builder = ConventionBuilder(spec.get("name", "custom"))
+        seen = set()
         for entry in spec["custom"]:
-            if not isinstance(entry, dict) or len({"reg", "stack_offset", "stack_push"} & entry.keys()) != 1:
+            if (
+                not isinstance(entry, dict)
+                or len({"reg", "stack_offset", "stack_push", "parts"} & entry.keys()) != 1
+            ):
                 raise ValueError(f"expected exactly one custom slot location: {entry!r}")
             index = _nonnegative_int(entry.get("index"), "index")
+            if index in seen:
+                raise ValueError(f"duplicate custom slot for argument {index}")
+            seen.add(index)
             size = entry.get("size")
             offset = entry.get("entry_stack_offset")
+            floating = entry.get("floating", False)
+            if type(floating) is not bool:
+                raise ValueError("floating must be a boolean")
             try:
-                if "reg" in entry:
+                if "parts" in entry:
+                    parts = entry["parts"]
+                    if (
+                        size is not None
+                        or offset is not None
+                        or not isinstance(parts, (list, tuple))
+                        or not 2 <= len(parts) <= 16
+                    ):
+                        raise ValueError("split arguments require a list of individually sized parts")
+                    builder.split(index, *(_part(part) for part in parts), floating=floating)
+                elif "reg" in entry:
                     if offset is not None:
                         raise ValueError("entry_stack_offset cannot be used on a register")
-                    builder.reg(index, entry["reg"], size=size)
+                    builder.reg(index, entry["reg"], size=size, floating=floating)
                 elif "stack_offset" in entry:
-                    builder.stack_offset(index, entry["stack_offset"], entry_stack_offset=offset, size=size)
+                    builder.stack_offset(
+                        index, entry["stack_offset"], entry_stack_offset=offset, size=size, floating=floating
+                    )
                 else:
                     position = _nonnegative_int(entry["stack_push"], "stack_push")
-                    builder.stack_push(index, position, entry_stack_offset=offset, size=size)
+                    builder.stack_push(index, position, entry_stack_offset=offset, size=size, floating=floating)
             except ConventionError as exc:
                 raise ValueError(str(exc)) from exc
         return builder.build()
     raise ValueError(f"unrecognized convention spec: {spec!r}")
 
 
-def _build_arg_type(index: int, spec: dict) -> ArgTypeSpec:
+def _build_arg_type(index: int, spec: dict, num_args: int | None) -> ArgTypeSpec:
     kind = spec.get("type")
     label = spec.get("label")
     if label is not None and type(label) is not str:
@@ -82,7 +119,9 @@ def _build_arg_type(index: int, spec: dict) -> ArgTypeSpec:
         max_len = _nonnegative_int(spec.get("max_len", 4096), "max_len")
         factory = ArgTypeSpec.c_string if kind == "c_string" else ArgTypeSpec.wide_string
         return factory(index, label=label, max_len=max_len)
-    if kind == "integer":
+    if kind == "integer" and "size" not in spec:
+        if "signed" in spec:
+            raise ValueError("integer signedness requires an explicit byte size")
         hex_format = spec.get("hex", False)
         if not isinstance(hex_format, bool):
             raise ValueError(f"hex must be a boolean for argument {index}")
@@ -90,7 +129,13 @@ def _build_arg_type(index: int, spec: dict) -> ArgTypeSpec:
     if kind == "custom":
         steps = [create(name, **params) for name, params in spec.get("postprocessors", [])]
         return ArgTypeSpec.custom(index, *steps, label=label)
-    raise ValueError(f"unrecognized argument type {kind!r} for index {index}")
+    params = dict(spec)
+    params.pop("label", None)
+    limits = {key: params.pop(key) for key in ("max_depth", "max_bytes", "max_elements") if key in params}
+    data_type = parse_type(params, index, num_args)
+    if kind == "buffer":
+        limits.setdefault("max_bytes", data_type.max_length)
+    return ArgTypeSpec.typed(index, data_type, label=label, **limits)
 
 
 def build_from_config(config: dict):
@@ -114,9 +159,11 @@ def build_from_config(config: dict):
     arg_types = {}
     for key, type_spec in arg_types_cfg.items():
         index = _nonnegative_int(key, "argument index")
+        if num_args is not None and index >= num_args:
+            raise ValueError(f"argument type index {index} exceeds the declared argument count")
         if index in arg_types:
             raise ValueError(f"duplicate argument type for index {index}")
         if not isinstance(type_spec, dict):
             raise ValueError(f"invalid argument type spec for index {index}")
-        arg_types[index] = _build_arg_type(index, type_spec)
+        arg_types[index] = _build_arg_type(index, type_spec, num_args)
     return convention, num_args, arg_types

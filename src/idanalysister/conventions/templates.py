@@ -85,6 +85,8 @@ class RegisterThenStackConvention(CallingConvention):
         taken = []
         next_offset = self.stack_base_offset
         for index, slot in enumerate(known):
+            if slot.kind is SlotKind.COMPOSITE:
+                return None  # No template can place the next argument with certainty.
             if slot.index != index or (slot.size is not None and (type(slot.size) is not int or slot.size <= 0)):
                 return None
             if slot.kind is SlotKind.REGISTER:

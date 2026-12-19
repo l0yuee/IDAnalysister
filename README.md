@@ -12,7 +12,32 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 0.5.0
+## New in 0.6.0
+
+Compare instruction and Hex-Rays results, decode structured arguments and use one argument to interpret another. For this x86 fastcall example, ECX points to a buffer and EDX holds its byte count. Replace the call address with one in your database.
+
+```python
+from idanalysister import FASTCALL, ArgTypeSpec, DataType, ParamExtractor
+
+specs = {
+    0: ArgTypeSpec.buffer(0, length_from_arg=1, max_length=64),
+    1: ArgTypeSpec.typed(1, DataType.integer(4)),
+}
+with ParamExtractor(engine_mode="compare") as extractor:
+    site = extractor.extract_call(0x40100A, convention=FASTCALL, num_args=2, arg_types=specs, trace=True)
+
+arg = site.argument(0)
+print(arg.comparison.status if arg.comparison else arg.raw_value, arg.processed_value)
+site.export_json("verified.json")
+```
+
+If the count is four, the interpreter reads four bytes, including embedded zeros. A conflicting count prevents the read. Without a decompiler, a known instruction result appears as `raw_only`. Inspect both sources in [the comparison guide](document/user_manual.md#317-types-and-engine-comparison).
+
+- Declare [arrays, structures, pointers, enums, flags, strings and IDA local types](document/types.md).
+- Describe [register pairs, scattered locations and scalar floats](document/abi.md) via a prototype or a custom convention.
+- Run [accuracy checks](benchmarks/README.md) on fixed fixtures, compare a baseline or build the optional compiler matrix.
+
+## Interprocedural analysis in 0.5.0
 
 Summarize a function, recognize simple wrappers and tail jumps, and trace
 arguments or return values across direct calls. In this x86 fastcall example,
@@ -184,10 +209,8 @@ mutated what it points to.
   few assumptions that remain (no general alias analysis; globals are
   assumed to survive calls) are listed in
   [`document/architecture.md`](document/architecture.md#what-is-still-assumed).
-- **Optional Hex-Rays cross-check**: if a licensed decompiler is available,
-  it can be used as a secondary fallback for values the raw engine leaves
-  unknown — opt-in, never the default, and every result is tagged with
-  which engine produced it.
+- **Optional Hex-Rays comparison** checks every argument and retains both
+  answers. Fallback mode only fills gaps. The default uses instructions alone.
 
 ## Project layout and module responsibilities
 

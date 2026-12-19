@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from struct import pack
 from typing import TYPE_CHECKING, Self
 
+from idanalysister.api.comparison import ComparisonStatus
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
     Concrete,
@@ -17,6 +19,7 @@ from idanalysister.core.values import (
     ValueKind,
     ValueLattice,
 )
+from idanalysister.typespec import AggregateValue
 
 if TYPE_CHECKING:
     from idanalysister.api.results import ArgumentResult, CallSiteResult
@@ -35,6 +38,7 @@ class ReportStatistics:
     symbolic: int
     unknown: int
     reasons: dict[UnknownReason, int]
+    comparisons: dict[ComparisonStatus, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -141,6 +145,8 @@ def _payload_key(data: object) -> tuple:
             return t, frozenset((freeze(k, depth + 1), freeze(v, depth + 1)) for k, v in item.items())
         return object, id(item)
 
+    if type(data) is AggregateValue:
+        return AggregateValue, data.as_tuple()
     return freeze(data, 0)
 
 
@@ -166,6 +172,8 @@ def _searchable(value: ValueLattice):
                 yield str(data)
         elif type(data) is bytes or type(data) is bytearray:
             yield data.hex()
+        elif type(data) is AggregateValue:
+            yield json.dumps(data.to_dict(), ensure_ascii=False)
         elif type(data) is str or type(data) is float or type(data) is bool or data is None:
             yield str(data)
     elif isinstance(value, Unknown):
@@ -190,9 +198,15 @@ def _by_address(sites: tuple[CallSiteResult, ...]) -> dict[tuple[int, int], Call
     return indexed
 
 
+def _comparison_key(arg: ArgumentResult) -> tuple | None:
+    if arg.comparison is not None:
+        return (_key(arg.comparison.raw), _key(arg.comparison.hexrays))
+    return None
+
+
 def _snapshot(site: CallSiteResult) -> tuple:
     return site.caller_ea, tuple(
-        (a.index, a.label, a.type_name, a.source, _key(a.raw_value), _key(a.processed_value))
+        (a.index, a.label, a.type_name, a.source, _key(a.raw_value), _key(a.processed_value), _comparison_key(a))
         for a in site.arguments
     )
 
@@ -211,6 +225,7 @@ class ReportQueries:
         sites = Counter()
         values = Counter()
         reasons = Counter()
+        comparisons = Counter()
         for site in self.call_sites:
             kinds = set()
             for arg in site.arguments:
@@ -218,6 +233,8 @@ class ReportQueries:
                 kind = value_kind(value)
                 kinds.add(kind)
                 values[kind] += 1
+                if arg.comparison is not None:
+                    comparisons[arg.comparison.status] += 1
                 if isinstance(value, Unknown):
                     reasons[value.reason] += 1
             sites[_status(kinds)] += 1
@@ -231,6 +248,7 @@ class ReportQueries:
             symbolic=values["symbolic"],
             unknown=values["unknown"],
             reasons=dict(reasons),
+            comparisons=dict(comparisons),
         )
 
     def filter(
@@ -244,13 +262,14 @@ class ReportQueries:
         reason: UnknownReason | str | None = None,
         status: str | None = None,
         kind: str | None = None,
+        comparison: ComparisonStatus | str | None = None,
         text: str | None = None,
         raw: bool = False,
     ) -> Self:
         """Match [start_ea, end_ea) at the call instruction and status on the whole site.
 
         All argument predicates must match the same argument. Text matches
-        substrings of its label, declared type, source or scalar value.
+        substrings of its label, declared type, source, scalar value or aggregate JSON.
         """
         _check_raw(raw)
         for name, ea in (("caller_ea", caller_ea), ("start_ea", start_ea), ("end_ea", end_ea)):
@@ -271,16 +290,20 @@ class ReportQueries:
             raise ValueError("invalid status")
         if kind not in (None, "concrete", "symbolic", "unknown"):
             raise ValueError("invalid kind")
-        for name, field in (("type_name", type_name), ("text", text)):
-            if field is not None and type(field) is not str:
+        if comparison is not None:
+            comparison = ComparisonStatus(comparison)
+        for name, term in (("type_name", type_name), ("text", text)):
+            if term is not None and type(term) is not str:
                 raise ValueError(f"invalid {name}")
         needle = text.casefold() if text else ""
-        by_argument = any(item is not None for item in (arg_index, type_name, reason, kind)) or bool(needle)
+        by_argument = any(item is not None for item in (arg_index, type_name, reason, kind, comparison)) or bool(needle)
 
         def matches(arg: ArgumentResult) -> bool:
             if arg_index is not None and arg.index != arg_index:
                 return False
             if type_name is not None and type_name != arg.type_name:
+                return False
+            if comparison is not None and (arg.comparison is None or arg.comparison.status != comparison):
                 return False
             value = _selected(arg, raw)
             if reason is not None and not (isinstance(value, Unknown) and value.reason is reason):
@@ -320,6 +343,10 @@ class ReportQueries:
         """Keep sites with any unknown, optionally only at the given index."""
         return self.filter(arg_index=index, kind="unknown", raw=raw)
 
+    def filter_conflicts(self, index: int | None = None) -> Self:
+        """Retain calls with disagreeing instruction and microcode results."""
+        return self.filter(arg_index=index, comparison=ComparisonStatus.CONFLICT)
+
     def group_by_caller(self) -> dict[int | None, tuple[CallSiteResult, ...]]:
         """None is a distinct group for missing caller information."""
         groups = defaultdict(list)
@@ -351,7 +378,9 @@ class ReportQueries:
         for site in self.call_sites:
             args = [(a.index, _selected(a, raw)) for a in site.arguments]
             if args and all(value.is_known for _, value in args):
-                key = site.func_ea, tuple((i, _key(value)) for i, value in args)
+                key = site.func_ea, tuple(
+                    (i, _key(value), _comparison_key(a)) for (i, value), a in zip(args, site.arguments)
+                )
                 if key in seen:
                     continue
                 seen.add(key)

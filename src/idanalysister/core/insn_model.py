@@ -119,6 +119,9 @@ class Instruction:
     #: `sub esp, eax`. The subtracted register is taken to hold a size, not
     #: a negative number in disguise.
     lowers_destination: bool = False
+    #: The adapter already translated a post-increment SP-based destination
+    #: (e.g. POP [ESP+4]) to the instruction's entry SP.
+    stack_destination_adjusted: bool = False
 
     @property
     def next_ea(self) -> int:

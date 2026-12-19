@@ -132,7 +132,7 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     # Test the control values as returned by IDA after accepting the form,
     # without displaying dialogs or registering any persistent actions.
     monkeypatch.setattr(ida_kernwin.Form, "Execute", lambda form: 1)
-    defaults = {"abi": "cdecl", "count": "2", "types": "0:int", "addresses": hex(target)}
+    defaults = {"abi": "cdecl", "count": "2", "types": "0:int", "addresses": hex(target), "engine": "compare"}
     assert dialogs.settings("batch", defaults) == defaults
     abi = {"abi": "cdecl", "count": "2"}
     origin = {**abi, "depth": "4", "chain": hex(caller)}

@@ -433,6 +433,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             self._table(title, list(models.origins(result)), revision, snapshot=result)
             return
         options["arg_types"] = models.types(data["types"], options["num_args"])
+        options["engine_mode"] = data["engine"]
         if mode == "call":
             target = models.parse_address(data["target"]) if data["target"] else None
             site = extractor.extract_call(ea, target, trace=True, **options)

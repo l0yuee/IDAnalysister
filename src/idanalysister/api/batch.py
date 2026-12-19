@@ -60,15 +60,37 @@ def requests(
     return tuple(unique.values())
 
 
+def _uses_local_types(specs: dict[int, ArgTypeSpec] | None) -> bool:
+    from idanalysister.postproc.base import PostProcessorChain
+    from idanalysister.postproc.typed import Interpret
+    from idanalysister.typespec.argtype import ArgTypeSpec
+
+    if specs is None:
+        return False
+    # Keep malformed extensions inside the existing per-argument error
+    # boundary. Unknown containers opt into stricter invalidation.
+    if type(specs) is not dict:
+        return True
+    return any(
+        type(step) is Interpret and step.data_type.uses_local_types
+        for spec in specs.values()
+        if type(spec) is ArgTypeSpec and type(spec.postprocessors) is PostProcessorChain
+        and type(spec.postprocessors.steps) in (list, tuple)
+        for step in spec.postprocessors.steps
+    )
+
+
 class BatchJob:
     """Advance one target setup or reference per step, e.g. from an IDA timer."""
 
     def __init__(
-        self, extractor: ParamExtractor, targets: tuple[BatchTarget, ...], *, trace: bool, strict: bool = False
+        self, extractor: ParamExtractor, targets: tuple[BatchTarget, ...], *, trace: bool,
+        strict: bool = False, engine_mode: str | None = None,
     ):
         if type(trace) is not bool:
             raise ValueError("trace must be a boolean")
         self._extractor = extractor
+        self._engine_mode = extractor._mode(engine_mode)
         self._targets = targets
         self._strict = strict
         self._trace = trace
@@ -83,6 +105,7 @@ class BatchJob:
         self._cancelled = False
         self._stepping = False
         self._revision = None
+        self._types_revision = None
 
     @property
     def done(self) -> bool:
@@ -117,7 +140,9 @@ class BatchJob:
         revision = self._extractor._sync_database()
         if self._revision is None:
             self._revision = revision
-        if self._revision == revision:
+        if self._revision == revision and (
+            self._types_revision is None or self._types_revision == self._extractor._guard.local_types_revision
+        ):
             return True
         # The list of callers and the plan are one snapshot. Never join an
         # old reference list with a new instruction stream after an edit.
@@ -135,7 +160,7 @@ class BatchJob:
         if self._plan is None:
             try:
                 plan = ex._prepare_call(
-                    ea, request.convention, request.num_args, request.arg_types, self._trace
+                    ea, request.convention, request.num_args, request.arg_types, self._trace, self._engine_mode
                 )
                 refs = tuple(sorted(set(ex.cache.code_refs_to(ea))))
             except Exception as exc:
@@ -165,6 +190,11 @@ class BatchJob:
             if self.done or not self._consistent(ea):
                 return
             if site is not None:
+                # The first decompilation may load the type library before
+                # interpretation. Once a named layout was used, even an
+                # unnumbered notification can invalidate earlier results.
+                if self._types_revision is None and not self._sites and _uses_local_types(self._plan.arg_types):
+                    self._types_revision = ex._guard.local_types_revision
                 self._sites.append(site)
                 self._completed_sites += 1
             self._cursor += 1

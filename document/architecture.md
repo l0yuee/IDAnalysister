@@ -149,9 +149,11 @@ new targets. Automatic invalidation therefore clears both caches in full.
    independently invalidates frame models because locators determine
    which instructions copy stack addresses.
 
-During Hex-Rays fallback, type annotations outside the target can dirty
-caches without advancing the local revision. Changes to the target's
-type still advance it. If hook setup raises or the database counter
+During Hex-Rays decompilation, type annotations outside the target and
+initial type library notifications can dirty caches without advancing the
+main revision. A separate local type counter protects batch results that
+depend on named declarations. Changes to the target's type still advance
+the main revision. If hook setup raises or the database counter
 cannot be read, the guard clears caches on each check. Ports without
 change notifications or a working counter can require manual invalidation,
 as does `auto_invalidate=False`. Use a context manager or `close()` to
@@ -550,14 +552,12 @@ license for the target architecture, and its own constant-propagation
 passes can obscure the exact raw-instruction provenance (dereferenced value
 vs. address, exact form used) the framework's contract promises.
 
-`HexraysBackend.resolve_call_args` is wired in only as an **opt-in
-fallback**: `ParamExtractor(use_hexrays_fallback=True)` retries an
-argument through Hex-Rays microcode (`mba_t`/`mcallinfo_t.args`) *only*
-when the raw walk returned `Unknown`, and the substituted value is tagged
-`ArgumentResult.source = "hexrays_fallback"` — never silently blended with
-`"raw"` results. The decompiler's view of a writable global is reported as
-`Unknown(MUTATED_MEMORY_CONTENT)` rather than as its static bytes; the
-address of one is a `POINTER`. Availability is probed defensively
+`HexraysBackend.resolve_call_args` reads microcode (`mba_t` and
+`mcallinfo_t.args`). In fallback mode, `ParamExtractor(use_hexrays_fallback=True)`
+only substitutes unknowns and marks them with `source="hexrays_fallback"`.
+In compare mode the extractor checks all argument positions (§14).
+Reading a writable global returns `Unknown(MUTATED_MEMORY_CONTENT)`.
+Its address is a `POINTER`. Availability is probed defensively
 (`ida_hexrays.init_hexrays_plugin()` inside a `try/except`), so its absence
 never affects the raw path. Forward (3.3) cross-checking via microcode is a
 documented extension point, not implemented — reproducing the forward
@@ -735,7 +735,20 @@ Known paths can disagree, yielding `Unknown(DIVERGENT_PATHS)` with
 `complete=True`. Only `is_unique` certifies a single known answer within
 that model.
 
-## 14. Testing strategy
+## 14. Argument interpretation and verification (0.6.0)
+
+The call plan separates three decisions.
+
+1. **Locate and recover.** A prototype or custom convention specifies where each argument resides. `core.argument_slots` assembles register and stack fragments by logical byte offset under one search budget. It rejects gaps, overlapping sources and missing fragments. Floating locations decode finite 4- and 8-byte IEEE 754 values. `locators.vector_locators` handles supported scalar moves and zero idioms. Partial results cannot stand in for an entire scalar. Entry tracking and interprocedural analysis do not infer split or floating-point inputs.
+2. **Compare and select.** Recover all instruction values before decompilation. A single backend request can supply positions for the whole call. In compare mode `api.comparison.EngineComparison` records both inputs before interpretation, independently of tracing. Comparison unwraps reads for equality while preserving addresses for inspection. Integer and pointer literals can agree. A difference in the sign of floating zero is observable. A substitution must fit the slot. When independent known results conflict, the chosen value is `Unknown(ENGINE_CONFLICT)`. The extractor skips that argument's processors. Reports filter and count the five outcomes and carry both inputs through serialization and diffing.
+3. **Interpret.** Every processor that opts into context sees the same tuple of selected inputs for this call. A length can refer to a later argument without depending on display formatting or interpretation order. `typespec.data` defines immutable layouts and aggregates. `postproc.typed` bounds reads, nesting and element counts and rejects incomplete layouts. `adapters.ida_decl` converts supported local declarations, including actual field offsets and padding. Reads are static observations. The interpreter never asserts that a pointed-to object was immutable at runtime.
+
+See the [ABI guide](abi.md), [type guide](types.md) and [comparison reference](user_manual.md#317-types-and-engine-comparison) for concrete examples.
+
+## 15. Testing strategy
+
+- [Accuracy evaluation](../benchmarks/README.md) uses an independent integer oracle and stable sample identifiers. Synthetic cases run offline. A separate C corpus exercises compiler, bitness and profile combinations in IDA. Missing builds stay visible in the denominator. A baseline comparison checks individual cases to detect a lost candidate or a newly incorrect constant even when totals improve.
+- Real IDA fixtures cover mixed locations, low scalar lanes, local type layouts and decompiler constants. Adapter tests isolate unavailable licenses and malformed results. UI tests simulate the form, chooser and timer APIs.
 
 - **`tests/unit/`** (no IDA required) — every locator, the backward/forward
   engines' merge/widening/budget semantics, convention templates/inference/

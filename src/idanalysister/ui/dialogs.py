@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ida_kernwin as ui
 
-from idanalysister import UnknownReason
+from idanalysister import ComparisonStatus, UnknownReason
 from idanalysister.conventions.templates import BUILTIN_TEMPLATES
 from idanalysister.ui import models
 
@@ -59,7 +59,8 @@ def settings(mode, defaults):
         note += "\nConvention and count apply to the target at the cursor."
         note += "\nList outer call instruction addresses in order, nearest caller first."
     elif mode not in ("track", "summary"):
-        note += "\nOptional types by index, e.g. 0:c_string, 1:wide_string, 2:int, 3:hex."
+        note += "\nTypes by index, e.g. 0:buffer@1, 1:u32, 2:f64, 3:utf8, 4:named=Item."
+        fields.append(("engine", "Engine mode", ("raw", "fallback", "compare")))
         fields.append(("types", "Argument types", None))
     return _ask("Analysis settings", note, fields, defaults)
 
@@ -87,7 +88,10 @@ def filters(defaults):
         ("arg_index", "Argument index (zero based)", None),
         ("kind", "Value kind", ("Any", "concrete", "symbolic", "unknown")),
         ("reason", "Unknown reason", ("Any", *(reason.name for reason in UnknownReason))),
-        ("type_name", "Argument type", ("Any", "c_string", "wide_string", "integer", "custom")),
+        ("comparison", "Engine comparison", ("Any", *(s.value for s in ComparisonStatus))),
+        ("type_name", "Argument type", ("Any", "c_string", "wide_string", "integer", "custom",
+                                        "buffer", "string", "float", "enum", "flags", "struct",
+                                        "array", "pointer", "named")),
         ("text", "Search text", None),
     ]
     data = _ask(

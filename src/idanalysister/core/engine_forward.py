@@ -308,7 +308,7 @@ class ForwardSymbolicEngine:
             budget["instr"] += 1
             if budget["instr"] > self.max_instructions:
                 return state, unknown(UnknownReason.BUDGET_EXCEEDED, detail="forward walk exceeded its instruction limit")
-            if instr.mnem == "pop":
+            if instr.mnem == "pop" and not instr.stack_destination_adjusted:
                 dst = instr.operand(0)
                 if dst and dst.is_memory and dst.reg == self.port.stack_pointer_reg():
                     # A POP targeting [SP+disp] computes its destination

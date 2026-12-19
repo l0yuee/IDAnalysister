@@ -6,6 +6,7 @@ import weakref
 from contextlib import contextmanager
 
 from idanalysister.adapters.ida_port import IdaPort
+from idanalysister.adapters.idb_events import TypeEvent
 from idanalysister.core.insn_cache import InstructionCache
 from idanalysister.logging_ import get_logger
 
@@ -14,14 +15,20 @@ _logger = get_logger("api.revision")
 
 class _Events:
     epoch = 0
+    local_types = 0
     dirty = False
     decompiling_for: int | None = None
 
-    def notify(self, type_ea: int | None = None) -> None:
+    def notify(self, type_ea: int | TypeEvent | None = None) -> None:
         # Hex-Rays can annotate the caller and global data while resolving
         # an argument. Those annotations dirty caches, but do not change
         # this callee's prototype, reference list or instruction stream.
+        # IDA 9.4 also emits local_types_changed repeatedly while loading
+        # decompiler types on first use. Outside this scope it is an edit.
+        # The database counter and targeted prototype events always apply.
         self.dirty = True
+        if type_ea is TypeEvent.LOCAL_TYPES:
+            self.local_types += 1
         if type_ea is None or self.decompiling_for is None or type_ea == self.decompiling_for:
             self.epoch += 1
 
@@ -58,6 +65,10 @@ class RevisionGuard:
             yield
         finally:
             self._events.decompiling_for = previous
+
+    @property
+    def local_types_revision(self) -> int:
+        return self._events.local_types
 
     def sync(self) -> tuple[int | None, int]:
         if self._closed:

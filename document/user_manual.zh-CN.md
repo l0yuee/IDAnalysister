@@ -25,6 +25,7 @@
    - [3.14 批量分析与报告](#314-批量分析与报告)
    - [3.15 IDA 原生插件](#315-ida-原生插件)
    - [3.16 跨函数追溯参数和返回值](#316-跨函数追溯参数和返回值)
+   - [3.17 类型解释与双引擎比较](#317-类型解释与双引擎比较)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -63,6 +64,7 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 - `entry_layout(func_ea, convention=None, num_args=None)` 查询函数入口的寄存器视图和栈偏移。
 - `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` 返回副本、派生值和访问记录，见 §3.13。
 - `summarize_function`、`trace_origin` 和 `trace_return` 分别用于生成函数摘要、追溯实参来源和查询特定调用的返回值，见 §3.16。
+- 使用 `DataType`、`ArgTypeSpec.buffer` 和 `engine_mode="compare"` 解释和核对参数，见 §3.17。
 
 **每一个被解析出的值**都是以下五种形态之一（定义在 `idanalysister.core.values` 中），你会一直用类型判断来处理它们：
 
@@ -705,6 +707,58 @@ origin.export_json("origin.json")
 
 `complete` 只覆盖选定范围内可验证的直接调用，受 IDB 交叉引用和原型质量影响。间接调用、递归依赖、无法确定的内存影响或不支持的表达式可能使结果不完整。深度、路径、函数或内部工作量超限会返回 `BUDGET_EXCEEDED` 并设置 `truncated=True`。已完成路径的候选值可供复核，即使只剩一个也应先检查 `is_unique`。
 
+## 3.17 类型解释与双引擎比较
+
+### 按长度读取缓冲区
+
+以下 x86 fastcall 示例中，ECX 指向缓冲区，EDX 保存字节数。请将地址换成当前 IDB 中的调用指令地址。示例在当前目录写入 `verified.json`。
+
+```python
+from idanalysister import FASTCALL, ArgTypeSpec, DataType, ParamExtractor
+
+specs = {
+    0: ArgTypeSpec.buffer(0, length_from_arg=1, max_length=64),
+    1: ArgTypeSpec.typed(1, DataType.integer(4)),
+}
+with ParamExtractor(engine_mode="compare") as extractor:
+    site = extractor.extract_call(0x40100A, convention=FASTCALL, num_args=2, arg_types=specs, trace=True)
+
+arg = site.argument(0)
+print(arg.comparison.status if arg.comparison else arg.raw_value, arg.processed_value)
+site.export_json("verified.json")
+```
+
+若长度为 4，就读取完整的 4 字节，保留其中的零字节。长度超过 64、非空数据的地址未知或读取不完整时，解释结果为未知。`raw_value` 仍保留原始指针。读出的字节来自 IDB 快照，需核实程序在调用前是否可能改写这些内容。
+
+提取器先确定同一调用的所有参数，再逐个解释。支持上下文的处理器可以通过 `CallContext.raw_values` 读取本次调用选定的、未经后处理的实参元组。即使长度参数的显示格式改为十六进制，也不会改变读取字节数。旧处理器可继续使用。
+
+- [数据类型与配置](types.zh-CN.md)介绍有符号整数、浮点数、枚举、位标志、字符串、数组、结构体、多级指针、缓冲区和 IDA 本地类型。顶层结构体从地址读取。请按字节填写字段偏移和包含填充的结构体大小。`ArgTypeSpec.typed` 单次解释默认最多读取 65,536 字节，处理 1,024 个元素，深度上限为 8。确认结果类型后，可用 `arg.processed_value.value["samples"].value[0]` 获取嵌套数组的首个元素。
+- [拆分参数和浮点参数](abi.zh-CN.md)说明如何使用函数原型、`ConventionBuilder.reg_pair`、`split` 或 `floating=True` 指定取值位置。仅设置解释类型并不会让引擎转向 XMM0 取值。支持有限的 binary32、binary64 标量和总长不超过 16 字节的连续分片。入口追踪和跨函数摘要暂不追踪分片与浮点位置。
+
+### 选择证据
+
+可在 `ParamExtractor` 构造时设置 `engine_mode`，也可在单次 `extract_call`、`extract_calls`、`start_batch` 或 `extract_batch` 中覆盖。默认的 `raw` 只使用指令引擎。`fallback` 只填补未知值，替换后标记为 `hexrays_fallback`，见 §3.9。旧构造选项 `use_hexrays_fallback=True` 仍可开启兜底。构造时为它指定不一致的模式会引发 `ValueError`。
+
+在 `compare` 模式中，每个调用点向 Hex-Rays 一次请求所有位置。即使没有开启追踪，也能通过 `arg.comparison.raw` 和 `arg.comparison.hexrays` 查看后处理前的双方结果。比较时会解开内存引用并保留证据中的读取地址，允许整数和指针字面值按数值相等，区分浮点数的正负零。反编译器不可用时，其结果为未知。用反编译结果填补未知值前，会检查它是否符合已声明的宽度和浮点类型。
+
+| `arg.comparison.status` | 选定的 `raw_value` | `source` |
+|---|---|---|
+| `agreement` | 双方一致，保留指令结果 | `raw` |
+| `raw_only` | 仅指令引擎获得已知值 | `raw` |
+| `hexrays_only` | 仅反编译器获得已知值 | `hexrays` |
+| `conflict` | 双方均有结果但不一致，返回 `Unknown(ENGINE_CONFLICT)`，跳过解释 | `conflict` |
+| `unresolved` | 双方均未知，保留指令引擎的诊断 | `raw` |
+
+长度参数有冲突时不会读取缓冲区。双方结论一致时仍需核实函数原型和分析假设。若提取期间检测到编辑，比较结果失效。请检查 `ANALYSIS_CHANGED`，等数据库稳定后再运行。未启用比较或提取失败时，`comparison` 可能为 `None`。
+
+调用报告支持 `report.filter_conflicts(index=0)`、`report.filter(comparison="agreement")` 和 `report.statistics().comparisons`。差异比较和去重会保留任一引擎的结果差异。JSON 增加可选的 `comparison` 对象，聚合值使用 `kind` 和 `items`。CSV 末尾追加 `comparison`、`instruction_value` 和 `hexrays_value`。HTML 包含双方结果和状态统计。
+
+在 IDA 的单调用、函数或批次对话框中选择 **Engine mode**。五参数调用的 **Argument types** 可填 `0:buffer@1, 1:u32, 2:f64, 3:utf8, 4:named=Item`。有符号和无符号整数支持 8、16、32、64、128 位，浮点支持 `f32`、`f64`，字符串支持 `utf8`、`utf16` 和 `utf32`。选择 **Evidence and alternatives** 查看双方结果，或使用 **Filter calls… → Engine comparison** 筛选。
+
+### 评估准确率
+
+在源码根目录运行 `python -m benchmarks.accuracy --json > baseline.json`，改动后执行 `python -m benchmarks.accuracy --baseline baseline.json --fail-on-regression`。有 IDA 环境时可加 `--suite compiled` 比较编译器配置。[评测指南](../benchmarks/README.zh-CN.md)说明各项分母、缺失构建、错误常量、未知值、符号值和候选覆盖率的含义。当前样本只对原始整数参数评分。
+
 ## 4. 逐模块参考
 
 绝大多数用户只需要用到 `api`、`conventions`、`typespec`、`postproc` 和 `config`。其余部分（`core`、`locators`、`adapters`）在你需要扩展框架或调试其行为时才会用到。
@@ -713,6 +767,7 @@ origin.export_json("origin.json")
 
 - **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls`、`extract_batch`、`start_batch`、`entry_layout`、`track_argument` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
 - **`api.batch`**、**`api.analysis`** 和 **`api.exports`** 分别提供批量任务、报告查询和导出功能，见 §3.14。**`ui`** 提供可选原生插件，见 §3.15。
+- **`api.comparison`** 提供可从包顶层导入的 `EngineComparison` 和 `ComparisonStatus`，取值规则和报告用法见 §3.17。
 - **`interproc`** 提供 §3.16 的签名配置和关系模型。通过 `ParamExtractor.summarize_function`、`trace_origin` 和 `trace_return` 查询，从包顶层导入 `FunctionSpec`、`FunctionSummary`、`CallRelation`、`ValueRelation`、`Transform`、`OriginResult`、`OriginPath` 和 `OriginStep`。
 - **`core.tracking`** 记录 `TrackedLocation` 和 `ArgumentAccess`，用于构造 §3.13 中的 `ArgumentTrackingResult`。
 - **`core.evidence`** 提供 `EvidenceStep`、`Candidate` 和冻结的 `ArgumentTrace`。查询结果属性和 JSON 格式见 §3.12。

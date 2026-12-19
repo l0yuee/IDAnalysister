@@ -44,3 +44,5 @@ class UnknownReason(Enum):
     MUTATED_MEMORY_CONTENT = auto()
     #: A database edit or locator replacement invalidated a multi-function query.
     ANALYSIS_CHANGED = auto()
+    #: The raw and decompiler engines returned incompatible answers.
+    ENGINE_CONFLICT = auto()

@@ -1,10 +1,15 @@
 """IDB events that can affect decoded operands, frames, plans and references."""
 
 from collections.abc import Callable
+from enum import Enum, auto
 
 from idanalysister.logging_ import get_logger
 
 _logger = get_logger("adapters.idb_events")
+
+
+class TypeEvent(Enum):
+    LOCAL_TYPES = auto()
 
 
 def subscribe(notify: Callable[..., None]) -> Callable[[], None]:
@@ -27,7 +32,10 @@ def subscribe(notify: Callable[..., None]) -> Callable[[], None]:
         def ti_changed(self, ea, *args):
             notify(ea)
 
-        op_type_changed = op_ti_changed = local_types_changed = changed
+        def local_types_changed(self, *args):
+            notify(TypeEvent.LOCAL_TYPES)
+
+        op_type_changed = op_ti_changed = changed
         frame_created = frame_deleted = frame_expanded = changed
         # The first parameter is the owning function's entry address.
         frame_udm_changed = frame_udm_created = frame_udm_deleted = ti_changed

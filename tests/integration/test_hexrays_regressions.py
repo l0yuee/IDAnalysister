@@ -7,7 +7,7 @@ from idanalysister import CDECL, ParamExtractor
 from idanalysister.adapters import hexrays_backend
 from idanalysister.core.values import Concrete, Unknown, ValueKind
 
-from .conftest import function_ea, open_fixture, sites_in, symbol_ea
+from .conftest import function_ea, open_fixture, sites_in, symbol_ea, transfer_sites
 
 pytestmark = [pytest.mark.requires_ida, pytest.mark.requires_hexrays]
 
@@ -37,6 +37,32 @@ def test_fallback_fills_in_a_value_the_raw_engine_cannot_fold(callers, caplog):
     assert isinstance(arg.raw_value, Concrete) and arg.raw_value.value == 21
     assert arg.source == "hexrays_fallback"
     assert not caplog.records, "the fallback must not be failing and being swallowed"
+
+
+def test_compare_keeps_microcode_and_instruction_answers_separate(callers):
+    with ParamExtractor(engine_mode="compare") as ex:
+        report = ex.extract_calls(function_ea("target"), CDECL, 2, trace=True)
+        assert report.complete
+        (same,) = sites_in(report, "hx_offset")
+        arg = same.argument(0)
+        assert arg.comparison.status == "agreement"
+        assert arg.comparison.hexrays == Concrete(symbol_ea("buf"), ValueKind.POINTER)
+        (extra,) = sites_in(report, "hx_const")
+        assert extra.argument(0).comparison.status == "hexrays_only"
+        assert extra.argument(0).raw_value == Concrete(21)
+        assert isinstance(extra.argument(0).comparison.raw, Unknown)
+        assert sum(report.statistics().comparisons.values()) == report.call_count * 2
+        (site,) = transfer_sites("pop_to_stack", "target")
+        pair = ex.extract_call(site, convention=CDECL, num_args=2)
+        for index, expected in enumerate((1, 7)):
+            # Decompiler versions differ in how they model POP [esp+4].
+            # A disagreement must never silently overwrite the stack fact.
+            result = pair.argument(index)
+            assert result.comparison.raw == Concrete(expected)
+            if result.comparison.hexrays.is_known and result.comparison.hexrays.value != expected:
+                assert result.has_conflict and not result.is_known
+            else:
+                assert result.raw_value == Concrete(expected)
 
 
 def test_computed_address_is_folded(callers):

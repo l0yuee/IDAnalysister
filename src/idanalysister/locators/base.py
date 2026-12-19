@@ -69,6 +69,7 @@ class ResolutionContext:
         resolve_memory: Callable[[int | None, int, int, int], ValueLattice],
         dereference: Callable[[int, int], ValueLattice],
         choose: Callable[[str, int, tuple[int, ...]], int | None] | None = None,
+        vector_lane_size: int | None = None,
     ):
         self.port = port
         self.cache = cache
@@ -79,6 +80,9 @@ class ResolutionContext:
         # Optional alternative exploration. None means use the ordinary
         # conservative result even when tracing is enabled.
         self.choose = choose
+        # A scalar read through a full vector copy need only recover the
+        # requested low bytes. None means no vector lane was requested.
+        self.vector_lane_size = vector_lane_size
 
 
 class OutcomeKind(Enum):
@@ -206,6 +210,7 @@ def default_registry() -> LocatorRegistry:
         memory_locators,
         register_locators,
         stack_locators,
+        vector_locators,
     )
 
     registry = LocatorRegistry()
@@ -216,6 +221,7 @@ def default_registry() -> LocatorRegistry:
         stack_locators,
         call_return_locators,
         arithmetic_locators,
+        vector_locators,
     ):
         module.register_builtins(registry)
     return registry

@@ -1,8 +1,11 @@
 """Offline tests for IDA's visible rows, diagnostics and parameter options."""
 
+import json
+
 import pytest
 
 from idanalysister import (
+    AggregateValue,
     ArgumentAccess,
     ArgumentResult,
     ArgumentTrace,
@@ -11,6 +14,8 @@ from idanalysister import (
     CallSiteResult,
     Candidate,
     Concrete,
+    DataType,
+    EngineComparison,
     EntrySlot,
     EvidenceStep,
     ExtractionReport,
@@ -23,6 +28,7 @@ from idanalysister import (
     TrackedLocation,
     Unknown,
     UnknownReason,
+    ValueKind,
     ValueRelation,
 )
 from idanalysister.api.results import BatchFailure, BatchReport
@@ -54,6 +60,36 @@ def test_type_presets():
     result = models.types("0:c_string, 1:wide_string,2:int, 3:hex", None)
     assert [t.index for t in result.values()] == list(range(4))
     assert [t.type_name for t in result.values()] == ["c_string", "wide_string", "integer", "integer"]
+
+
+@pytest.mark.parametrize("width", [8, 16, 32, 64, 128])
+def test_integer_type_shortcuts_use_bits(width):
+    signed, unsigned = models.types(f"0:i{width}, 1:u{width}", 2).values()
+    assert signed.postprocessors.steps[0].data_type == DataType.integer(width // 8, signed=True)
+    assert unsigned.postprocessors.steps[0].data_type == DataType.integer(width // 8)
+
+
+def test_typed_shortcuts_keep_the_length_reference_and_named_type():
+    result = models.types("0:buffer@6, 1:f32, 2:f64, 3:utf8, 4:utf16, 5:utf32, 6:named= ns::Size ", None)
+    assert [spec.index for spec in result.values()] == list(range(7))
+    assert [spec.postprocessors.steps[0].data_type for spec in result.values()] == [
+        DataType.buffer(6),
+        DataType.floating(4),
+        DataType.floating(8),
+        DataType.string("utf-8"),
+        DataType.string("utf-16-le"),
+        DataType.string("utf-32-le"),
+        DataType.named("ns::Size"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["buffer@", "buffer@0", "buffer@2", "buffer@-1", "buffer@0x1", "named=  ", "i24", "f16", "utf64"],
+)
+def test_reject_invalid_typed_shortcuts(bad):
+    with pytest.raises(ValueError):
+        models.types(f"0:{bad}", 2)
 
 
 def test_one_row_per_argument_even_with_missing_callers_and_zero_arguments():
@@ -94,9 +130,38 @@ def test_render_values_never_pass_malformed_codepoints_or_arbitrary_objects_to_i
             raise AssertionError("unexpected object representation")
 
     assert models.display(Concrete(Bad())) == "Bad"
+    malformed = AggregateValue("array", ((0, Concrete(Bad())),))
+    assert models.display(Concrete(malformed, ValueKind.AGGREGATE)) == "Invalid aggregate"
     assert models.display(MutatedRegion("p", "add")) == "Mutated: p (add)"
     assert models.clean("\x01hello\ud800\n") == " hello  "
     assert models.clean("abcdef", 3) == "abc…"
+
+
+def test_aggregate_cells_preserve_unicode_and_bound_long_or_invalid_payloads():
+    nested = AggregateValue("array", ((0, Concrete(-0.0, ValueKind.FLOAT)), (1, Concrete(b"\x01"))))
+    record = AggregateValue(
+        "struct", (("类型", Concrete("测试\n\x01")), ("values", Concrete(nested, ValueKind.AGGREGATE)))
+    )
+    text = models.display(Concrete(record, ValueKind.AGGREGATE))
+    assert json.loads(text) == record.to_dict()
+    assert "测试" in text and "-0.0" in text and "\n" not in text and "\x01" not in text
+    long = AggregateValue("array", ((0, Concrete("a" * 2048)),))
+    truncated = models.display(Concrete(long, ValueKind.AGGREGATE))
+    assert truncated.endswith("…") and len(truncated) == 2049
+    invalid = AggregateValue("array", ((0, Concrete(float("inf"), ValueKind.FLOAT)),))
+    assert models.display(Concrete(invalid, ValueKind.AGGREGATE)) == "Invalid aggregate"
+
+
+def test_comparison_evidence_without_a_trace_preserves_both_engine_inputs():
+    comparison = EngineComparison(MemoryRef(0x4000, Concrete(5)), Concrete(7))
+    conflict = Unknown(UnknownReason.ENGINE_CONFLICT)
+    arg = ArgumentResult(0, conflict, conflict, comparison=comparison)
+    site = CallSiteResult(40, 80, (arg,))
+    assert list(models.evidence(site, arg))[-3:] == [
+        models.Detail(40, "Comparison", "conflict"),
+        models.Detail(40, "Instructions", "[0x4000] → 0x5"),
+        models.Detail(40, "Hex-Rays", "0x7"),
+    ]
 
 
 def test_evidence_rows_include_alternatives_assumptions_branch_and_data_address():

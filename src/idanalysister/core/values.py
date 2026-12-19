@@ -25,6 +25,8 @@ class ValueKind(Enum):
     STRING = auto()
     BYTES = auto()
     UNKNOWN_KIND = auto()
+    FLOAT = auto()
+    AGGREGATE = auto()
 
 
 class ValueLattice:

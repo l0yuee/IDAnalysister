@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
 from bisect import bisect_right
 from dataclasses import dataclass
 
-from idanalysister import ArgTypeSpec, Concrete, MemoryRef, Symbolic, Unknown
+from idanalysister import AggregateValue, ArgTypeSpec, Concrete, DataType, MemoryRef, Symbolic, Unknown
 from idanalysister.api.analysis import site_status
 from idanalysister.core.values import MutatedRegion
 
@@ -47,11 +49,25 @@ def types(text: str, count: int | None) -> dict[int, ArgTypeSpec]:
             index, _, name = part.partition(":")
             index = number(index.strip())
             name = name.strip()
-            if name not in presets:
-                raise ValueError("Expected types such as 0:c_string, 1:wide_string, 2:int, 3:hex.")
             if index in result or (count is not None and index >= count):
                 raise ValueError(f"Duplicate or out-of-range index {index}.")
-            result[index] = presets[name](index)
+            if name in presets:
+                result[index] = presets[name](index)
+            elif re.fullmatch(r"[iu](8|16|32|64|128)", name):
+                result[index] = ArgTypeSpec.typed(index, DataType.integer(int(name[1:]) // 8, name[0] == "i"))
+            elif name in ("f32", "f64"):
+                result[index] = ArgTypeSpec.typed(index, DataType.floating(int(name[1:]) // 8))
+            elif name in ("utf8", "utf16", "utf32"):
+                result[index] = ArgTypeSpec.typed(index, DataType.string("utf-" + name[3:]))
+            elif name.startswith("buffer@"):
+                length = number(name[7:])
+                if length == index or (count is not None and length >= count):
+                    raise ValueError("Specify a different argument as the buffer length.")
+                result[index] = ArgTypeSpec.buffer(index, length)
+            elif name.startswith("named="):
+                result[index] = ArgTypeSpec.typed(index, DataType.named(name[6:].strip()))
+            else:
+                raise ValueError("Expected a type like 0:c_string, 1:i32, 2:f64, 3:buffer@1 or 4:named=Item.")
     return result
 
 
@@ -66,6 +82,11 @@ def display(value) -> str:
         return value.reason.name + (f" ({clean(value.detail)})" if value.detail else "")
     if isinstance(value, Concrete):
         item = value.value
+        if type(item) is AggregateValue:
+            try:
+                return clean(json.dumps(item.to_dict(), ensure_ascii=False), 2048)
+            except (TypeError, ValueError):
+                return "Invalid aggregate"
         if type(item) is int:
             return f"{item:#x}"
         if type(item) in (bytes, bytearray, str, float, bool, type(None)):
@@ -120,6 +141,8 @@ class SiteRows:
         label = f"arg{arg.index}"
         if arg.type_name:
             label += f" ({arg.type_name})"
+        if arg.comparison:
+            label += " · " + arg.comparison.status.value
         if len(arg.candidates) > 1:
             label += f" · {len(arg.candidates)} alternatives"
         return cells + [clean(label), display(arg.raw_value), display(arg.processed_value)]
@@ -138,6 +161,10 @@ def evidence(site, arg, *, branches_only=False):
     yield Detail(site.func_ea, "Target", address(site.func_ea))
     yield Detail(site.call_ea, "Raw", display(arg.raw_value))
     yield Detail(site.call_ea, "Processed", display(arg.processed_value))
+    if arg.comparison:
+        yield Detail(site.call_ea, "Comparison", arg.comparison.status.value)
+        yield Detail(site.call_ea, "Instructions", display(arg.comparison.raw))
+        yield Detail(site.call_ea, "Hex-Rays", display(arg.comparison.hexrays))
     if not arg.trace:
         return
     yield Detail(None, "Coverage", f"Complete: {arg.is_complete} · truncated: {arg.trace.truncated}")
@@ -256,6 +283,7 @@ def summary(report):
         f"Arguments · {stats.concrete} concrete · {stats.symbolic} symbolic · {stats.unknown} unknown",
     ]
     lines.extend(f"{key.name} · {count}" for key, count in stats.reasons.items())
+    lines.extend(f"Comparison · {key.value} · {count}" for key, count in stats.comparisons.items())
     if report.cancelled:
         lines.append("Cancelled. Only completed call sites are included.")
     failures = getattr(report, "failures", ())

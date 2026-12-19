@@ -39,6 +39,8 @@ def _caller_range(slot: ArgSlot, port: IdaPort) -> EntrySlot | None:
     """Translate a caller location into the coordinate system of the overlap validator."""
     if not isinstance(slot, ArgSlot) or type(slot.index) is not int:
         raise ConventionError("invalid argument slot")
+    if slot.floating or slot.kind is SlotKind.COMPOSITE:
+        return None
     word = port.pointer_size()
     size = word if slot.size is None else slot.size
     if type(size) is not int or size not in (1, 2, 4, 8):
@@ -158,7 +160,9 @@ class AnalysisSession:
             raw = ex._argument_slots(convention, total)
             if raw is None:
                 raise ConventionError("unknown slots")
-            ranges = validate_entry_slots([_caller_range(s, ex.port) for s in raw], total, ex.port)
+            ranges = validate_entry_slots(
+                [_caller_range(s, ex.port) for s in raw], total, ex.port, slots=raw, caller=True
+            )
             entries = ex._entry_slots(convention, count)
             name = _convention_name(convention)
             # A prefix suffices to observe a requested argument. It does

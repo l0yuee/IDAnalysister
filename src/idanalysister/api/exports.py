@@ -85,7 +85,7 @@ def _display(value: dict) -> tuple[str, str, str]:
     if kind == "Concrete":
         kind += "/" + value["kind"]
         data = value["value"]
-        if type(data) is dict:
+        if type(data) is dict and data.get("encoding") == "hex":
             text = "hex:" + data["data"]
         elif type(data) is int and abs(data) >= 10**15:
             # Even a JSON-safe integer can exceed spreadsheet precision.
@@ -131,6 +131,9 @@ _COLUMNS = (
     "cancelled",
     "complete",
     "error",
+    "comparison",
+    "instruction_value",
+    "hexrays_value",
 )
 
 
@@ -177,6 +180,12 @@ def _argument_columns(arg: dict) -> dict:
         processed_value=processed,
         reason=reason,
     )
+    if pair := arg.get("comparison"):
+        fields.update(
+            comparison=pair["status"],
+            instruction_value=_compact(pair["raw"]),
+            hexrays_value=_compact(pair["hexrays"]),
+        )
     if (trace := arg["trace"]) is not None:
         for key in ("candidates", "assumptions", "evidence"):
             fields[key] = _compact(trace[key])
@@ -273,6 +282,9 @@ def _summary(report: _Report) -> str:
     if stats.reasons:
         entries = "".join(f"<li><code>{_html(k.name)}</code> · {n}</li>" for k, n in stats.reasons.items())
         summary += f"<details><summary>Unknown reasons</summary><ul>{entries}</ul></details>"
+    if stats.comparisons:
+        entries = "".join(f"<li>{k.value} · {n}</li>" for k, n in stats.comparisons.items())
+        summary += f"<details open><summary>Engine comparisons</summary><ul>{entries}</ul></details>"
     summary += "</header>\n"
     if not report.complete:
         title = "Analysis cancelled" if report.cancelled else "Incomplete analysis"
@@ -343,6 +355,12 @@ def _site_html(site: dict, status: str) -> str:
             )
         chunks.append("</tbody></table>")
         for arg in site["arguments"]:
+            if pair := arg.get("comparison"):
+                chunks.append(
+                    f'<details open><summary>Arg {arg["index"]} · {pair["status"]}</summary>'
+                    f'<p>Instructions {_value_html(pair["raw"])}</p>'
+                    f'<p>Hex-Rays {_value_html(pair["hexrays"])}</p></details>'
+                )
             if arg["trace"] is not None:
                 chunks.append(_trace_html(arg["index"], arg["trace"]))
     return "".join(chunks) + "</article>\n"

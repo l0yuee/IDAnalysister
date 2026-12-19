@@ -1,66 +1,154 @@
-# Call-site benchmarks / 调用点性能基准
+[中文](README.zh-CN.md)
 
-Run from the checkout root with Python 3.13 or later. The command imports the
-local `src` tree and needs no installation, IDA session, or external data.
+# Evaluating call-site extraction
 
-在仓库根目录用 Python 3.13 或更高版本运行。命令直接加载当前仓库的
-`src`，无需安装软件包、启动 IDA 或提供外部样例。
+Use Python 3.13+ from the checkout root. The commands import this checkout's
+`src` and the benchmark modules live outside the wheel. The default suites run
+offline with `FakeIdaPort`.
+
+## Accuracy and regression checks
+
+```sh
+python -m benchmarks.accuracy
+python -m benchmarks.accuracy --json > baseline.json
+python -m benchmarks.accuracy --baseline baseline.json --fail-on-regression
+```
+
+Save the baseline as UTF-8. Rerun the last command after a code change,
+keeping the same suite, build selections and toolchain. Use a separate
+filename for the new output. The baseline is read as data. It cannot choose
+a compiler, source file or database.
+
+Each sample represents one raw integer argument of one static call. Tests
+use `extract_calls(..., trace=True)` and independent expected value sets.
+The offline suite includes x86 cdecl pushes, Microsoft x64 register and
+stack arguments, a System V x64 tail jump, wraparound, sign extension,
+memory reads and a diamond with two possible values.
+
+| JSON metric | Calculation |
+|---|---|
+| `precision` | Correct concrete answers / all concrete answers |
+| `resolution_rate` | Concrete answers, including incorrect ones / all expected samples |
+| `false_concrete_rate` | Incorrect concrete answers / all expected samples |
+| `unknown_rate` | Explicit unknowns plus missing samples / all expected samples |
+| `candidate_coverage` | Distinct expected alternatives present in the trace candidates / total expected alternatives, counted per argument |
+| `regression_count` | Number of distinct sample keys that regressed relative to the baseline |
+
+An answer is correct only if the oracle permits one integer and the raw
+answer equals it. Choosing 29 from `{29, 31}` as a certain value is a false
+concrete. Reporting both as candidates of an unknown value covers two
+alternatives. A resolved `MemoryRef` is scored using its contents. Symbolic
+answers have their own count. No post-processed value is scored. These
+metrics describe this corpus only and provide no confidence score for a
+particular result.
+
+JSON schema v1 reports numeric ratios between 0 and 1. Empty denominators
+and a missing baseline for the regression count produce `null` (`n/a` in
+the table). The `samples` list preserves stable keys, status, raw integer,
+expected alternatives, observed candidates and any unknown reason. Integers
+in sample records use hexadecimal strings for lossless interchange.
+
+The `regressions` list identifies removed or newly missing samples, new false
+concretes, previously correct answers lost and expected candidates lost.
+Several causes on one key count once. A changed oracle for the same key
+requires a fresh baseline. The CLI returns 1 for detected regressions when
+`--fail-on-regression` is set, 2 for invalid options, invalid baselines or
+unavailable builds, and 0 for a completed measurement without a triggered
+gate. A regression takes precedence over incomplete builds.
+
+### Optional compiler matrix
+
+```sh
+python -m benchmarks.accuracy --suite compiled --compiler gcc --bits 64 --profile release --json
+python -m benchmarks.accuracy --suite compiled --compiler msvc
+python -m benchmarks.accuracy --suite compiled
+python -m benchmarks.accuracy --suite compiled --json > matrix.json
+```
+
+Configure a local IDA Pro installation with `idapro`/idalib and put the
+compilers on `PATH`. For MSVC use a Visual Studio developer prompt with
+`cl.exe`. Windows GCC probes the corresponding MinGW cross-compiler first.
+Run in a separate Python process. Each configuration compiles the bundled
+`benchmarks/callers.c` to a temporary object, opens a private database in
+headless IDA, measures 12 argument positions and discards the database.
+The program is never linked or executed.
+
+| Option | Choices |
+|---|---|
+| `--compiler` | `gcc`, `clang`, `msvc` |
+| `--bits` | `32` (x86 cdecl), `64` (Microsoft or System V x64) |
+| `--profile` | `debug` disables optimization, `frame` optimizes while requesting frame pointers and disabling inlining where available, `release` enables normal optimization |
+
+Each selector defaults to `all`. The matrix uses three unsigned 32-bit
+parameters, including on x64. The source exercises direct constants, local
+arithmetic, a helper eligible for inlining, conditional values and possible
+tail calls. The compiler decides the final code shape. In particular MSVC
+x64 does not offer the x86 `/Oy` switch. The JSON `configurations` array
+records compiler versions when available, requested flags, build status
+and results by profile. Check the reported build status and compiler flags
+when comparing runs.
+
+Unrecognized or ambiguous caller sites count as missing. A missing compiler,
+failed build, unavailable IDA or unsupported object cannot silently reduce
+the denominator. Such a configuration contributes 12 missing samples to
+the overall rates. Restrict the selectors to locally supported configurations
+for an engine-only comparison.
+
+For example, if only MSVC and GCC are on `PATH`, a complete matrix request
+can measure 12 configurations (144 argument positions). It also retains
+six `no_compiler` entries for Clang (72 missing positions). In this case
+the CLI writes the JSON report and exits with status 2. Compare measured
+configurations by summing their individual counts before computing ratios.
+
+### Scoring another fixed corpus
+
+From a checkout with the local package on the Python path, supply an
+exhaustive oracle and a mapping of actual `ArgumentResult` objects.
+The argument IDs should remain stable across builds.
+
+```python
+from benchmarks.scoring import evaluate
+from idanalysister import ArgumentResult, Concrete
+
+expected = {"caller/0": (17,), "caller/1": (29, 31)}
+value = Concrete(17)
+observed = {"caller/0": ArgumentResult(0, value, value)}
+report = evaluate(expected, observed)
+print(report["counts"], report["metrics"])
+```
+
+Unrecognized keys, non-integer or duplicate alternatives, and empty answer
+sets are errors. An omitted observation stays in the denominator.
+
+## Performance
 
 ```sh
 python -m benchmarks.run
 python -m benchmarks.run --iterations 500 --batch-size 32 --json
 ```
 
-## English
-
-Each row measures 100 queries by default. Each fixture uses a synthetic
-Microsoft x64 caller and one argument in ECX. All results are checked outside
-the timer. An incorrect value, missing definition evidence or incomplete
-branch candidates stops the run.
+Each row measures 100 queries by default with a simulated Microsoft x64
+caller and one argument in ECX. Each case runs with tracing enabled and
+disabled. Every result is checked outside the timer.
 
 | Case | Timed query | Expected result |
 |---|---|---|
 | `single` | `extract_call` after a single assignment | 1 |
 | `branch` | `extract_call` after two branches merge | `Unknown(DIVERGENT_PATHS)`, candidates 1 and 2 with tracing |
-| `batch` | `extract_calls` for 32 sites by default | One distinct value per site, from 1 through the batch size |
+| `batch` | `extract_calls` for 32 sites by default | Values from 1 through the batch size |
 
-Each case runs with tracing on and off. After one untimed warm-up, `warm`
-reuses the extractor and `cold` constructs a new one **before** each timer
-starts. Fixture creation, extractor construction, result checks and output
-are excluded. The Python process stays alive throughout.
+After one untimed warm-up, `warm` reuses the extractor and `cold` creates
+a new one before each timer starts. The process stays alive. Mean and
+nearest-rank P50, P95 and P99 measure **whole queries** in milliseconds.
+Throughput divides total sites by total timed seconds. `decodes` and
+`xrefs` count adapter calls per timed query.
 
-Mean and nearest-rank P50, P95 and P99 measure **whole queries** in
-milliseconds. Throughput divides total sites by total timed seconds.
-`decodes` and `xrefs` count adapter calls per query for instruction decoding
-and incoming references. They help check cache reuse and do not measure a
-hit ratio. For comparisons, use the same machine, Python release, iteration
-count and batch size, then compare matching rows across repeated runs.
+A separate untimed query counts instruction cache lookups and reports the
+fraction served without a decode. `peak_python_bytes` measures the peak
+Python allocations tracked by `tracemalloc` during that query, including
+the instrumentation. It is `null` if another profiler owns the tracer.
+Native allocations and total process memory are outside this measure.
 
-`FakeIdaPort` uses in-memory lookups and linear scans. Results include
-these costs but exclude IDA and Hex-Rays. This benchmark cannot establish
-latency or accuracy for real databases.
-
-## 中文
-
-每行默认计时 100 次查询。样例使用模拟的 Microsoft x64 调用方，通过 ECX
-传入一个参数。每次查询都在计时结束后校验结果。参数取值错误、开启追踪后
-缺少定义证据或分支候选不全都会中止基准。
-
-| 场景 | 计时范围 | 预期结果 |
-|---|---|---|
-| `single` | 直线赋值后的 `extract_call` | 1 |
-| `branch` | 两个分支汇合后的 `extract_call` | `Unknown(DIVERGENT_PATHS)`，开启追踪后有候选值 1 和 2 |
-| `batch` | `extract_calls`，默认 32 个调用点 | 各调用点的值从 1 到批量大小依次递增 |
-
-每个场景分别开启和关闭追踪。预热一次后，热缓存 `warm` 复用提取器，冷缓存
-`cold` 在每次计时开始前新建提取器。整个过程使用同一个 Python 进程。
-样例构建、提取器初始化、结果校验和输出均不计时。
-
-平均耗时、P50、P95 和 P99 都以**整次查询**为单位，耗时以毫秒表示，
-百分位数采用最近秩法。吞吐量等于处理的调用点总数除以总计时秒数。
-`decodes` 和 `xrefs` 表示每次查询平均调用底层适配器的指令解码、传入交叉引用
-查询次数，可用于检查缓存复用情况，不能直接当作缓存命中率。比较不同版本时，
-应固定机器、Python 版本、查询次数和批量大小，多次运行后对比相同场景。
-
-`FakeIdaPort` 的内存查找和线性扫描开销包含在计时中。基准未运行 IDA 或
-Hex-Rays，无法据此推断真实数据库的延迟或准确率。
+Keep machine, Python release, iteration count and batch size fixed for
+comparisons. These synthetic measurements include in-memory adapter costs
+and exclude IDA and Hex-Rays.

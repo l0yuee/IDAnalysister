@@ -8,7 +8,32 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 0.5.0 新功能
+## 0.6.0 新功能
+
+现在可以逐个参数比较指令引擎和 Hex-Rays 的结果，解释复杂类型，还能用一个参数决定另一个参数的读取长度。下面的 x86 fastcall 示例中，ECX 指向缓冲区，EDX 保存字节数。请将调用地址替换为当前数据库中的实际地址。
+
+```python
+from idanalysister import FASTCALL, ArgTypeSpec, DataType, ParamExtractor
+
+specs = {
+    0: ArgTypeSpec.buffer(0, length_from_arg=1, max_length=64),
+    1: ArgTypeSpec.typed(1, DataType.integer(4)),
+}
+with ParamExtractor(engine_mode="compare") as extractor:
+    site = extractor.extract_call(0x40100A, convention=FASTCALL, num_args=2, arg_types=specs, trace=True)
+
+arg = site.argument(0)
+print(arg.comparison.status if arg.comparison else arg.raw_value, arg.processed_value)
+site.export_json("verified.json")
+```
+
+若长度为 4，解释器会读取完整的 4 字节，包括内嵌的零字节。若两个引擎给出的长度冲突，解释器会放弃读取。没有反编译器时，指令引擎已解析出的值会标为 `raw_only`。查看双方证据的方法见[双引擎比较指南](document/user_manual.zh-CN.md#317-类型解释与双引擎比较)。
+
+- 通过[类型声明](document/types.zh-CN.md)解释数组、结构体、指针、枚举、位标志、字符串和 IDA 本地类型。
+- 用原型或自定义调用约定描述[寄存器对、分散参数和标量浮点数](document/abi.zh-CN.md)。
+- 运行[准确率评测](benchmarks/README.zh-CN.md)，比较回归基线，或构建多编译器测试样本。
+
+## 0.5.0 跨函数分析
 
 现在可以生成函数摘要、识别简单包装函数和尾跳转，并跨函数追溯实参和返回值。以下 x86 fastcall 示例中，两个调用者分别向包装函数传入 41 和 72。包装函数的第一条指令调用 `leaf(x)`，后者返回 `x + 1`。请将示例地址和函数签名替换为当前数据库中的实际值。
 
@@ -103,7 +128,7 @@ print(site.to_json())
 - **带类型、带后处理的输出**：声明"第 1 个参数是一个 C 字符串"、"第 2 个参数是一个以十六进制显示的整数"，或者绑定你自己写的后处理器（解密例程、结构体字段读取器,或任何其他逻辑）到指定的参数序号。
 - **函数内部的正向值解析（3.3）**：给定一个函数、一个参数序号和函数体内某条目标指令地址，得到该参数**在这一点**的值——典型场景是一个指针参数在经过解密循环后指针本身没有变化，即便它所指向的内容已经被修改。
 - **诚实的"不知道"**：任何无法解析的值都是一个带有具体、可检查原因的 `Unknown` 类型（预算耗尽、控制流路径分叉不一致、指令不受支持、内存读取失败……)——框架不会编造数值,公开 API 也绝不会抛出未处理的异常。如果某个局部变量的地址被传给了一次可能修改它的调用，其值同样会被报告为 `Unknown`。仍然保留的少数假设（不做通用别名分析；假定全局变量在调用前后保持不变）列在 [`document/architecture.md`](document/architecture.md#what-is-still-assumed) 中。
-- **可选的 Hex-Rays 交叉验证**：如果本地有已授权的反编译器，可以将其作为原始引擎判定为"未知"时的次要兜底来源——默认关闭、按需开启，且每一个结果都会标注是哪个引擎产出的。
+- **可选的 Hex-Rays 比较模式**会逐个核对实参并保留双方结果。兜底模式只填补未知值。默认只使用指令引擎。
 
 ## 项目结构与模块职责
 

@@ -10,10 +10,9 @@ requirement on installs without it. It is also an *optimizing* layer —
 simplification, which can obscure exactly which raw instruction form
 produced a value, something the framework's raw `core.engine_backward`
 path is built to preserve with precise provenance. Hex-Rays therefore only
-ever supplements the raw engines: `api.facade.ParamExtractor(use_hexrays_fallback=True)`
-retries an argument through here *only* when the raw walk returned
-`Unknown`, and the result is tagged `source="hexrays_fallback"` on
-`api.results.ArgumentResult` rather than silently blended in.
+supplements the raw engines. Fallback mode only retries unknowns. Compare
+mode collects independent answers for all arguments and exposes disagreements
+before interpretation. Neither mode discards the instruction-level trace.
 
 This module is the only place `ida_hexrays` is imported; availability is
 probed defensively so its absence never affects the raw path.
@@ -29,6 +28,9 @@ exercised against a live decompiler session while writing it.
 """
 
 from __future__ import annotations
+
+import math
+import struct
 
 from idanalysister.adapters.ida_operand_decode import unsigned_of_width
 from idanalysister.core.diagnostics import UnknownReason
@@ -51,9 +53,10 @@ def available() -> bool:
 
 
 class HexraysBackend:
-    """Stateless wrapper around `ida_hexrays.decompile_func`. Every public
-    method returns `None` (rather than raising) when decompilation or
-    lookup fails, so callers can fall back to the raw engines unconditionally."""
+    """Read call arguments without retaining a live decompiler object.
+
+    A failed lookup or decompilation leaves the instruction results usable.
+    """
 
     def resolve_call_args(self, call_ea: int, num_args: int) -> dict[int, ValueLattice] | None:
         try:
@@ -72,12 +75,20 @@ class HexraysBackend:
         import ida_funcs
         import ida_hexrays
 
-        pfn = ida_funcs.get_func(call_ea)
-        if pfn is None:
-            return None
         # `cfunc` owns the microcode: everything read from `cfunc.mba` is
         # only valid for as long as this reference is alive.
-        cfunc = ida_hexrays.decompile_func(pfn, None, ida_hexrays.DECOMP_NO_WAIT)
+        if hasattr(ida_hexrays, "decompile_function") and hasattr(ida_funcs, "get_func_start"):
+            import ida_idaapi
+
+            start = ida_funcs.get_func_start(call_ea)
+            if start is None or start == ida_idaapi.BADADDR:
+                return None
+            cfunc = ida_hexrays.decompile_function(start, None, ida_hexrays.DECOMP_NO_WAIT)
+        else:
+            pfn = ida_funcs.get_func(call_ea)
+            if pfn is None:
+                return None
+            cfunc = ida_hexrays.decompile_func(pfn, None, ida_hexrays.DECOMP_NO_WAIT)
         if cfunc is None or cfunc.mba is None:
             return None
         return self._read_call_args(cfunc.mba, call_ea, num_args)
@@ -116,9 +127,21 @@ class HexraysBackend:
 
         try:
             if mop.t == ida_hexrays.mop_n and mop.nnn is not None:
+                if type(mop.size) is not int or mop.size not in (1, 2, 4, 8) or type(mop.nnn.value) is not int:
+                    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "unsupported microcode integer width")
                 value = mop.nnn.value
                 # Widened to 64 bits, as everywhere else in IDA.
                 return Concrete(unsigned_of_width(value, mop.size), ValueKind.INT)
+            if mop.t == getattr(ida_hexrays, "mop_fn", None) and mop.fpc is not None:
+                size = mop.size
+                if type(size) is not int or size not in (4, 8) or mop.fpc.nbytes != size:
+                    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "unsupported microcode float width")
+                number = mop.fpc.fnum.float
+                if type(number) is not float or not math.isfinite(number):
+                    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "non-finite microcode float")
+                if size == 4:
+                    number = struct.unpack("<f", struct.pack("<f", number))[0]
+                return Concrete(number, ValueKind.FLOAT)
             if mop.t == ida_hexrays.mop_a and mop.a is not None and mop.a.t == ida_hexrays.mop_v:
                 return Concrete(mop.a.g, ValueKind.POINTER)
             if mop.t == ida_hexrays.mop_v:

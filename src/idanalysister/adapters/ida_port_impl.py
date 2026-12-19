@@ -30,7 +30,7 @@ from idanalysister.adapters.x86_implicit import (
     store_size,
     writes_unflagged_operand,
 )
-from idanalysister.core.ida_types import ArgLocation, BasicBlockInfo, FunctionPrototype, RegisterView
+from idanalysister.core.ida_types import ArgLocation, ArgPart, BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.logging_ import get_logger
 
@@ -254,6 +254,12 @@ class IdaPortImpl(IdaPort):
 
     # -- calling convention / type info -------------------------------------------
     @_safe(default=None)
+    def get_named_type(self, name: str):
+        from idanalysister.adapters.ida_decl import named_type
+
+        return named_type(name, self.pointer_size())
+
+    @_safe(default=None)
     def get_prototype(self, func_ea: int) -> FunctionPrototype | None:
         import ida_nalt
         import ida_typeinf
@@ -288,6 +294,7 @@ class IdaPortImpl(IdaPort):
             size = arg.type.get_size()
             if size == ida_typeinf.BADSIZE:
                 size = None
+            floating = arg.type.is_floating()
             if loc.is_reg1() and not loc.regoff():
                 reg = loc.reg1()
                 locations.append(
@@ -297,6 +304,7 @@ class IdaPortImpl(IdaPort):
                         reg=reg,
                         reg_name=_reg_name(reg),
                         size=size,
+                        floating=floating,
                     )
                 )
             elif loc.is_stkoff():
@@ -306,18 +314,15 @@ class IdaPortImpl(IdaPort):
                         is_register=False,
                         stack_offset=loc.stkoff(),
                         size=size,
+                        floating=floating,
                     )
                 )
             else:
-                # Register pairs (`__int64@<edx:eax>`) and scattered /
-                # register-relative / custom argloc kinds are not
-                # representable as a single ArgSlot yet — omit rather than
-                # guess. `arg_count` still counts them.
-                _logger.debug(
-                    "Unsupported argloc kind for %s arg %d; omitting from prototype",
-                    hex(func_ea),
-                    index,
-                )
+                parts = self._argument_parts(loc, size)
+                if parts:
+                    locations.append(ArgLocation(index, False, size=size, parts=parts, floating=floating))
+                else:
+                    _logger.debug("Unsupported location for %s arg %d", hex(func_ea), index)
 
         width, is_void = (None, False) if guessed else self._scalar_return_info(details)
         return FunctionPrototype(
@@ -329,6 +334,32 @@ class IdaPortImpl(IdaPort):
             return_size=width,
             returns_void=is_void,
         )
+
+    @_safe(default=())
+    def _argument_parts(self, loc, size: int | None) -> tuple[ArgPart, ...]:
+        """IDA numbers the low register first in a pair. Scattered
+        locations encode offsets in bytes, even for a mixed stack layout.
+        Keep each SWIG owner alive while reading its borrowed fragments.
+        """
+        if type(size) is not int or not 2 <= size <= 16:
+            return ()
+        if loc.is_reg2() and size in (2, 4, 8, 16):
+            half = size // 2
+            return (ArgPart(0, half, reg=loc.reg1()), ArgPart(half, half, reg=loc.reg2()))
+        if not loc.is_scattered():
+            return ()
+        fragments = loc.scattered()
+        if not 2 <= len(fragments) <= 16:
+            return ()
+        result = []
+        for piece in fragments:
+            if piece.is_reg1() and not piece.regoff():
+                result.append(ArgPart(piece.off, piece.size, reg=piece.reg1()))
+            elif piece.is_stkoff():
+                result.append(ArgPart(piece.off, piece.size, stack_offset=piece.stkoff()))
+            else:
+                return ()
+        return tuple(result)
 
     @_safe(default=(0, False))
     def _scalar_return_info(self, details) -> tuple[int, bool]:
@@ -440,6 +471,8 @@ class IdaPortImpl(IdaPort):
         reg = self.register_by_name(name)
         if reg is None:
             return None
+        if name.lower().startswith("xmm"):
+            return 16
         # Ask for the exact spelling, starting with byte registers: the
         # IDP may give the same name for several sizes of a dedicated AL/AH.
         for width in (1, 2, 4, 8):
@@ -461,6 +494,9 @@ class IdaPortImpl(IdaPort):
                 # Volatile under cdecl, stdcall, fastcall and thiscall
                 # alike; ebx/esi/edi/ebp are callee-saved in all four.
                 names = ("eax", "ecx", "edx")
+            # Scalar vector results cannot be propagated through an
+            # intervening call. A custom ABI may also clobber XMM6+.
+            names += tuple(f"xmm{i}" for i in range(32))
             regs = {self.register_by_name(name) for name in names}
             self._call_clobbered = frozenset(r for r in regs if r is not None)
         return self._call_clobbered
@@ -482,6 +518,16 @@ class IdaPortImpl(IdaPort):
             name = ida_idp.get_reg_name(reg, width)
             if not name:
                 continue
+            # IDA reports 128 bits for any size requested of XMM. Map
+            # YMM/ZMM writes to the same identity and model low lanes
+            # explicitly. A scalar write can never define a wider lane.
+            vector = name.lower()
+            if vector.startswith(("xmm", "ymm", "zmm")) and vector[3:].isdigit():
+                parent = self.register_by_name("xmm" + vector[3:])
+                lane = size_bytes or {"x": 16, "y": 32, "z": 64}[vector[0]]
+                if parent is not None and lane in (1, 2, 4, 8, 16, 32, 64):
+                    view = RegisterView(parent, 0, lane * 8, 512, write_defines_parent=lane == 64)
+                break
             bitrange = ida_bitrange.bitrange_t()
             parent_name = ida_idp.get_reg_info(name, bitrange)
             if not parent_name:
@@ -602,6 +648,8 @@ class IdaPortImpl(IdaPort):
             and bool(operands)
             and operands[0].kind is OperandKind.REG
             and lowers_first_operand(mnem, operands[-1].kind is OperandKind.IMMEDIATE),
+            stack_destination_adjusted=is_x86 and popped_before_addressing(mnem)
+            and bool(operands) and operands[0].is_memory and operands[0].reg == self.stack_pointer_reg(),
         )
 
     def _correct_memory_operand(self, op: Operand, mnem: str) -> Operand:
@@ -634,7 +682,10 @@ class IdaPortImpl(IdaPort):
         )
         if key not in self._implicit_writes:
             prefix = _REGISTER_PREFIX[self.pointer_size()]
-            names = (name if name.startswith("r") else prefix + name for name in implicit_register_writes(*key))
+            if mnem == "vzeroall" or mnem.startswith(("fxrstor", "xrstor")):
+                names = (f"xmm{i}" for i in range(32))
+            else:
+                names = (name if name.startswith("r") else prefix + name for name in implicit_register_writes(*key))
             registers = (self.register_by_name(name) for name in names)
             self._implicit_writes[key] = tuple(reg for reg in registers if reg is not None)
         return self._implicit_writes[key]
