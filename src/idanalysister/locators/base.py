@@ -68,6 +68,7 @@ class ResolutionContext:
         resolve_register: Callable[..., ValueLattice],
         resolve_memory: Callable[[int | None, int, int, int], ValueLattice],
         dereference: Callable[[int, int], ValueLattice],
+        choose: Callable[[str, int, tuple[int, ...]], int | None] | None = None,
     ):
         self.port = port
         self.cache = cache
@@ -75,6 +76,9 @@ class ResolutionContext:
         self.resolve_register = resolve_register
         self.resolve_memory = resolve_memory
         self.dereference = dereference
+        # Optional alternative exploration. None means use the ordinary
+        # conservative result even when tracing is enabled.
+        self.choose = choose
 
 
 class OutcomeKind(Enum):

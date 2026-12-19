@@ -24,6 +24,17 @@ from idanalysister.core.values import (
 )
 
 
+def _number(value: object) -> bool:
+    # Only format built-in numbers. Extensions can override formatting,
+    # and conversion of a very large integer to decimal can itself fail.
+    return type(value) is float or (type(value) is int and value.bit_length() <= 512)
+
+
+def _symbolic_difference(a: str, b: str) -> Unknown:
+    detail = f"{a!r} vs {b!r}" if type(a) is type(b) is str else "different symbolic expressions"
+    return unknown(UnknownReason.DIVERGENT_SYMBOLIC, detail=detail)
+
+
 def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
     if isinstance(a, Unknown):
         return a
@@ -34,22 +45,28 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
             # `kind` is a formatting hint, not part of the value: `mov eax,
             # offset x` and `lea eax, x` agree. Keep the more telling one.
             return b if b.kind is ValueKind.POINTER else a
-        return unknown(UnknownReason.DIVERGENT_PATHS, detail=f"{a.value!r} vs {b.value!r}")
+        detail = "different concrete values"
+        if _number(a.value) and _number(b.value):
+            detail = f"{a.value} vs {b.value}"
+        return unknown(UnknownReason.DIVERGENT_PATHS, detail=detail)
     if isinstance(a, Symbolic) and isinstance(b, Symbolic):
         if a.expr == b.expr:
             return a
-        return unknown(UnknownReason.DIVERGENT_SYMBOLIC, detail=f"{a.expr!r} vs {b.expr!r}")
+        return _symbolic_difference(a.expr, b.expr)
     if isinstance(a, MemoryRef) and isinstance(b, MemoryRef):
         if a.addr == b.addr:
             return MemoryRef(addr=a.addr, value=join(a.value, b.value))
-        return unknown(UnknownReason.DIVERGENT_PATHS, detail=f"{a.addr:#x} vs {b.addr:#x}")
+        detail = "different memory addresses"
+        if type(a.addr) is type(b.addr) is int:
+            detail = f"{a.addr:#x} vs {b.addr:#x}"
+        return unknown(UnknownReason.DIVERGENT_PATHS, detail=detail)
     if isinstance(a, MutatedRegion) and isinstance(b, MutatedRegion):
         if a.base_expr == b.base_expr:
             return a
-        return unknown(UnknownReason.DIVERGENT_SYMBOLIC, detail=f"{a.base_expr!r} vs {b.base_expr!r}")
+        return _symbolic_difference(a.base_expr, b.base_expr)
     # Different lattice shapes entirely (e.g. Concrete vs Symbolic) — no
     # sound way to reconcile without deeper reasoning.
-    return unknown(UnknownReason.DIVERGENT_PATHS, detail=f"{a!r} vs {b!r}")
+    return unknown(UnknownReason.DIVERGENT_PATHS, detail="different kinds of values")
 
 
 def join_all(values: Iterable[ValueLattice]) -> ValueLattice:

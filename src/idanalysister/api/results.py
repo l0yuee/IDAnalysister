@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from os import PathLike
 
+from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.values import ValueLattice
 
 
+class _JsonResult:
+    def to_dict(self) -> dict:
+        from idanalysister.api.reporting import to_dict
+
+        return to_dict(self)
+
+    def to_json(self, *, indent: int | None = 2) -> str:
+        from idanalysister.api.reporting import to_json
+
+        return to_json(self, indent=indent)
+
+    def export_json(self, path: str | PathLike[str], *, indent: int | None = 2) -> None:
+        from idanalysister.api.reporting import export_json
+
+        export_json(self, path, indent=indent)
+
+
 @dataclass(frozen=True)
-class ArgumentResult:
+class ArgumentResult(_JsonResult):
     index: int
     #: The value as directly resolved by the backward/forward engine,
     #: before any post-processing (still fully dereferenced per the "never
@@ -27,6 +46,37 @@ class ArgumentResult:
     #: — see `adapters.hexrays_backend`). Never silently blended: a caller
     #: can always tell which engine is responsible for a given value.
     source: str = "raw"
+    #: Optional evidence from the original raw pass, even if a later
+    #: decompiler fallback or post-processor supplied a different answer.
+    trace: ArgumentTrace | None = None
+
+    @property
+    def evidence(self) -> tuple[EvidenceStep, ...]:
+        return self.trace.evidence if self.trace else ()
+
+    @property
+    def path_evidence(self) -> tuple[EvidenceStep, ...]:
+        """Control-flow choices and outcomes, in exploration order."""
+        kinds = {"merge", "conditional_move", "path", "alternative", "loop", "incomplete_cfg", "limit"}
+        return tuple(event for event in self.evidence if event.kind in kinds)
+
+    @property
+    def assumptions(self) -> tuple[str, ...]:
+        return self.trace.assumptions if self.trace else ()
+
+    @property
+    def candidates(self) -> tuple[Candidate, ...]:
+        return self.trace.candidates if self.trace else ()
+
+    @property
+    def is_complete(self) -> bool | None:
+        """Coverage of raw alternatives. None means tracing was disabled."""
+        return self.trace.is_complete if self.trace else None
+
+    @property
+    def is_unique(self) -> bool | None:
+        """A single raw alternative with no missing outcomes."""
+        return self.is_complete and len(self.candidates) == 1
 
     @property
     def is_known(self) -> bool:
@@ -34,7 +84,7 @@ class ArgumentResult:
 
 
 @dataclass(frozen=True)
-class CallSiteResult:
+class CallSiteResult(_JsonResult):
     call_ea: int
     func_ea: int
     arguments: tuple[ArgumentResult, ...]
@@ -47,7 +97,7 @@ class CallSiteResult:
 
 
 @dataclass(frozen=True)
-class ExtractionReport:
+class ExtractionReport(_JsonResult):
     func_ea: int
     call_sites: tuple[CallSiteResult, ...]
 

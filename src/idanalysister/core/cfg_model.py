@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from idanalysister.core.ida_types import BasicBlockInfo
@@ -51,6 +52,31 @@ class CfgModel:
     def successors(self, block: BasicBlockInfo) -> tuple[BasicBlockInfo, ...]:
         by_start: dict[int, BasicBlockInfo] = self._by_start  # type: ignore[attr-defined]
         return tuple(by_start[s] for s in block.succ_starts if s in by_start)
+
+    @cached_property
+    def cyclic_starts(self) -> frozenset[int]:
+        """Loop members, in linear space even for many consecutive diamonds.
+
+        Kosaraju's second pass follows incoming edges in decreasing finish
+        order. Include unreachable components and one-block self-loops.
+        """
+        seen: set[int] = set()
+        cyclic: set[int] = set()
+        for start in self.reverse_postorder(*self.blocks):
+            if start in seen:
+                continue
+            root = self.block_at(start)
+            component = {start}
+            pending = [root]
+            while pending:
+                for pred in self.predecessors(pending.pop()):
+                    if pred.start_ea not in seen and pred.start_ea not in component:
+                        component.add(pred.start_ea)
+                        pending.append(pred)
+            seen.update(component)
+            if len(component) > 1 or start in root.succ_starts:
+                cyclic.update(component)
+        return frozenset(cyclic)
 
     def blocks_after(self, start: int) -> frozenset[int]:
         """Start addresses of the blocks reachable from the end of block

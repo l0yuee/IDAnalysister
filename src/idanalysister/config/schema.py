@@ -71,6 +71,8 @@ def _build_convention(spec) -> CallingConvention:
 def _build_arg_type(index: int, spec: dict) -> ArgTypeSpec:
     kind = spec.get("type")
     label = spec.get("label")
+    if label is not None and type(label) is not str:
+        raise ValueError(f"label must be text or null for argument {index}")
     if kind in ("c_string", "wide_string"):
         max_len = _nonnegative_int(spec.get("max_len", 4096), "max_len")
         factory = ArgTypeSpec.c_string if kind == "c_string" else ArgTypeSpec.wide_string

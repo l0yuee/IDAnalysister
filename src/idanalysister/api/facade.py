@@ -16,6 +16,7 @@ registering a custom locator on one session cannot affect another (see
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
@@ -24,17 +25,51 @@ from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
 from idanalysister.conventions.templates import by_name
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_backward import BackwardResolver
+from idanalysister.core.evidence import TraceRecorder, describe
 from idanalysister.core.insn_cache import InstructionCache
+from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.values import ValueLattice, unknown
 from idanalysister.errors import ConventionError
 from idanalysister.locators.base import LocatorRegistry, default_registry
 from idanalysister.logging_ import get_logger
+from idanalysister.postproc.base import PostProcessorChain
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
     from idanalysister.typespec.argtype import ArgTypeSpec
 
 _logger = get_logger("api.facade")
+
+
+@dataclass(frozen=True)
+class _CallPlan:
+    """Shared by all sites in a batch, including convention selection."""
+
+    convention: CallingConvention
+    num_args: int
+    slots: list[ArgSlot] | None
+    arg_types: dict[int, ArgTypeSpec] | None
+    trace_origin: str | None
+
+
+def _check_ea(name: str, ea: int) -> None:
+    if type(ea) is not int or not 0 <= ea < (1 << 64) - 1:
+        raise ValueError(f"{name} must be a valid address")
+
+
+def _direct_target(call: Instruction) -> int | None:
+    # In 'call [address]', the address names a pointer slot, not the callee.
+    op = call.operand(0)
+    return op.addr if op and op.kind in (OperandKind.NEAR, OperandKind.FAR) else None
+
+
+def _convention_name(convention: CallingConvention) -> str:
+    """An extension's display property should not influence its analysis."""
+    try:
+        name = convention.name
+    except Exception:
+        name = None
+    return name if type(name) is str else type(convention).__name__
 
 
 class ParamExtractor:
@@ -46,7 +81,15 @@ class ParamExtractor:
         max_blocks: int = 64,
         cache_size: int = 4096,
         use_hexrays_fallback: bool = False,
+        *,
+        max_evidence: int = 128,
+        max_candidates: int = 8,
     ):
+        for name, limit in (("max_evidence", max_evidence), ("max_candidates", max_candidates)):
+            if type(limit) is not int or limit <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        self.max_evidence = max_evidence
+        self.max_candidates = max_candidates
         self.port = port if port is not None else _default_port()
         self.registry = registry if registry is not None else default_registry()
         self.max_steps = max_steps
@@ -68,13 +111,61 @@ class ParamExtractor:
         convention: CallingConvention | None = None,
         num_args: int | None = None,
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
+        *,
+        trace: bool = False,
     ) -> ExtractionReport:
-        resolved_convention, resolved_num_args = self._resolve_convention(func_ea, convention, num_args)
-        slots = self._argument_slots(resolved_convention, resolved_num_args)
-        call_sites = []
-        for call_ea in sorted(self.cache.code_refs_to(func_ea)):
-            call_sites.append(self._extract_one_call_safe(call_ea, func_ea, slots, resolved_num_args, arg_types))
-        return ExtractionReport(func_ea=func_ea, call_sites=tuple(call_sites))
+        """Analyze IDA's known references, optionally recording evidence per argument."""
+        _check_ea("func_ea", func_ea)
+        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace)
+        sites = []
+        for ea in sorted(self.cache.code_refs_to(func_ea)):
+            call = self._transfer_at(ea)
+            # IDA's jump xrefs can include conditional branches. Retain
+            # undecodable references so the caller still gets diagnostics.
+            if call and not call.is_call and call.mnem != "jmp":
+                continue
+            sites.append(self._extract_one_call_safe(ea, func_ea, plan, call))
+        return ExtractionReport(func_ea=func_ea, call_sites=tuple(sites))
+
+    def extract_call(
+        self,
+        call_ea: int,
+        func_ea: int | None = None,
+        convention: CallingConvention | None = None,
+        num_args: int | None = None,
+        arg_types: "dict[int, ArgTypeSpec] | None" = None,
+        *,
+        trace: bool = False,
+    ) -> CallSiteResult:
+        """Analyze one call or tail jump without enumerating other callers.
+
+        Direct code operands identify the target. For indirect transfers,
+        pass the assumed callee as `func_ea`. Invalid call sites, conflicting
+        targets and missing indirect targets raise `ValueError`. Argument
+        resolution failures still return `Unknown` values.
+        """
+        _check_ea("call_ea", call_ea)
+        if func_ea is not None:
+            _check_ea("func_ea", func_ea)
+        call = self._transfer_at(call_ea)
+        if call is None or not self.port.is_instruction_head(call_ea):
+            raise ValueError(f"call_ea {call_ea:#x} is not a decodable instruction head")
+        if not call.is_call and call.mnem != "jmp":
+            raise ValueError(f"call_ea {call_ea:#x} is not a call or tail jump")
+        direct = _direct_target(call)
+        if direct is not None:
+            _check_ea("direct target", direct)
+            if func_ea is not None and direct != func_ea:
+                raise ValueError(f"func_ea conflicts with direct target {direct:#x}")
+            func_ea = direct
+        elif func_ea is None:
+            raise ValueError("func_ea is required for an indirect call or jump")
+        if not call.is_call:
+            owner = self.port.get_func_start(func_ea)
+            if call_ea == func_ea or self.port.get_func_start(call_ea) == func_ea or owner not in (None, func_ea):
+                raise ValueError("a tail jump must target another function's entry")
+        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace)
+        return self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=direct is None)
 
     # -- 3.3: intra-function forward resolution ---------------------------------------
     def resolve_argument_at(
@@ -105,6 +196,34 @@ class ParamExtractor:
             return unknown(UnknownReason.INTERNAL_ERROR)
 
     # -- internals ------------------------------------------------------------------------
+    def _transfer_at(self, ea: int) -> Instruction | None:
+        try:
+            return self.cache.get(ea)
+        except Exception:
+            _logger.exception("Failed to decode transfer at %#x", ea)
+            return None
+
+    def _prepare_call(
+        self,
+        func_ea: int,
+        convention: CallingConvention | None,
+        num_args: int | None,
+        arg_types: dict[int, ArgTypeSpec] | None,
+        trace: bool,
+    ) -> _CallPlan:
+        if type(trace) is not bool:
+            raise ValueError("trace must be a boolean")
+        resolved, count = self._resolve_convention(func_ea, convention, num_args)
+        origin = None
+        if trace:
+            if convention is not None:
+                origin = "explicit"
+            elif isinstance(resolved, inference.PrototypeConvention):
+                origin = "prototype"
+            else:
+                origin = "platform"
+        return _CallPlan(resolved, count, self._argument_slots(resolved, count), arg_types, origin)
+
     def _resolve_convention(
         self, func_ea: int, convention: CallingConvention | None, num_args: int | None
     ) -> tuple[CallingConvention, int]:
@@ -122,7 +241,7 @@ class ParamExtractor:
                 num_args = convention.arg_count
             else:
                 raise ConventionError(
-                    f"num_args must be specified for template-based convention {convention.name!r} "
+                    f"num_args must be specified for template-based convention {_convention_name(convention)!r} "
                     f"(no recognized prototype for function {func_ea:#x})"
                 )
         return convention, num_args
@@ -155,48 +274,151 @@ class ParamExtractor:
         self,
         call_ea: int,
         func_ea: int,
-        slots: list[ArgSlot] | None,
-        num_args: int,
-        arg_types: "dict[int, ArgTypeSpec] | None",
+        plan: _CallPlan,
+        call: Instruction | None,
+        *,
+        explicit_target: bool = False,
     ) -> CallSiteResult:
-        if slots is not None:
+        detail = "could not determine argument slots"
+        if plan.slots is not None:
             try:
-                return self._extract_one_call(call_ea, func_ea, slots, arg_types)
+                return self._extract_one_call(call_ea, func_ea, plan, call, explicit_target)
             except Exception:
                 _logger.exception("Failed to extract arguments at call site %#x", call_ea)
-        failure = unknown(UnknownReason.INTERNAL_ERROR)
+                detail = "call-site extraction failed"
+        failure = unknown(UnknownReason.INTERNAL_ERROR, detail=detail)
+        trace = None
+        if plan.trace_origin:
+            recorder = self._new_recorder()
+            recorder.fail(detail, call_ea)
+            trace = recorder.finish()
         fallback_args = tuple(
-            ArgumentResult(index=i, raw_value=failure, processed_value=failure) for i in range(num_args)
+            ArgumentResult(index=i, raw_value=failure, processed_value=failure, trace=trace)
+            for i in range(plan.num_args)
         )
         return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=fallback_args)
+
+    def _new_recorder(self) -> TraceRecorder:
+        return TraceRecorder(max_evidence=self.max_evidence, max_candidates=self.max_candidates)
+
+    def _trace_slot(
+        self,
+        call_ea: int,
+        func_ea: int,
+        call: Instruction | None,
+        plan: _CallPlan,
+        slot: ArgSlot,
+        explicit_target: bool,
+    ) -> TraceRecorder:
+        rec = self._new_recorder()
+        rec.record("convention", call_ea, f"{plan.trace_origin}: {_convention_name(plan.convention)}")
+        if plan.trace_origin == "platform":
+            rec.assume("platform_convention", call_ea)
+        if isinstance(plan.convention, inference.PrototypeConvention):
+            if plan.convention.guessed:
+                rec.assume("guessed_prototype", call_ea)
+            if slot.index >= plan.convention.arg_count:
+                rec.assume("prototype_extension", call_ea)
+        if call is None:
+            rec.record("error", call_ea, "could not decode transfer instruction")
+        elif _direct_target(call) is None:
+            rec.record("indirect_target", call_ea, "explicit" if explicit_target else "xref", address=func_ea)
+            rec.assume("explicit_indirect_target" if explicit_target else "indirect_xref_target", call_ea)
+        if slot.kind is SlotKind.REGISTER:
+            location = f"register {slot.reg}"
+        elif slot.kind is SlotKind.STACK_PUSH:
+            location = f"push position {slot.stack_push_position}"
+        else:
+            location = f"stack offset {slot.stack_offset}"
+        rec.record("slot", call_ea, f"arg{slot.index}: {location}", width=slot.size)
+        if call and not call.is_call and slot.kind is not SlotKind.REGISTER:
+            rec.record("tail_call", call_ea, "skip return address", width=self.port.pointer_size())
+        return rec
+
+    def _try_hexrays(self, call_ea: int, num_args: int) -> tuple[dict[int, ValueLattice], str]:
+        """A secondary backend failure must not discard the primary answers."""
+        if self._hexrays is None:
+            return {}, "unavailable"
+        try:
+            values = self._hexrays.resolve_call_args(call_ea, num_args)
+            if values is None:
+                return {}, "no result"
+            if not isinstance(values, dict):
+                return {}, "invalid backend result"
+            return values, "no result"
+        except Exception:
+            _logger.exception("Hex-Rays fallback failed at %#x", call_ea)
+            return {}, "backend failure"
+
+    def _postprocess(
+        self, raw: ValueLattice, chain: PostProcessorChain, recorder: TraceRecorder | None
+    ) -> ValueLattice:
+        # Existing extensions can override run(value, port). Never retry them
+        # with a different signature, since processing can have side effects.
+        try:
+            if recorder and getattr(type(chain), "run", None) is PostProcessorChain.run:
+                return chain.run(raw, self.port, recorder=recorder)
+            result = chain.run(raw, self.port)
+            if not isinstance(result, ValueLattice):
+                raise TypeError("expected ValueLattice from post-processing")
+        except Exception:
+            _logger.exception("Post-processor chain failed")
+            result = unknown(UnknownReason.INTERNAL_ERROR, detail="post-processor chain failed")
+        if recorder:
+            recorder.record("postprocess", detail=f"{type(chain).__name__} -> {describe(result)}")
+        return result
 
     def _extract_one_call(
         self,
         call_ea: int,
         func_ea: int,
-        slots: list[ArgSlot],
-        arg_types: "dict[int, ArgTypeSpec] | None",
+        plan: _CallPlan,
+        call: Instruction | None,
+        explicit_target: bool,
     ) -> CallSiteResult:
-        call = self.cache.get(call_ea)
         is_tail_call = None if call is None else not call.is_call
         # Resolved lazily: decompiling a function is expensive, so it only
         # happens if the raw walk actually left an argument unresolved.
-        hexrays_args: dict | None = None
-        hexrays_tried = False
+        hexrays_args = None
+        hexrays_status = ""
         arguments = []
-        for slot in slots:
-            raw = self._resolve_slot(call_ea, slot, is_tail_call)
+        assert plan.slots is not None
+        for slot in plan.slots:
+            recorder = None
+            if plan.trace_origin:
+                recorder = self._trace_slot(call_ea, func_ea, call, plan, slot, explicit_target)
+            try:
+                if recorder is None:
+                    raw = self._resolve_slot(call_ea, slot, is_tail_call)
+                else:
+                    raw = self.resolver.trace_resolution(
+                        recorder, lambda slot=slot: self._resolve_slot(call_ea, slot, is_tail_call)
+                    )
+                if not isinstance(raw, ValueLattice):
+                    raise TypeError("expected ValueLattice from slot resolution")
+            except Exception:
+                _logger.exception("Failed to resolve argument %d at %#x", slot.index, call_ea)
+                raw = unknown(UnknownReason.INTERNAL_ERROR, detail="slot resolution failed")
+                if recorder:
+                    recorder.fail(raw.detail, call_ea)
             source = "raw"
-            if not raw.is_known and self._hexrays is not None:
-                if not hexrays_tried:
-                    hexrays_args = self._hexrays.resolve_call_args(call_ea, len(slots))
-                    hexrays_tried = True
-                fallback_value = hexrays_args.get(slot.index) if hexrays_args else None
+            if not raw.is_known and self.use_hexrays_fallback:
+                if hexrays_args is None:
+                    hexrays_args, hexrays_status = self._try_hexrays(call_ea, plan.num_args)
+                fallback_value = hexrays_args.get(slot.index)
+                status = hexrays_status
+                if fallback_value is not None and not isinstance(fallback_value, ValueLattice):
+                    status = "invalid backend result"
+                    fallback_value = None
+                if recorder:
+                    if fallback_value is not None:
+                        status = describe(fallback_value)
+                    recorder.record("hexrays_fallback", call_ea, f"{describe(raw)} -> {status}")
                 if fallback_value is not None and fallback_value.is_known:
                     raw = fallback_value
                     source = "hexrays_fallback"
-            spec = arg_types.get(slot.index) if arg_types else None
-            processed = spec.postprocessors.run(raw, self.port) if spec is not None else raw
+            spec = plan.arg_types.get(slot.index) if plan.arg_types else None
+            processed = self._postprocess(raw, spec.postprocessors, recorder) if spec is not None else raw
             arguments.append(
                 ArgumentResult(
                     index=slot.index,
@@ -204,6 +426,7 @@ class ParamExtractor:
                     processed_value=processed,
                     label=spec.label if spec else None,
                     source=source,
+                    trace=recorder.finish() if recorder else None,
                 )
             )
         return CallSiteResult(call_ea=call_ea, func_ea=func_ea, arguments=tuple(arguments))

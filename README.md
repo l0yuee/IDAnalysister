@@ -4,19 +4,37 @@
 
 A declarative, interface-based Python framework that runs inside IDA Pro
 (IDAPython) to automate two of the most repetitive tasks in reverse
-engineering: **finding every call site of a function and extracting the
+engineering: **finding known call sites of a function and extracting the
 actual values passed as arguments**, and **resolving what an argument's
 value has become at an arbitrary point inside a function body** (e.g.
 after a decryption loop). It is built strictly on IDA's public `ida_*`
-APIs, is organized as small, independently-extensible components, and is
-designed to never crash — anything it cannot statically determine comes
-back as an explicit, reasoned "unknown" value instead of a guess or an
-exception.
+APIs and small, independently extensible components. Unresolved arguments
+carry a reason. Invalid call sites and configuration errors raise explicit
+exceptions.
 
 See [`document/architecture.md`](document/architecture.md) for the full
 design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
+
+## New in 0.2.0
+
+Use `extract_call` to inspect a single instruction, or pass `trace=True` to
+either call query to collect definitions, assumptions, failure details and
+branch alternatives. The original raw result stays conservative.
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+# Replace this direct call address and convention with ones from your IDB.
+site = ParamExtractor().extract_call(0x401050, convention=CDECL, num_args=1, trace=True)
+arg = site.argument(0)
+print(arg.raw_value, arg.candidates, arg.is_complete, arg.assumptions)
+print(site.to_json())
+```
+
+See [reviewing evidence and exporting JSON](document/user_manual.md#312-review-a-single-call-and-export-evidence)
+and the [offline benchmark](benchmarks/README.md). Tracing defaults to off.
 
 ## The problem it solves
 

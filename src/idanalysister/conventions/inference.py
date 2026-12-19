@@ -41,6 +41,10 @@ class PrototypeConvention(CallingConvention):
     def arg_count(self) -> int:
         return self._prototype.arg_count
 
+    @property
+    def guessed(self) -> bool:
+        return self._prototype.guessed
+
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
         by_index = {loc.index: loc for loc in self._prototype.arg_locations}
         declared: list[ArgSlot] = []

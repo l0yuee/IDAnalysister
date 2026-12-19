@@ -7,6 +7,8 @@ where the answer was plainly there), which `tests/unit` could not see
 because it builds instructions by hand instead of decoding them.
 """
 
+import json
+
 import pytest
 
 from idanalysister import CDECL, ParamExtractor
@@ -46,6 +48,30 @@ def number(value):
         value = value.value
     assert isinstance(value, Concrete), f"expected a number, got {value!r}"
     return value.value
+
+
+def test_trace_on_real_calls_preserves_conclusions_and_branch_origins(callers):
+    extractor = ParamExtractor()
+    target = function_ea("target")
+    plain = extractor.extract_calls(target, CDECL, 1)
+    traced = extractor.extract_calls(target, CDECL, 1, trace=True)
+    assert [(s.call_ea, s.argument(0).raw_value) for s in plain.call_sites] == [
+        (s.call_ea, s.argument(0).raw_value) for s in traced.call_sites
+    ]
+    site = sites_in(traced, "push_diverge")[0]
+    arg = site.argument(0)
+    assert arg.raw_value.reason is UnknownReason.DIVERGENT_PATHS
+    assert arg.is_complete and not arg.is_unique
+    assert {number(c.value) for c in arg.candidates} == {1, 2}
+    for c in arg.candidates:
+        assert any(extractor.port.decode_at(ea).is_push for ea in c.origins)
+    assert extractor.extract_call(site.call_ea, convention=CDECL, num_args=1, trace=True) == site
+    agrees = sites_in(traced, "push_agree")[0].argument(0)
+    assert agrees.is_unique and number(agrees.candidates[0].value) == 9
+    loaded = sites_in(traced, "add_loaded")[0].argument(0)
+    assert "static_memory_snapshot" in loaded.assumptions
+    assert any(step.kind == "memory_read" and step.width == 4 for step in loaded.evidence)
+    assert json.loads(traced.to_json()) == traced.to_dict()
 
 
 # -- inferred prototypes ------------------------------------------------------

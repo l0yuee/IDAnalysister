@@ -154,6 +154,10 @@ class CmovRegRegLocator(Locator):
         return dst is not None and src is not None and dst.kind is OperandKind.REG
 
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
+        if ctx.choose:
+            selected = ctx.choose("conditional_move", instr.ea, (0, 1))
+            if selected is not None:
+                return LocatorOutcome.resolved(read_operand(instr.operand(selected), ctx, instr.ea))
         return LocatorOutcome.resolved(
             unknown(
                 UnknownReason.DIVERGENT_PATHS,

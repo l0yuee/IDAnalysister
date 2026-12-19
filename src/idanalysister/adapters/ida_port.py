@@ -27,6 +27,11 @@ class IdaPort(ABC):
         """Decode the instruction at `ea`. Returns `None` if decoding fails
         or `ea` is not the start of a valid instruction."""
 
+    def is_instruction_head(self, ea: int) -> bool:
+        """Extra boundary check for user-provided call addresses. Override
+        when `decode_at` can also decode inside an existing instruction."""
+        return True
+
     @abstractmethod
     def prev_head(self, ea: int, min_ea: int) -> int | None:
         """Address of the previous instruction head strictly before `ea`,

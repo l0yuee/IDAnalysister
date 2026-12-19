@@ -6,10 +6,9 @@
 values at arbitrary points inside a function body, driven by declarative
 configuration (calling-convention templates, per-argument type hints)
 rather than per-script code. It runs inside IDAPython (IDA Pro ≥ 9.3,
-Python ≥ 3.13) using only public `ida_*` modules, and is built to never
-raise an exception past its public API — anything it cannot statically
-determine is reported as an explicit, reasoned `Unknown`, never a bare
-`None` and never a guess.
+Python ≥ 3.13) using public IDA modules. Unresolved values carry a reason
+in `Unknown`. Invalid query inputs and export errors raise exceptions so a
+caller can correct a request or choose another destination.
 
 ## 2. Two-plane design
 
@@ -295,6 +294,39 @@ outdated value:
   argument slot (`mov dword ptr [rsp+20h], 5`) is taken to be the whole
   argument. The remaining bytes count as padding unless another write
   supplies them for the same call.
+
+### Optional call-site evidence and alternatives (0.2.0)
+
+`extract_call` validates one transfer and its target without scanning xrefs.
+`extract_calls` enumerates known references and excludes decoded conditional
+jumps. Both share a convention, slot layout and query plan per target.
+Tracing is opt-in for both queries. A fresh `core.evidence.TraceRecorder`
+per argument records the convention, slot, definitions, reads, assumptions,
+stopping points and any secondary engine or post-processing events. Only an
+immutable snapshot is attached to the result.
+
+The primary backward walk uses the usual join. When it cannot resolve an
+argument and it observed a choice, the recorder explores alternatives breadth
+first. Each replay starts with fresh query state and pins selected incoming
+edges or conditional-move operands consistently across recursive lookups.
+Recomputing the entire slot preserves downstream slicing, arithmetic and
+dereferences. A divergent store address that could alias the target blocks
+the primary read, even when a different branch has no address definition.
+Missing predecessors stop the query. Cached strongly connected components
+prevent pinning one choice for every iteration of a loop.
+
+Candidate equality follows the value lattice. Definition addresses are
+merged for agreeing alternatives. Every run obeys the normal walk budgets.
+At most `min(64, 4 * max_candidates)` extra walks are attempted per argument.
+Evidence storage and candidate count have separate limits. The trace flags
+distinguish lost evidence from incomplete alternatives. The model does not
+solve branch predicates. Candidate paths may be infeasible. Replays do not
+run post-processors or Hex-Rays and never select the authoritative value.
+
+`api.reporting` serializes explicit public fields with JSON schema version
+1. A temporary file in the destination directory is replaced into place
+after successful encoding and close. See [the manual](user_manual.md#312-review-a-single-call-and-export-evidence)
+and [the benchmark guide](../benchmarks/README.md).
 
 ## 7. Forward resolution — intra-function value tracking (3.3)
 

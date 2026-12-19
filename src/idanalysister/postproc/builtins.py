@@ -8,11 +8,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from idanalysister.core.diagnostics import UnknownReason
-from idanalysister.core.values import Concrete, MemoryRef, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.postproc.base import PostProcessor
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
+    from idanalysister.core.evidence import TraceRecorder
 
 
 def _address_of(value: ValueLattice) -> int | None:
@@ -95,7 +96,9 @@ class StructFieldDeref(PostProcessor):
         self.signed = signed
 
     def process(self, value: ValueLattice, port: "IdaPort") -> ValueLattice:
-        if self.size <= 0:
+        if type(self.offset) is not int or type(self.signed) is not bool:
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="invalid field offset or signedness")
+        if type(self.size) is not int or self.size <= 0:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="field size must be positive")
         base = _address_of(value)
         if base is None:
@@ -105,3 +108,23 @@ class StructFieldDeref(PostProcessor):
         if raw is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {addr:#x}")
         return Concrete(raw, ValueKind.INT)
+
+
+def record_static_read(
+    recorder: "TraceRecorder", step: PostProcessor, before: ValueLattice, after: ValueLattice
+) -> None:
+    """Describe built-in reads only. Custom steps are opaque to the engine."""
+    if type(step) not in (CStringDeref, WideStringDeref, StructFieldDeref):
+        return
+    if isinstance(after, Unknown) and after.reason is not UnknownReason.MEMORY_READ_FAILED:
+        return
+    address = _address_of(before)
+    if type(address) is not int:
+        return
+    width = None
+    if isinstance(step, StructFieldDeref):
+        address += step.offset
+        width = step.size
+    recorder.record("memory_read", detail=step.name, address=address if address >= 0 else None, width=width)
+    if after.is_known:
+        recorder.assume("static_memory_snapshot")

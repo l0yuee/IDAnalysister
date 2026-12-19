@@ -46,6 +46,8 @@ class FunctionPrototype:
     is_variadic: bool = False
     #: Number of declared arguments; defaults to what `arg_locations` covers.
     arg_count: int | None = None
+    #: True only if the adapter synthesized the prototype via guess_tinfo.
+    guessed: bool = False
 
     def __post_init__(self):
         if self.arg_count is None:

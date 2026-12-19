@@ -38,7 +38,9 @@ def opaque(value: ValueLattice, detail: str = "") -> Unknown:
         value = value.value
     if isinstance(value, Unknown):
         return value
-    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=detail or f"cannot compute with {value!r}")
+    # The detail may leave the process in a JSON report. Never ask a
+    # locator's opaque payload for its repr, even on the failure path.
+    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=detail or "value has no integer representation")
 
 
 def slice_value(value: ValueLattice, bit_offset: int, bit_size: int) -> ValueLattice:

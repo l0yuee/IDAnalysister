@@ -24,6 +24,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.9 Turn on the optional Hex-Rays fallback](#39-turn-on-the-optional-hex-rays-fallback)
    - [3.10 Tune performance and resolution budgets](#310-tune-performance-and-resolution-budgets)
    - [3.11 Read and diagnose an `Unknown` result](#311-read-and-diagnose-an-unknown-result)
+   - [3.12 Review a single call and export evidence](#312-review-a-single-call-and-export-evidence)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -60,12 +61,10 @@ that's the point at which it builds the real adapter
 
 **`ParamExtractor`** (`idanalysister.ParamExtractor`) is the one class you
 construct. It owns everything else internally (an IDA adapter, an
-instruction cache, a locator registry) and exposes exactly two analysis
-methods:
+instruction cache, a locator registry) and offers three queries.
 
-- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None)` —
-  requirement 3.1: find every call site of `func_ea` and resolve its
-  arguments.
+- `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` analyzes one call or tail jump.
+- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` resolves known references to the target.
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —
   requirement 3.3: resolve one argument's value at a specific point inside
   `func_ea`'s body.
@@ -497,7 +496,7 @@ forward resolution (3.6/3.3).
 ```python
 extractor = ParamExtractor(
     max_steps=200,     # per-query instruction-step budget
-    max_blocks=64,      # per-query basic-block budget (extract_calls only)
+    max_blocks=64,      # backward basic-block budget per query
     cache_size=4096,     # instruction/xref cache size (LRU), shared across all calls on this extractor
 )
 ```
@@ -568,6 +567,65 @@ different places. See [`architecture.md` §6](architecture.md#what-is-still-assu
 
 ---
 
+## 3.12 Review a single call and export evidence
+
+Suppose two branches assign 1 and 2, then the caller adds 4 after the merge. With `trace=True` the raw answer stays `Unknown(DIVERGENT_PATHS)`. The alternatives at the call are 5 and 6, each with the addresses of the definitions used to derive it. Replace the example address with the start of a direct call in your IDB and choose the appropriate convention.
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+extractor = ParamExtractor(max_evidence=128, max_candidates=8)
+site = extractor.extract_call(0x401050, convention=CDECL, num_args=1, trace=True)
+arg = site.argument(0)
+print(arg.raw_value, arg.processed_value, arg.source)
+print(arg.assumptions, arg.is_complete, arg.is_unique, arg.trace.truncated)
+for step in arg.evidence:
+    print(step.kind, step.ea, step.detail, step.address, step.width, step.depth)
+for candidate in arg.candidates:
+    print(candidate.value, [hex(ea) for ea in candidate.origins])
+
+report = extractor.extract_calls(site.func_ea, CDECL, 1, trace=True)
+print(report.to_json(indent=None))
+site.export_json("call-site.json")
+```
+
+### Pick the query
+
+- `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` returns one `CallSiteResult` without enumerating other references. A direct call or tail jump supplies its own target. Pass the assumed callee as `func_ea` for an indirect transfer. A memory operand may name a pointer slot.
+- `extract_calls(func_ea, ..., trace=True)` uses IDA's known references and filters decoded conditional jumps. Unrecognized indirect calls can be absent. The two entry points share argument resolution.
+- Invalid addresses, a single query at a non-instruction or ordinary jump, conflicting targets, missing indirect targets and invalid trace options raise `ValueError`. Invalid layouts raise `ConventionError`. For unresolved values inspect `Unknown.reason` and `detail`. The forward API `resolve_argument_at` is unchanged.
+
+### Review the evidence
+
+| Field | Interpretation |
+|---|---|
+| `arg.trace` | With tracing off this is `None`, the evidence, assumptions and candidates are empty tuples, and both coverage flags are `None` |
+| `arg.evidence` | In query order. Begin at `convention` and `slot`, follow `definition` and its nesting `depth`, then inspect `computed` as each definition returns. Width is in bytes. An optional `ea` identifies an instruction or block, and `address` can identify the memory read |
+| `arg.assumptions` | Deduplicated codes encountered across the primary walk and replays. Review these as model assumptions, without assigning numerical confidence |
+| `arg.path_evidence` | A filtered view of merges, conditional moves, path choices, alternative outcomes, loops and limits |
+| `arg.candidates` | Each raw `value` has supporting definition addresses in `origins`. Values can be symbolic or memory references. Candidates bypass post-processing and never replace the primary answer |
+| `arg.is_complete` | Whether the model and budget covered the alternatives. Missing results, unresolved pointer alias assumptions, incomplete control flow or exhausted candidate limits prevent a complete set |
+| `arg.is_unique` | True only for a complete set with one distinct alternative. The independent `is_known` property describes the processed result |
+| `arg.trace.truncated` | An event, origin or candidate was omitted due to a cap. Truncating events alone preserves candidate coverage |
+| `steps_used / blocks_used` | Cumulative step and predecessor-block counters for the primary walk and replays, including budget checks. They measure work independently of elapsed time |
+
+Start with `raw`, `stop` and `error`, then inspect `merge`, `path`, `alternative` and `limit`. A path entry such as `merge@0x130=0x110` selects the incoming block at 0x110 for the merge at 0x130. A conditional move selects operand 0 for the prior destination or 1 for the source. For `MemoryRef`, look inside `value` for a failed read. A successful Hex-Rays fallback changes `raw_value` and `source`. The `raw` event and candidates retain the primary engine's findings. The `postprocess` events cover the steps that actually ran.
+
+### Review the assumptions
+
+- `platform_convention`, `guessed_prototype` and `prototype_extension` indicate a platform default, an IDA type guess or a layout extended past the declared parameters.
+- `explicit_indirect_target` and `indirect_xref_target` distinguish an assumed target supplied by the caller from one provided by IDA references.
+- `static_memory_snapshot` uses IDB bytes, including built-in string and structure reads. Writable bytes can change at runtime. `nonstack_memory_survives_call` assumes non-stack data survived a call. `unresolved_pointers_distinct` assumes unresolved pointers do not alias.
+- `argument_padding` treats unwritten bytes of an untyped stack argument as padding. Check `push_sequence_without_stack_delta` for a fallback push count, `downward_stack_adjustment` for a dynamic stack change and `linear_fallback` for a straight-line scan without a containing block.
+
+The defaults retain 128 events and 8 distinct alternatives per argument. Both limits must be positive integers. Each argument allows at most `min(64, 4 * max_candidates)` additional runs, each subject to the original step and block budgets. The resolver avoids fixing an incoming edge or conditional move inside a loop. Static alternatives do not establish execution feasibility. Keep custom locators free of side effects because they may run again. Custom post-processors run on the primary result only and are responsible for explaining their own reads.
+
+### JSON and performance
+
+`ArgumentResult`, `CallSiteResult` and `ExtractionReport` support `to_dict()`, `to_json(indent=2)` and `export_json(path, indent=2)`. The root carries `schema_version=1` and `type`. Addresses, pointers and integers outside ±(2**53−1) use hexadecimal strings. Bytes use `{"encoding":"hex","data":"00ff"}`. Enums use member names. Set indent to `None` or 0 through 32. The encoder rejects memory references deeper than 64 levels, non-finite floats and unsupported extension objects.
+
+The writer replaces the destination after closing a temporary UTF-8 file in the same directory. Choose the path carefully and check reports for sensitive strings, data and addresses before sharing. Run `python -m benchmarks.run --iterations 500 --batch-size 32` to compare cold and warm caches, branch costs and tracing overhead. The [benchmark guide](../benchmarks/README.md) explains the synthetic adapter and why these timings cannot predict IDA latency.
+
 ## 4. Module-by-module reference
 
 Most users only ever need `api`, `conventions`, `typespec`, `postproc`,
@@ -577,9 +635,10 @@ extending the framework or debugging its behavior.
 ### `api` — what you call
 
 - **`api.facade.ParamExtractor`** — construct one per analysis session.
-  `extract_calls(...)` (3.1) and `resolve_argument_at(...)` (3.3) are the
-  two entry points; `registry` (a `LocatorRegistry`) and `port` (the
-  active `IdaPort`) are public attributes for extension/introspection.
+  Use `extract_call`, `extract_calls` or `resolve_argument_at`. Public
+  attributes include the active `registry` and `port`.
+- **`core.evidence`** provides `EvidenceStep`, `Candidate` and the frozen
+  `ArgumentTrace`. See §3.12 for the result properties and JSON schema.
 - **`api.results`** — `CallSiteResult` (one call site: `.call_ea`,
   `.func_ea`, `.arguments`, `.argument(index)`), `ArgumentResult` (one
   argument: `.index`, `.raw_value`, `.processed_value`, `.label`,

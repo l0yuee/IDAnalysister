@@ -99,6 +99,12 @@ class IdaPortImpl(IdaPort):
             return None
         return self._convert_instruction(insn)
 
+    @_safe(default=False)
+    def is_instruction_head(self, ea: int) -> bool:
+        import ida_bytes
+
+        return ida_bytes.is_code(ida_bytes.get_full_flags(ea))
+
     @_safe(default=None)
     def prev_head(self, ea: int, min_ea: int) -> int | None:
         import ida_bytes
@@ -303,6 +309,7 @@ class IdaPortImpl(IdaPort):
             arg_locations=tuple(locations),
             is_variadic=is_variadic,
             arg_count=len(details),
+            guessed=guessed,
         )
 
     @_safe(default=None)

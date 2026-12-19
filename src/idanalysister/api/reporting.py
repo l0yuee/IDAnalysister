@@ -1,0 +1,192 @@
+"""Versioned, JSON-safe snapshots of public analysis results.
+
+Encode only the public fields of known types. A user-defined processor may
+return arbitrary Python objects, whose repr can include private state.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from os import PathLike
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
+from idanalysister.core.diagnostics import UnknownReason
+from idanalysister.core.evidence import ArgumentTrace
+from idanalysister.core.values import (
+    Concrete,
+    MemoryRef,
+    MutatedRegion,
+    Symbolic,
+    Unknown,
+    ValueKind,
+    ValueLattice,
+)
+
+_Result = ExtractionReport | CallSiteResult | ArgumentResult
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+_MAX_DEREFERENCES = 64
+
+
+def _text(text: str) -> str:
+    if type(text) is not str:
+        raise TypeError("expected text in a JSON string field")
+    # IDA or extension output may contain an unpaired surrogate. Reject it
+    # here, rather than after returning a string that cannot be saved.
+    text.encode("utf-8")
+    return text
+
+
+def _count(number: int) -> int:
+    if type(number) is not int or not 0 <= number <= _MAX_SAFE_INTEGER:
+        raise ValueError("expected a non-negative, JSON-safe integer")
+    return number
+
+
+def _address(ea: int) -> str:
+    if type(ea) is not int or ea < 0:
+        raise ValueError("expected a non-negative integer address")
+    return hex(ea)
+
+
+def _payload(value: Concrete):
+    data = value.value
+    if value.kind is ValueKind.POINTER:
+        return _address(data)
+    if type(data) is int:
+        return data if abs(data) <= _MAX_SAFE_INTEGER else hex(data)
+    if type(data) in (bytes, bytearray):
+        return {"encoding": "hex", "data": data.hex()}
+    if type(data) is float:
+        if not math.isfinite(data):
+            raise ValueError("cannot export non-finite floating-point values")
+        return data
+    if type(data) is str:
+        return _text(data)
+    if data is None or type(data) is bool:
+        return data
+    raise TypeError("Concrete.value must be a JSON scalar, bytes or bytearray")
+
+
+def _value(value: ValueLattice, depth: int = 0) -> dict:
+    if type(value) is Concrete:
+        if type(value.kind) is not ValueKind:
+            raise TypeError("expected a ValueKind")
+        return {"type": "Concrete", "kind": value.kind.name, "value": _payload(value)}
+    if type(value) is MemoryRef:
+        if depth >= _MAX_DEREFERENCES:
+            raise ValueError("memory reference chain too deep to export")
+        return {
+            "type": "MemoryRef",
+            "addr": _address(value.addr),
+            "value": _value(value.value, depth + 1),
+        }
+    if type(value) is Unknown:
+        if type(value.reason) is not UnknownReason:
+            raise TypeError("expected an UnknownReason")
+        return {
+            "type": "Unknown",
+            "reason": value.reason.name,
+            "detail": _text(value.detail),
+        }
+    if type(value) is Symbolic:
+        return {"type": "Symbolic", "expr": _text(value.expr)}
+    if type(value) is MutatedRegion:
+        return {
+            "type": "MutatedRegion",
+            "base_expr": _text(value.base_expr),
+            "via": _text(value.via),
+        }
+    raise TypeError("unsupported value type for JSON export")
+
+
+def _trace(trace: ArgumentTrace | None) -> dict | None:
+    if trace is None:
+        return None
+    if type(trace.is_complete) is not bool or type(trace.truncated) is not bool:
+        raise TypeError("expected boolean trace flags")
+    return {
+        "evidence": [
+            {
+                "kind": _text(step.kind),
+                "ea": None if step.ea is None else _address(step.ea),
+                "detail": _text(step.detail),
+                "width": None if step.width is None else _count(step.width),
+                "address": None if step.address is None else _address(step.address),
+                "depth": _count(step.depth),
+            }
+            for step in trace.evidence
+        ],
+        "assumptions": [_text(item) for item in trace.assumptions],
+        "candidates": [
+            {
+                "value": _value(candidate.value),
+                "origins": [_address(ea) for ea in candidate.origins],
+            }
+            for candidate in trace.candidates
+        ],
+        "is_complete": trace.is_complete,
+        "truncated": trace.truncated,
+        "steps_used": _count(trace.steps_used),
+        "blocks_used": _count(trace.blocks_used),
+    }
+
+
+def _result(result: _Result, expected: type | None = None) -> dict:
+    if expected is not None and type(result) is not expected:
+        raise TypeError("unexpected result type in report")
+    if type(result) is ArgumentResult:
+        return {
+            "type": "ArgumentResult",
+            "index": _count(result.index),
+            "raw_value": _value(result.raw_value),
+            "processed_value": _value(result.processed_value),
+            "label": None if result.label is None else _text(result.label),
+            "source": _text(result.source),
+            "is_known": result.is_known,
+            "trace": _trace(result.trace),
+        }
+    if type(result) is CallSiteResult:
+        return {
+            "type": "CallSiteResult",
+            "call_ea": _address(result.call_ea),
+            "func_ea": _address(result.func_ea),
+            "arguments": [_result(arg, ArgumentResult) for arg in result.arguments],
+        }
+    if type(result) is ExtractionReport:
+        return {
+            "type": "ExtractionReport",
+            "func_ea": _address(result.func_ea),
+            "call_count": result.call_count,
+            "call_sites": [_result(site, CallSiteResult) for site in result.call_sites],
+        }
+    raise TypeError("expected an ExtractionReport, CallSiteResult or ArgumentResult")
+
+
+def to_dict(result: _Result) -> dict:
+    """Snapshot a result. The root identifies its type and JSON schema version."""
+    return {"schema_version": 1, **_result(result)}
+
+
+def to_json(result: _Result, *, indent: int | None = 2) -> str:
+    """Return the same document as to_dict(), with non-ASCII text preserved."""
+    if indent is not None and (type(indent) is not int or not 0 <= indent <= 32):
+        raise ValueError("indent must be None or an integer between 0 and 32")
+    return json.dumps(to_dict(result), ensure_ascii=False, allow_nan=False, indent=indent)
+
+
+def export_json(result: _Result, path: str | PathLike[str], *, indent: int | None = 2) -> None:
+    """Replace the destination only after a complete UTF-8 file has closed."""
+    text = to_json(result, indent=indent)
+    target = Path(path)
+    tmp = NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=target.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(text)
+            tmp.write("\n")
+        Path(tmp.name).replace(target)
+    except BaseException:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise

@@ -2,11 +2,27 @@
 
 # idanalysister
 
-`idanalysister` 是一个运行在 IDA Pro（IDAPython）环境中的声明式、接口化 Python 框架，用来自动化逆向分析中两类最重复、最耗时的工作：**定位某个函数的所有调用点并提取调用者实际传入的参数值**，以及**求出某个参数在函数体内某一具体指令位置处已经变成了什么值**（例如经过一段解密循环之后）。框架严格只使用 IDA 公开的 `ida_*` API，代码被拆分为一组职责单一、可独立扩展的小组件，并且被设计为**永不崩溃**——任何无法静态确定的值都会以一个带有明确原因的"未知"结果返回，而不是猜测,也不会抛出未处理的异常。
+`idanalysister` 是一个运行在 IDA Pro（IDAPython）中的 Python 框架。它可以**定位已知调用点并提取调用参数**，也可以**查询参数在函数内部指定指令处的值**。框架仅使用 IDA 公开的 API。无法确定的参数值会附带失败原因，无效调用地址和配置错误会引发明确的异常。
 
 完整设计说明见 [`document/architecture.md`](document/architecture.md)（英文），逐场景使用指南见
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
+
+## 0.2.0 新功能
+
+使用 `extract_call` 单独复核一条指令。在单点或批量查询中传入 `trace=True`，即可查看定义指令、分析假设、失败详情和多分支候选。追踪默认关闭，候选不会覆盖原始结论。
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+# 请替换为当前 IDB 中直接调用的指令地址和对应的调用约定。
+site = ParamExtractor().extract_call(0x401050, convention=CDECL, num_args=1, trace=True)
+arg = site.argument(0)
+print(arg.raw_value, arg.candidates, arg.is_complete, arg.assumptions)
+print(site.to_json())
+```
+
+详见[复核单个调用点与导出证据](document/user_manual.zh-CN.md#312-复核单个调用点与导出证据)和[离线性能基准](benchmarks/README.md)。
 
 ## 这个项目解决了什么问题
 

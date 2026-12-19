@@ -20,6 +20,7 @@
    - [3.9 开启可选的 Hex-Rays 兜底机制](#39-开启可选的-hex-rays-兜底机制)
    - [3.10 调整性能与解析预算](#310-调整性能与解析预算)
    - [3.11 读懂并诊断一个 `Unknown` 结果](#311-读懂并诊断一个-unknown-结果)
+   - [3.12 复核单个调用点与导出证据](#312-复核单个调用点与导出证据)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -49,9 +50,10 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 
 ## 2. 五分钟了解核心概念
 
-**`ParamExtractor`**（`idanalysister.ParamExtractor`）是你唯一需要构造的类。它在内部持有其余所有组件（一个 IDA 适配器、一个指令缓存、一个定位器注册表），并对外暴露恰好两个分析方法：
+**`ParamExtractor`**（`idanalysister.ParamExtractor`）管理 IDA 适配器、指令缓存和定位器注册表，提供三种查询。
 
-- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None)` —— 对应需求文档 3.1：找到 `func_ea` 的所有调用点并解析其参数。
+- `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` 分析一个调用点或尾跳。
+- `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` 解析目标的已知调用引用。
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —— 对应需求文档 3.3：解析某个参数在 `func_ea` 函数体内某一具体位置处的值。
 
 **每一个被解析出的值**都是以下五种形态之一（定义在 `idanalysister.core.values` 中），你会一直用类型判断来处理它们：
@@ -363,7 +365,7 @@ for arg in report.call_sites[0].arguments:
 ```python
 extractor = ParamExtractor(
     max_steps=200,     # 每次查询的指令步数预算
-    max_blocks=64,      # 每次查询的基本块数量预算（仅用于 extract_calls）
+    max_blocks=64,      # 每次反向查询的基本块数量预算
     cache_size=4096,     # 指令/交叉引用缓存大小（LRU），在同一个 extractor 的所有调用间共享
 )
 ```
@@ -412,13 +414,73 @@ if isinstance(value, Unknown):
 
 ---
 
+## 3.12 复核单个调用点与导出证据
+
+例如，两个分支分别写入 1 和 2，汇合后又给参数加 4。分析员想确认的是调用时可能传入的 5 和 6。开启 `trace=True` 后，框架保留原始 `Unknown(DIVERGENT_PATHS)`，另行列出两个候选及其定义地址。把下面的地址替换成当前 IDB 中一条直接调用指令的起始地址，并选用适用的调用约定。
+
+```python
+from idanalysister import CDECL, ParamExtractor
+
+extractor = ParamExtractor(max_evidence=128, max_candidates=8)
+site = extractor.extract_call(0x401050, convention=CDECL, num_args=1, trace=True)
+arg = site.argument(0)
+print(arg.raw_value, arg.processed_value, arg.source)
+print(arg.assumptions, arg.is_complete, arg.is_unique, arg.trace.truncated)
+for step in arg.evidence:
+    print(step.kind, step.ea, step.detail, step.address, step.width, step.depth)
+for candidate in arg.candidates:
+    print(candidate.value, [hex(ea) for ea in candidate.origins])
+
+report = extractor.extract_calls(site.func_ea, CDECL, 1, trace=True)
+print(report.to_json(indent=None))
+site.export_json("call-site.json")
+```
+
+### 选择查询入口
+
+- `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` 返回一个 `CallSiteResult`，无需枚举目标的其他引用。直接调用或直接尾跳可从指令读取目标。对于间接调用或间接尾跳，请用 `func_ea` 指定假设的被调函数，内存操作数的地址可能只存放指针。
+- `extract_calls(func_ea, ..., trace=True)` 批量分析 IDA 已识别的引用，过滤能解码为条件跳转的引用。未识别的间接调用可能缺失。单点与批量共用同一套参数解析规则。
+- 地址无效、单点不在有效指令起始处、目标冲突、缺少间接目标、函数内普通跳转或无效的追踪选项会引发 `ValueError`。调用约定配置错误使用 `ConventionError`。正常解析失败看 `Unknown.reason` 和 `detail`。正向查询 `resolve_argument_at` 的接口保持不变。
+
+### 从结果回到指令
+
+| 字段 | 读法 |
+|---|---|
+| `arg.trace` | 关闭追踪时为 `None`，`evidence`、`assumptions`、`candidates` 为空元组，`is_complete` 和 `is_unique` 为 `None` |
+| `arg.evidence` | 按引擎查询顺序排列。先看 `convention` 和 `slot`，再查 `definition` 的地址和 `depth` 嵌套层数，沿 `computed` 查看各层定义的计算结果。宽度以字节计，`address` 是被读取的地址，`ea` 是关联的指令或基本块地址，两者均可为空 |
+| `arg.assumptions` | 本次参数查询及其候选探索遇到的假设代码，按首次出现去重。它们提醒分析员检查上下文，无法换算为可信度百分比 |
+| `arg.path_evidence` | 从证据中筛出合并、条件移动、路径选择、候选结果、循环及截断事件 |
+| `arg.candidates` | 每项含原始候选 `value` 和参与推导的定义地址 `origins`。可能含符号值或内存引用。候选不执行后处理，也不会覆盖主结果 |
+| `arg.is_complete` | 在模型和预算内是否已得到全部候选。路径未解析、缺失控制流信息、依赖未解析指针互不重叠的假设或超出候选预算时为假 |
+| `arg.is_unique` | 仅在候选完整且去重后只有一项时为真。它与处理后结果的 `is_known` 含义不同 |
+| `arg.trace.truncated` | 有事件、来源地址或候选因上限被省略。单独截断事件不影响候选完整性 |
+| `steps_used / blocks_used` | 初次反查与候选重算累计的步数和前驱块访问计数，包含预算检查。它们不计量耗时 |
+
+若值无法确定，先读 `raw`、`stop` 和 `error`，再查 `merge`、`path`、`alternative` 和 `limit`。例如 `merge@0x130=0x110` 指在 0x130 处选择来自 0x110 的前驱。条件移动的 0 表示原目标，1 表示源操作数。遇到 `MemoryRef` 还要查看内层 `value` 的失败原因。启用 Hex-Rays 兜底后，`raw_value` 可能来自兜底引擎，`source` 标明来源，证据中的 `raw` 和候选仍对应原始引擎。`postprocess` 记录实际执行的处理步骤。
+
+### 哪些假设需要复核
+
+- `platform_convention`、`guessed_prototype` 和 `prototype_extension` 分别表示使用平台默认约定、IDA 猜测原型、补全原型之外的参数。
+- `explicit_indirect_target` 与 `indirect_xref_target` 分别依赖显式指定的目标和 IDA 的间接引用。
+- `static_memory_snapshot` 表示读取数据库静态内容，包括内置字符串与结构体字段读取。可写数据可能在运行时变化。`nonstack_memory_survives_call` 假定非栈内存在跨调用后保持不变。`unresolved_pointers_distinct` 假定无法解析的指针没有别名关系。
+- `argument_padding` 表示宽度未知的栈参数剩余字节被当成填充。`push_sequence_without_stack_delta`、`downward_stack_adjustment` 和 `linear_fallback` 分别提示检查缺少栈差值时的压栈序列、动态栈调整方向和缺少基本块时的直线扫描。
+
+每个参数默认保留 128 项事件和 8 个不同候选，两个上限都必须是正整数。分支重算最多执行 `min(64, 4 * max_candidates)` 次，每次仍受原有步数和基本块预算约束。循环内不固定某一条入边或条件移动结果。候选表示静态分析中的可能值，框架不证明每条路径都能实际执行。自定义定位器可能被重复调用，请避免副作用。自定义后处理只在主结果上运行，内部读取需由扩展自行说明。
+
+### JSON 报告与基准
+
+`ArgumentResult`、`CallSiteResult` 和 `ExtractionReport` 均支持 `to_dict()`、`to_json(indent=2)` 和 `export_json(path, indent=2)`。根对象含 `schema_version=1` 与 `type`。地址、指针和绝对值大于 `2**53-1` 的整数以十六进制字符串表示，字节串用 `{"encoding":"hex","data":"00ff"}`，枚举保存成员名。缩进可为 `None` 或 0 到 32。超过 64 层的内存引用、非有限浮点数和不支持的扩展对象会被拒绝。
+
+保存时先写同目录临时文件，再替换目标文件。请确认输出路径，报告可能含有地址、原始数据和字符串，分享前请复核。运行 `python -m benchmarks.run --iterations 500 --batch-size 32` 可对比冷热缓存、分支、单点和批量的追踪开销。详见[基准说明](../benchmarks/README.md)，这里的模拟适配器结果不能推断真实 IDA 会话的延迟。
+
 ## 4. 逐模块参考
 
 绝大多数用户只需要用到 `api`、`conventions`、`typespec`、`postproc` 和 `config`。其余部分（`core`、`locators`、`adapters`）在你需要扩展框架或调试其行为时才会用到。
 
 ### `api` —— 你实际调用的部分
 
-- **`api.facade.ParamExtractor`** —— 每次分析会话构造一个实例。`extract_calls(...)`（对应 3.1）和 `resolve_argument_at(...)`（对应 3.3）是两个入口方法；`registry`（一个 `LocatorRegistry`）和 `port`（当前生效的 `IdaPort`）是供扩展/内省使用的公开属性。
+- **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
+- **`core.evidence`** 提供 `EvidenceStep`、`Candidate` 和冻结的 `ArgumentTrace`。查询结果属性和 JSON 格式见 §3.12。
 - **`api.results`** —— `CallSiteResult`（一个调用点：`.call_ea`、`.func_ea`、`.arguments`、`.argument(index)`）、`ArgumentResult`（一个参数：`.index`、`.raw_value`、`.processed_value`、`.label`、`.source`、`.is_known`）、`ExtractionReport`（`.func_ea`、`.call_sites`、`.call_count`）。
 
 ### `core` —— 分析引擎本体（这个包里任何文件都不导入 `ida_*`）

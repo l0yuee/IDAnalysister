@@ -7,7 +7,7 @@ without notice.
 """
 
 from idanalysister.api.facade import ParamExtractor
-from idanalysister.api.results import ArgumentResult, CallSiteResult
+from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
 from idanalysister.conventions.templates import (
     CDECL,
     FASTCALL,
@@ -17,6 +17,7 @@ from idanalysister.conventions.templates import (
     THISCALL,
 )
 from idanalysister.core.diagnostics import UnknownReason
+from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown, ValueLattice
 from idanalysister.typespec.argtype import ArgTypeSpec
 
@@ -24,6 +25,10 @@ __all__ = [
     "ParamExtractor",
     "CallSiteResult",
     "ArgumentResult",
+    "ExtractionReport",
+    "ArgumentTrace",
+    "EvidenceStep",
+    "Candidate",
     "ArgTypeSpec",
     "ValueLattice",
     "Unknown",
