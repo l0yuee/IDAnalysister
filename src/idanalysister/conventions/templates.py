@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind
 
 if TYPE_CHECKING:
     from idanalysister.adapters.ida_port import IdaPort
@@ -51,6 +51,31 @@ class RegisterThenStackConvention(CallingConvention):
                 result.append(ArgSlot(index=index, kind=SlotKind.STACK_OFFSET, stack_offset=offset))
         return result
 
+    def entry_slots(self, num_args: int, port: "IdaPort") -> list[EntrySlot | None]:
+        entries = super().entry_slots(num_args, port)
+        if self.stack_arg_size != port.pointer_size():
+            return [None] * num_args
+        return entries
+
+    def _entry_stack_offset(self, slot: ArgSlot, port: "IdaPort") -> int | None:
+        """A near call pushes the return address below the caller's SP.
+
+        Explicit argument-area offsets already account for any shadow space.
+        An inferred layout pointing into that space is unsafe to seed.
+        """
+        word = port.pointer_size()
+        if word != self.stack_arg_size:
+            return None
+        if slot.kind is SlotKind.STACK_PUSH:
+            position = slot.stack_push_position
+            if self.stack_mode == "push" and type(position) is int and position >= 0:
+                return word * (1 + position)
+        elif slot.kind is SlotKind.STACK_OFFSET:
+            offset = slot.stack_offset
+            if type(offset) is int and offset >= self.stack_base_offset:
+                return word + offset
+        return None
+
     def slots_after(self, known: list[ArgSlot], num_args: int, port: "IdaPort") -> list[ArgSlot] | None:
         """Slots for the arguments from `len(known)` up to `num_args`, each
         of pointer size, given where the ones before them are. `None` if
@@ -60,7 +85,7 @@ class RegisterThenStackConvention(CallingConvention):
         taken = []
         next_offset = self.stack_base_offset
         for index, slot in enumerate(known):
-            if slot.index != index:
+            if slot.index != index or (slot.size is not None and (type(slot.size) is not int or slot.size <= 0)):
                 return None
             if slot.kind is SlotKind.REGISTER:
                 if slot.reg is None or (self.positional and index >= len(registers)):
@@ -82,7 +107,7 @@ class RegisterThenStackConvention(CallingConvention):
                 offset = slot.stack_push_position * size
             else:
                 offset = slot.stack_offset
-            if offset is None or offset < next_offset:
+            if type(offset) is not int or offset < next_offset:
                 return None
             width = slot.size or size
             next_offset = offset + (width + size - 1) // size * size
@@ -108,7 +133,7 @@ class RegisterThenStackConvention(CallingConvention):
 CDECL = RegisterThenStackConvention(name="cdecl", register_names=(), stack_mode="push")
 
 #: All arguments pushed right-to-left; callee cleans the stack. Identical to
-#: cdecl from the *caller's* side, which is all this framework observes.
+#: cdecl at the call site and at the callee's entry.
 STDCALL = RegisterThenStackConvention(name="stdcall", register_names=(), stack_mode="push")
 
 #: MSVC `__fastcall`: first two integer/pointer args in ecx, edx; rest pushed.

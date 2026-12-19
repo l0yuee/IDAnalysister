@@ -9,7 +9,7 @@ outcome carries an explicit reason (see `core.diagnostics.UnknownReason`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum, auto
 from typing import Any
 
@@ -96,6 +96,69 @@ class Symbolic(ValueLattice):
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         return f"Symbolic({self.expr!r})"
+
+
+@dataclass(frozen=True)
+class ArgumentValue(Symbolic):
+    """Internal, width-aware provenance for a single forward argument.
+
+    The source chain identifies the transformations without interpreting
+    display text. Sizes are in bytes. Only stored register views have a
+    non-zero bit_offset (e.g. a copy in AH). The expression itself always
+    describes the unshifted scalar.
+    """
+
+    arg_index: int
+    original_size: int
+    size: int
+    bit_offset: int = 0
+    source: ArgumentValue | None = None
+    operation: str = "entry"
+    operand: int = 0
+    depth: int = 0
+
+    @classmethod
+    def seed(cls, arg_index: int, size: int) -> ArgumentValue:
+        if type(arg_index) is not int or arg_index < 0 or type(size) is not int or size <= 0:
+            raise ValueError("expected a non-negative argument index and positive width")
+        return cls(f"arg{arg_index}", arg_index, size, size)
+
+    @property
+    def is_original(self) -> bool:
+        return self.source is None
+
+    def at(self, bit_offset: int) -> ArgumentValue:
+        return self if self.bit_offset == bit_offset else replace(self, bit_offset=bit_offset)
+
+    def derive(self, operation: str, size: int, expr: str, operand: int = 0) -> ValueLattice:
+        # Bound both display growth and recursive equality comparisons even
+        # along a long, straight-line chain of alternating transformations.
+        if self.depth >= 24:
+            return Unknown(UnknownReason.BUDGET_EXCEEDED, "argument expression depth limit")
+        return ArgumentValue(
+            expr,
+            self.arg_index,
+            self.original_size,
+            size,
+            source=self.at(0),
+            operation=operation,
+            operand=operand,
+            depth=self.depth + 1,
+        )
+
+
+@dataclass(frozen=True)
+class SplitRegister(ValueLattice):
+    """Two known byte views. This internal container is never a scalar read."""
+
+    low: ArgumentValue
+    high: ArgumentValue
+
+
+def argument_views(value: ValueLattice | None) -> tuple[ArgumentValue, ...]:
+    if isinstance(value, SplitRegister):
+        return value.low, value.high
+    return (value,) if isinstance(value, ArgumentValue) else ()
 
 
 @dataclass(frozen=True)

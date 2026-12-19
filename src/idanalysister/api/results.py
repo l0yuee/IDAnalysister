@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from os import PathLike
 
+from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
-from idanalysister.core.values import ValueLattice
+from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
+from idanalysister.core.values import Unknown, ValueLattice
 
 
 class _JsonResult:
@@ -24,6 +26,29 @@ class _JsonResult:
         from idanalysister.api.reporting import export_json
 
         export_json(self, path, indent=indent)
+
+
+@dataclass(frozen=True)
+class ArgumentTrackingResult(_JsonResult):
+    """Facts at the target, plus observations on paths leading to it.
+
+    A failed walk publishes no partial facts. A successful walk may have
+    lost the value in the entry location yet still know of other copies.
+    """
+
+    func_ea: int
+    arg_index: int
+    target_ea: int
+    entry: EntrySlot | None
+    value: ValueLattice
+    live_locations: tuple[TrackedLocation, ...] = ()
+    derived_values: tuple[TrackedLocation, ...] = ()
+    definitions: tuple[ArgumentAccess, ...] = ()
+    uses: tuple[ArgumentAccess, ...] = ()
+    last_uses: tuple[int, ...] = ()
+    last_use: int | None = None
+    failure: Unknown | None = None
+    stack_complete: bool = False
 
 
 @dataclass(frozen=True)

@@ -9,10 +9,10 @@ local-write-shadowing search.
 
 from __future__ import annotations
 
-from idanalysister.core.bitslice import sign_extend_value
+from idanalysister.core.bitslice import extend_argument, sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
-from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import ArgumentValue, Concrete, ValueKind, ValueLattice, unknown
 from idanalysister.locators.base import ResolutionContext
 
 
@@ -98,8 +98,10 @@ def read_operand(op: Operand, ctx: ResolutionContext, before_ea: int) -> ValueLa
 def moved_value(instr: Instruction, value: ValueLattice) -> ValueLattice:
     """What operand 0 of a `mov`-family instruction receives when operand 1
     holds `value`: sign-extended for `movsx`/`movsxd`, as is otherwise
-    (`value` was read at the source's width, so zero-extension is free)."""
+    for integers. Tracked arguments retain explicit extension metadata."""
     dst, src = instr.operand(0), instr.operand(1)
     if instr.mnem in _SIGN_EXTENDING and src.dtype_size and dst.dtype_size:
         return sign_extend_value(value, src.dtype_size * 8, dst.dtype_size * 8)
+    if instr.mnem == "movzx" and isinstance(value, ArgumentValue):
+        return extend_argument(value, dst.dtype_size)
     return value

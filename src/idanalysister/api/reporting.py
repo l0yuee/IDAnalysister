@@ -12,9 +12,11 @@ from os import PathLike
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
+from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, CallSiteResult, ExtractionReport
+from idanalysister.conventions.base import EntrySlot
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import ArgumentTrace
+from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
 from idanalysister.core.values import (
     Concrete,
     MemoryRef,
@@ -25,7 +27,7 @@ from idanalysister.core.values import (
     ValueLattice,
 )
 
-_Result = ExtractionReport | CallSiteResult | ArgumentResult
+_Result = ExtractionReport | CallSiteResult | ArgumentResult | ArgumentTrackingResult
 _MAX_SAFE_INTEGER = (1 << 53) - 1
 _MAX_DEREFERENCES = 64
 
@@ -134,9 +136,65 @@ def _trace(trace: ArgumentTrace | None) -> dict | None:
     }
 
 
+def _slot(location: EntrySlot | TrackedLocation) -> dict:
+    offset = location.stack_offset
+    if offset is not None:
+        if type(offset) is not int:
+            raise TypeError("expected a stack byte offset")
+        if abs(offset) > _MAX_SAFE_INTEGER:
+            offset = hex(offset)
+    return {
+        "reg": None if location.reg is None else _count(location.reg),
+        "stack_offset": offset,
+        "size": _count(location.size),
+    }
+
+
+def _location(location: TrackedLocation) -> dict:
+    if type(location.is_original) is not bool:
+        raise TypeError("expected a boolean origin flag")
+    return {
+        **_slot(location),
+        "kind": _text(location.kind),
+        "bit_offset": _count(location.bit_offset),
+        "space": None if location.space is None else _text(location.space),
+        "value": _value(location.value),
+        "is_original": location.is_original,
+    }
+
+
+def _access(event: ArgumentAccess) -> dict:
+    return {
+        "ea": _address(event.ea),
+        "mnemonic": _text(event.mnemonic),
+        "location": _location(event.location),
+        "role": _text(event.role),
+        "operand_index": None if event.operand_index is None else _count(event.operand_index),
+    }
+
+
 def _result(result: _Result, expected: type | None = None) -> dict:
     if expected is not None and type(result) is not expected:
         raise TypeError("unexpected result type in report")
+    if type(result) is ArgumentTrackingResult:
+        if type(result.stack_complete) is not bool:
+            raise TypeError("expected a boolean stack scan flag")
+        return {
+            "type": "ArgumentTrackingResult",
+            "func_ea": _address(result.func_ea),
+            "arg_index": _count(result.arg_index),
+            "target_ea": _address(result.target_ea),
+            "entry": None if result.entry is None else {"index": _count(result.entry.index), **_slot(result.entry)},
+            "value": _value(result.value),
+            "live_locations": [_location(loc) for loc in result.live_locations],
+            "derived_values": [_location(loc) for loc in result.derived_values],
+            "definitions": [_access(event) for event in result.definitions],
+            "uses": [_access(event) for event in result.uses],
+            "last_uses": [_address(ea) for ea in result.last_uses],
+            "last_use": None if result.last_use is None else _address(result.last_use),
+            "failure": None if result.failure is None else _value(result.failure),
+            "stack_complete": result.stack_complete,
+        }
     if type(result) is ArgumentResult:
         return {
             "type": "ArgumentResult",
@@ -162,7 +220,7 @@ def _result(result: _Result, expected: type | None = None) -> dict:
             "call_count": result.call_count,
             "call_sites": [_result(site, CallSiteResult) for site in result.call_sites],
         }
-    raise TypeError("expected an ExtractionReport, CallSiteResult or ArgumentResult")
+    raise TypeError("expected an ExtractionReport, CallSiteResult, ArgumentResult or ArgumentTrackingResult")
 
 
 def to_dict(result: _Result) -> dict:

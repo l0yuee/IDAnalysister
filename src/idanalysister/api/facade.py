@@ -19,16 +19,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from idanalysister.api.results import ArgumentResult, CallSiteResult, ExtractionReport
+from idanalysister.api.results import ArgumentResult, ArgumentTrackingResult, CallSiteResult, ExtractionReport
 from idanalysister.conventions import inference
-from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind, validate_entry_slots
 from idanalysister.conventions.templates import by_name
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_backward import BackwardResolver
 from idanalysister.core.evidence import TraceRecorder, describe
 from idanalysister.core.insn_cache import InstructionCache
 from idanalysister.core.insn_model import Instruction, OperandKind
-from idanalysister.core.values import ValueLattice, unknown
+from idanalysister.core.tracking import TrackingHistory
+from idanalysister.core.values import Unknown, ValueLattice, unknown
 from idanalysister.errors import ConventionError
 from idanalysister.locators.base import LocatorRegistry, default_registry
 from idanalysister.logging_ import get_logger
@@ -84,12 +85,15 @@ class ParamExtractor:
         *,
         max_evidence: int = 128,
         max_candidates: int = 8,
+        max_arguments: int = 65536,
     ):
-        for name, limit in (("max_evidence", max_evidence), ("max_candidates", max_candidates)):
+        for name, limit in (("max_evidence", max_evidence), ("max_candidates", max_candidates),
+                            ("max_arguments", max_arguments)):
             if type(limit) is not int or limit <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         self.max_evidence = max_evidence
         self.max_candidates = max_candidates
+        self.max_arguments = max_arguments
         self.port = port if port is not None else _default_port()
         self.registry = registry if registry is not None else default_registry()
         self.max_steps = max_steps
@@ -168,6 +172,28 @@ class ParamExtractor:
         return self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=direct is None)
 
     # -- 3.3: intra-function forward resolution ---------------------------------------
+    def _entry_slots(self, convention: CallingConvention, count: int) -> tuple[EntrySlot | None, ...]:
+        method = getattr(convention, "entry_slots", None)
+        if method is None:
+            # Older duck-typed conventions only implement caller-side slots.
+            entries = CallingConvention.entry_slots(convention, count, self.port)
+        else:
+            entries = method(count, self.port)
+        return tuple(validate_entry_slots(entries, count, self.port))
+
+    def entry_layout(
+        self, func_ea: int, convention: CallingConvention | None = None, num_args: int | None = None,
+    ) -> tuple[EntrySlot | None, ...]:
+        """Callee-entry slots, indexed by argument. None denotes an ambiguous slot."""
+        _check_ea("func_ea", func_ea)
+        resolved, count = self._resolve_convention(func_ea, convention, num_args)
+        try:
+            return self._entry_slots(resolved, count)
+        except ConventionError:
+            raise
+        except Exception as exc:
+            raise ConventionError("failed to determine the entry layout") from exc
+
     def resolve_argument_at(
         self,
         func_ea: int,
@@ -176,24 +202,65 @@ class ParamExtractor:
         convention: CallingConvention | None = None,
         num_args: int | None = None,
     ) -> ValueLattice:
+        """Value in the argument's entry location immediately before target_ea."""
+        return self._forward(func_ea, arg_index, target_ea, convention, num_args, None).value
+
+    def track_argument(
+        self, func_ea: int, arg_index: int, target_ea: int,
+        convention: CallingConvention | None = None, num_args: int | None = None,
+    ) -> ArgumentTrackingResult:
+        """Track the argument's identity across registers and stack locations."""
+        if type(arg_index) is not int or not 0 <= arg_index < 1 << 53:
+            raise ValueError("arg_index must be a non-negative JSON-safe integer")
+        return self._forward(func_ea, arg_index, target_ea, convention, num_args, TrackingHistory(arg_index))
+
+    def _forward(
+        self, func_ea: int, arg_index: int, target_ea: int, convention: CallingConvention | None,
+        num_args: int | None, history: TrackingHistory | None,
+    ) -> ArgumentTrackingResult:
         from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP, ForwardSymbolicEngine
 
-        resolved_convention, resolved_num_args = self._resolve_convention(func_ea, convention, num_args)
-        if type(arg_index) is not int or arg_index < 0 or arg_index >= resolved_num_args:
-            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="argument index out of range")
-        slots = self._argument_slots(resolved_convention, resolved_num_args)
-        if slots is None:
-            return unknown(UnknownReason.INTERNAL_ERROR)
-        slot = slots[arg_index]
-        initial_reg = slot.reg if slot.kind is SlotKind.REGISTER else None
+        _check_ea("func_ea", func_ea)
+        _check_ea("target_ea", target_ea)
+        resolved, count = self._resolve_convention(func_ea, convention, num_args)
+        entry = None
+
+        def failed(value: Unknown) -> ArgumentTrackingResult:
+            return ArgumentTrackingResult(func_ea, arg_index, target_ea, entry, value, failure=value)
+
+        if type(arg_index) is not int or not 0 <= arg_index < count:
+            return failed(unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "argument index out of range"))
+        try:
+            entries = self._entry_slots(resolved, count)
+            entry = entries[arg_index]
+        except ConventionError:
+            raise
+        except Exception:
+            _logger.exception("Could not resolve entry layout")
+            return failed(unknown(UnknownReason.INTERNAL_ERROR, "entry layout extension failed"))
+        if entry is None:
+            return failed(unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "no unambiguous entry location"))
         engine = ForwardSymbolicEngine(
             self.port, self.cache, self.registry, max_instructions=self.max_steps * STEPS_PER_BACKWARD_STEP
         )
         try:
-            return engine.resolve_at(func_ea, arg_index, target_ea, initial_reg, initial_size=slot.size or 0)
+            value = engine.resolve_at(
+                func_ea, arg_index, target_ea, entry.reg, entry.size,
+                stack_offset=entry.stack_offset, history=history,
+            )
         except Exception:
             _logger.exception("Forward resolution failed for arg %d of %#x at %#x", arg_index, func_ea, target_ea)
-            return unknown(UnknownReason.INTERNAL_ERROR)
+            return failed(unknown(UnknownReason.INTERNAL_ERROR, "forward analysis failed"))
+        if history is None:
+            return ArgumentTrackingResult(func_ea, arg_index, target_ea, entry, value)
+        if not history.complete:
+            return failed(value)
+        return ArgumentTrackingResult(
+            func_ea, arg_index, target_ea, entry, value,
+            live_locations=history.live_locations, derived_values=history.derived_values,
+            definitions=history.definitions, uses=history.uses, last_uses=history.last_uses,
+            last_use=history.last_use, stack_complete=history.stack_complete,
+        )
 
     # -- internals ------------------------------------------------------------------------
     def _transfer_at(self, ea: int) -> Instruction | None:
@@ -244,6 +311,13 @@ class ParamExtractor:
                     f"num_args must be specified for template-based convention {_convention_name(convention)!r} "
                     f"(no recognized prototype for function {func_ea:#x})"
                 )
+        # Slot lists are allocated before the instruction budget starts.
+        # A prototype may also require looking beyond a requested prefix.
+        counts = [num_args]
+        if isinstance(convention, inference.PrototypeConvention):
+            counts.append(convention.arg_count)
+        if any(type(n) is not int or n < 0 or n > self.max_arguments for n in counts):
+            raise ConventionError(f"argument count must be between 0 and {self.max_arguments}")
         return convention, num_args
 
     def _default_convention(self, func_ea: int, num_args: int | None) -> CallingConvention:
@@ -444,7 +518,7 @@ class ParamExtractor:
         if slot.kind is SlotKind.STACK_PUSH:
             if slot.stack_push_position is None or slot.stack_push_position < 0:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved push position")
-            return self.resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea)
+            return self.resolver.resolve_pushed_argument(slot.stack_push_position + is_tail_call, call_ea, slot.size)
         if slot.kind is SlotKind.STACK_OFFSET:
             if slot.stack_offset is None:
                 return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="unresolved stack offset")

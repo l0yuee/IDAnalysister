@@ -273,7 +273,7 @@ class BackwardResolver:
             sp, stack_offset, call_ea, size, is_argument_slot=True, allow_padding=allow_padding
         )
 
-    def resolve_pushed_argument(self, position: int, call_ea: int) -> ValueLattice:
+    def resolve_pushed_argument(self, position: int, call_ea: int, size: int | None = None) -> ValueLattice:
         """The stack argument that the `position`-th most recent `push`
         before `call_ea` would leave (0 = the last one).
 
@@ -282,18 +282,29 @@ class BackwardResolver:
         before a nested call (`g(f(2), 1)`), pushed differently on each side
         of a branch (`f(x ? 1 : 2)`), or overwritten after the `push`. Only
         without stack deltas are the pushes themselves counted."""
+        if size is not None and (type(size) is not int or not 0 < size <= self.port.pointer_size()):
+            return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="invalid pushed argument width")
         if position < 0:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="negative push position")
         self._drop_stale_caches()
         func_ea = self._func_ea_for(call_ea)
         if func_ea is not None and self.port.get_sp_delta(func_ea, call_ea) is not None:
             width = self.port.pointer_size()
-            return self.resolve_argument_slot(position * width, call_ea, width)
+            return self.resolve_argument_slot(position * width, call_ea, size or width, allow_padding=size is None)
         if self._trace:
             self._trace.assume("push_sequence_without_stack_delta", call_ea)
         pushes, failure = self._scan_pushes(call_ea, min(position + 1, _MAX_PUSH_SEQUENCE))
         if position < len(pushes):
-            return self._resolve_at_instruction_impl(pushes[position], 0)
+            word = self.port.pointer_size()
+            for index, ea in enumerate(pushes):
+                instr = self.cache.get(ea)
+                if instr is None:
+                    return unknown(UnknownReason.ADAPTER_ERROR, detail=f"failed to decode push at {ea:#x}")
+                required = word if index < position else size
+                if required is not None and instr.push_width(word) < required:
+                    return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=f"narrow push at {ea:#x}")
+            value = self._resolve_at_instruction_impl(pushes[position], 0)
+            return slice_value(value, 0, size * 8) if size is not None else value
         return failure or unknown(UnknownReason.NO_DEFINITION_FOUND, detail="push sequence too short")
 
     def resolve_at_instruction(self, ea: int, dest_operand: int = 0) -> ValueLattice:
@@ -938,7 +949,7 @@ class BackwardResolver:
         after = self.port.get_sp_delta(func_ea, instr.next_ea)
         if before is not None and after is not None and 0 < before - after <= pointer_size:
             return before - after  # `push ax` moves the stack by 2
-        return pointer_size
+        return instr.push_width(pointer_size)
 
     def _apply_stack_store(
         self,

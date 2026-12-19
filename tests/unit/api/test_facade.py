@@ -140,16 +140,17 @@ def test_resolve_argument_at_through_facade_tracks_register_reassignment(port64)
     assert isinstance(result, Concrete) and result.value == 0x2A
 
 
-def test_resolve_argument_at_stack_slot_is_unsupported_through_facade(port64):
-    # arg index beyond MS x64's 4 register slots is stack-passed; the
-    # facade must surface the engine's documented scope limit, not crash.
+def test_resolve_argument_at_stack_slot_through_facade(port64):
+    # MS x64 places the first overflow argument above the return address
+    # and the caller's four home slots.
     func_ea = 0x520000
     call_ea = 0x520005
     port64.add_instructions([insn(call_ea, "call", 5, [mem_direct(0, 0x600000, 8)], written=(False,))])
     port64.set_function(func_ea, 0x520100, blocks=(BasicBlockInfo(func_ea, 0x520100, (), ()),))
     extractor = ParamExtractor(port=port64)
     result = extractor.resolve_argument_at(func_ea, arg_index=4, target_ea=call_ea, convention=MS_X64, num_args=5)
-    assert isinstance(result, Unknown) and result.reason is UnknownReason.UNSUPPORTED_OPERAND_SHAPE
+    assert result == Symbolic("arg4")
+    assert extractor.entry_layout(func_ea, MS_X64, 5)[4].stack_offset == 0x28
 
 
 def test_step_limit_applies_to_resolve_argument_at(port):

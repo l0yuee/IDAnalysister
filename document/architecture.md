@@ -65,6 +65,11 @@ Every resolution result is one of:
   content is another pointer, retain it for further resolution."
 - **`Symbolic(expr)`** — provably tracked through data flow but not a
   compile-time constant, e.g. `"arg0"` or `"ret(0x4010a0)"`.
+  Inside a forward query, `ArgumentValue` also carries the argument
+  index, source width, current view and transformations. Public results
+  expose a `Symbolic` expression. Two views can have the same display
+  text but cover different bits, so the engine compares the structured
+  values before producing that text.
 - **`MutatedRegion(base_expr, via)`** — memory relative to a tracked
   pointer was written through a non-constant offset (typically inside a
   loop); the pointer itself may still be fully known even though its
@@ -269,9 +274,11 @@ Both engines ask one `FrameModel` per function where a stack operand points
   reach the call; then it is `Unknown(MUTATED_MEMORY_CONTENT)`, since the
   callee may have written to it.
 - **How far such a pointer reaches.** If the database has a declared type
-  for the variable, exactly that variable. Otherwise everything from the
-  taken address up to the return address. The binary does not say where an
-  untyped object ends: IDA shows the fields of a struct as separate
+  for the variable, exactly that variable. Otherwise a pointer into a
+  local can reach from the taken address up to the return address. For a
+  pointer into the caller's stack arguments there is no known upper bound.
+  The binary does not say where an untyped object ends. IDA shows
+  the fields of a struct as separate
   variables, so `fill(&s)` followed by a read of `s.d` looks the same as
   `fill(&x)` followed by a read of an unrelated neighbour. Declaring the
   variable's type in IDA narrows the rule and recovers the neighbours.
@@ -330,62 +337,101 @@ and [the benchmark guide](../benchmarks/README.md).
 
 ## 7. Forward resolution — intra-function value tracking (3.3)
 
-`core.engine_forward.ForwardSymbolicEngine.resolve_at(func_ea, arg_index,
-target_ea, initial_reg)` seeds an `AbstractState` (register + stack-slot
-map) with `Symbolic(f"arg{i}")` in the argument's entry register, then runs
-a bounded worklist fixpoint over the CFG:
+### Two questions at the same instruction
 
-- Register-only instructions delegate to `Locator.apply_forward` (mov/lea/
-  add/sub-immediate/movzx/movsx propagate precisely; `xchg` swaps; `cmov`
-  joins the "moved" and "not moved" outcomes, since the condition isn't
-  statically decidable — never guessed).
-- Loads and stores of stack cells are handled centrally by the engine,
-  which locates them through the same `FrameModel` as the backward resolver
-  and follows the same rules for partial overlap, `push`, and calls. A
-  spill-then-reload of the tracked pointer survives; a reload after the
-  slot's address was passed to a call does not.
-- Whatever else an instruction writes, including `implicit_reg_writes`, is
-  dropped from the state, whichever path handled it.
-- At merge points, per-location values are joined the same way as the
-  backward resolver.
-- A block whose incoming state has *changed* more than `loop_widen_after`
-  times has the locations that are still changing widened to
-  `Unknown(LOOP_NON_CONVERGENT)` — since `Unknown` is absorbing under
-  `join`, this guarantees termination. A block that merely has many
-  predecessors is not affected. If the overall budget runs out first, the
-  answer is `Unknown(BUDGET_EXCEEDED)`, never the unfinished state.
-- Only blocks from which the target can be reached are walked. The budget
-  counts simulated instructions and is 50 per step of the extractor's
-  `max_steps`, so 10,000 by default.
+Both queries observe the state **immediately before** `target_ea`.
+`resolve_argument_at` reads the current value of the argument's original
+entry location. `track_argument` returns that same answer in
+`ArgumentTrackingResult.value` along with the entry layout, surviving
+copies, derived values and observed accesses. For example, after
+`mov rbx, rcx` and `xor ecx, ecx` on Microsoft x64, argument zero's entry
+register holds zero. The original argument survives in RBX. A subsequent
+`lea rax, [rbx+16]` adds a derived value in RAX.
 
-Note this only holds because the adapter reconstructs the operand
-faithfully first. IDA reports the ModRM "a SIB byte follows" marker in an
-operand's register field rather than the real base, so `[ecx+edx]` decodes
-as `[esp+0]` unless the SIB byte is read — which made a decryption loop's
-writes look like writes to the caller's stack frame. See
-`adapters.ida_operand_decode` for that reconstruction and for the operand
-width normalization (IDA widens displacements and immediates to a
-sign-extended 64-bit value regardless of the database's bitness).
+`ForwardSymbolicEngine.resolve_at` seeds one `ArgumentValue` in the
+register view or entry stack cell specified by `EntrySlot` (§8). Other
+locations start unknown. Only the tracking query requests a
+`TrackingHistory` from `core/tracking.py`. Keeping this history outside
+`AbstractState` prevents the event log from affecting convergence.
 
-**The canonical scenario this is built for**: a decryption loop that
-mutates a buffer through `[ptr_reg + loop_counter]` — a *non-constant*
-index — never reassigns `ptr_reg` itself. The engine's memory model only
-tracks stack/frame-pointer-relative cells as scalar state; a write through
-an arbitrary register with a variable index is neither fabricated nor
-mistakenly invalidates unrelated state — it's simply not modeled as scalar
-content, so the *pointer* resolves precisely (`Symbolic("arg0")`, unchanged)
-while the *decrypted content* is explicitly out of pure-dataflow scope.
-Decrypting the buffer's bytes is exposed as a first-class, user-suppliable
-`PostProcessor` (requirement 3.2's own example — "applying a specific
-decryption routine to a buffer") rather than something the generic engine
-guesses at via pattern-matching "XOR loop" shapes.
+### Transfers and joins
 
-**Scope limitation, stated plainly**: only register-passed arguments can be
-seeded. A stack-passed argument has no single well-defined
-callee-frame-relative offset derivable generically across calling
-conventions from the caller-side `ArgSlot` alone; forward-tracking one
-yields `Unknown(UNSUPPORTED_OPERAND_SHAPE)` rather than risking a wrong
-offset.
+- Register operations delegate to `Locator.apply_forward`. Ordinary
+  moves and exchanges can propagate copies. Immediate `add` and `sub`,
+  and `lea` with a base and constant displacement, preserve a relation
+  to the argument. Constant displacements combine modulo the operand
+  width. Cancelling adjustments can recover the original value.
+- Slices, sign extension and zero extension retain their source view.
+  The engine can track the two byte registers AL and AH independently
+  even when the rest of their parent register is unknown.
+  For a 64-bit argument in RDI, `mov eax, edi` produces a derived value
+  in RAX. Conversely, widening a narrow argument may preserve an exact
+  copy in the low bits of the wider result. The symbolic expression
+  depth is bounded to limit growth along long instruction sequences.
+- `FrameModel` maps stack operands to a space and offset (§6). A store
+  via EBP and reload via ESP can name the same cell. Overlapping writes
+  invalidate affected cells. Calls can destroy volatile registers and
+  modify stack cells whose addresses escaped. A stack argument needs a
+  successful stack scan. If the scan fails, a register query can still
+  return register facts with `stack_complete=False`.
+- Unmodeled writes invalidate affected locations. The adapter supplies
+  `implicit_reg_writes` for instructions such as `mul` that can overwrite
+  registers absent from the operand list.
+- A control-flow merge retains facts common to incoming states. Register
+  views can agree on a narrower range despite differences in higher bits.
+  A copy on just one incoming path does not establish a live location
+  at the merge. Conditional moves join the possible results.
+
+The worklist visits blocks reachable from entry that can reach the target.
+The engine snapshots the state before the target instruction. It runs
+the remainder of the target block only if control can return to the
+target on a later iteration.
+Repeated changes to a block's input trigger widening of unstable locations
+to `Unknown(LOOP_NON_CONVERGENT)`. The instruction budget is 50 times
+`max_steps` (10,000 by default). An exhausted walk returns a failure and
+publishes no partial history. A completed walk can still have an
+`Unknown` entry value and known copies elsewhere.
+
+### Reading the tracking result
+
+| Field | Meaning |
+|---|---|
+| `entry`, `value` | Location on entry and the current contents of that location at the target |
+| `live_locations` | Register views and stack cells proven to contain an exact copy at the target |
+| `derived_values` | Locations holding expressions derived from the argument at the target |
+| `definitions` | Writes that propagate a copy or derivative, excluding the initial seed |
+| `uses` | Observed operand reads and uses as a base or index register |
+| `last_uses`, `last_use` | Final observed use addresses, and the unique address when all considered paths agree |
+| `failure`, `stack_complete` | A query-wide failure if present, and availability of the stack model |
+
+A `TrackedLocation` carries a byte width and either a parent register
+with a bit offset or a stack space with an offset. Only the `stack`
+space uses the original entry SP as its origin. An `ArgumentAccess`
+adds the instruction address, mnemonic, operand index when available,
+and role (`read`, `base`, `index` or `write`). Reads use the state before
+the instruction, writes use the resulting value. Zeroing an entire
+register with `xor reg, reg` consumes no prior argument value.
+
+Each block's latest simulation replaces its previous events. The log can
+include uses observed in separate branches even if their copies disappear
+at a merge. A reverse CFG walk finds the last observed reads leading to
+the target. If one branch bypasses all reads, `last_use` remains `None`
+even when `last_uses` contains just one address.
+
+This history covers only reads the engine can attribute to the argument.
+For example, if just one branch leaves a copy in EAX, a later read of EAX
+after the merge cannot be attributed to the argument and is omitted.
+The engine does not prove branch feasibility or infer implicit argument
+consumption by another function. The result's `to_dict`, `to_json` and
+`export_json` methods preserve the distinction between these observations
+and the locations still known at the target.
+
+The adapter reconstructs the base and scaled index from x86 SIB bytes
+in `adapters.ida_operand_decode`. For example, reading `[rsi+rdi*8]` can
+use RSI as a base and RDI as an index. It gives no reason to label the
+loaded bytes as a copy of either register. Scalar memory tracking covers
+modeled stack cells. A pointer can remain unchanged while a loop modifies
+its buffer. The engine makes no claim about the resulting buffer contents.
 
 ## 8. Calling conventions (`conventions/`)
 
@@ -417,6 +463,39 @@ or Mach-O. For any other 64-bit file there is no safe default, and
 Slots describe the stack as a `call` finds it. A tail call (`jmp target`)
 runs with the return address already on top of the stack, so
 `ParamExtractor` reads every stack slot one position further up there.
+
+### Callee-entry layouts
+
+`ParamExtractor.entry_layout(func_ea, convention=None, num_args=None)`
+resolves the convention and validates its `entry_slots(num_args, port)`
+mapping. The returned tuple contains one `EntrySlot` or `None` per
+argument. An entry slot specifies the argument index, byte width and
+either a register or a byte offset from SP before the first
+callee instruction. A near call places the return address at offset zero.
+The standard templates add one pointer width to the caller-side argument
+offset. The following offsets assume ordinary integer or pointer arguments
+and zero-based argument indices.
+
+| Convention | First stack argument | Offset at call | Offset on entry |
+|---|---:|---:|---:|
+| x86 cdecl / stdcall | 0 | 0 | 4 |
+| x86 fastcall | 2 | 0 | 4 |
+| x86 thiscall | 1 | 0 | 4 |
+| Microsoft x64 | 4 | 0x20 | 0x28 |
+| System V AMD64 | 6 | 0 | 8 |
+
+The Microsoft x64 caller reserves 32 bytes of home space before the
+first stack argument. A typed argument may occupy only part of a slot.
+Prototype inference uses IDA's per-argument locations and widths when
+available. Missing, split or conflicting locations remain unseeded.
+An uncertain entry layout yields `Unknown(UNSUPPORTED_OPERAND_SHAPE)`.
+
+Custom conventions can give `stack_offset` or `stack_push` an explicit
+`entry_stack_offset` and `size`. For instance,
+`stack_offset(0, 0x20, entry_stack_offset=0x28, size=4)` describes four
+bytes at entry SP + 0x28. An extension implementing only `slots` can
+continue to describe call-site locations. Its stack parameters require
+an explicit entry offset or an ABI-specific mapping for forward queries.
 
 ## 9. Post-processing and type specs (3.2)
 
@@ -480,5 +559,7 @@ asserts no exception ever escapes.
   argument forms and the decrypt-loop scenario. `callsites32.asm`,
   `callsites64.asm`, `forward32.asm` and `shellcode32.asm` hold one small
   function per regression: each is a shape that once produced a wrong
-  value, next to a similar one that must keep resolving. Tests marked
+  value, next to a similar one that must keep resolving. `tracking32.asm`
+  and `tracking64.asm` check entry layouts, copies, arithmetic, merged
+  paths and actual use addresses at a designated observation call. Tests marked
   `requires_hexrays` also need a decompiler license.

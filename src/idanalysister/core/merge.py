@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from idanalysister.core.bitslice import read_argument_view
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
+    ArgumentValue,
     Concrete,
     MemoryRef,
     MutatedRegion,
+    SplitRegister,
     Symbolic,
     Unknown,
     ValueKind,
@@ -50,7 +53,10 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
             detail = f"{a.value} vs {b.value}"
         return unknown(UnknownReason.DIVERGENT_PATHS, detail=detail)
     if isinstance(a, Symbolic) and isinstance(b, Symbolic):
-        if a.expr == b.expr:
+        # Two argument views may have the same display text but refer to
+        # different bits or widths. Never promote a plain Symbolic string
+        # supplied by an extension into tracked argument provenance.
+        if a == b:
             return a
         return _symbolic_difference(a.expr, b.expr)
     if isinstance(a, MemoryRef) and isinstance(b, MemoryRef):
@@ -77,3 +83,45 @@ def join_all(values: Iterable[ValueLattice]) -> ValueLattice:
     for value in values[1:]:
         result = join(result, value)
     return result
+
+
+def join_registers(values: Iterable[ValueLattice]) -> ValueLattice:
+    """Keep a shared subregister even if its untracked upper bits differ.
+
+    For example, a branch containing `mov ecx, ecx` makes the upper half
+    of RCX zero. The other incoming path may only define the argument's
+    low 32 bits. Both still agree on ECX.
+    """
+    incoming = list(values)
+    if incoming and all(v == incoming[0] for v in incoming[1:]):
+        return incoming[0]
+    if not incoming or not all(isinstance(v, (ArgumentValue, SplitRegister)) for v in incoming):
+        return join_all(incoming)
+
+    def shared(offset: int, bits: int) -> ArgumentValue | None:
+        first = read_argument_view(incoming[0], offset, bits)
+        if isinstance(first, ArgumentValue) and all(
+            read_argument_view(v, offset, bits) == first for v in incoming[1:]
+        ):
+            return first.at(offset)
+        return None
+
+    for bits in (64, 32, 16):
+        common = shared(0, bits)
+        if common is not None:
+            return common
+    low, high = shared(0, 8), shared(8, 8)
+    if low is not None and high is not None:
+        return SplitRegister(low, high)
+    return low or high or unknown(UnknownReason.DIVERGENT_SYMBOLIC, "argument register views differ")
+
+
+def widen_register(previous: ValueLattice, current: ValueLattice, widened: Unknown) -> ValueLattice:
+    """Forget a changing expression while preserving an invariant byte."""
+    if previous == current:
+        return current
+    if isinstance(previous, (ArgumentValue, SplitRegister)) and isinstance(current, (ArgumentValue, SplitRegister)):
+        common = join_registers((previous, current))
+        if isinstance(common, (ArgumentValue, SplitRegister)):
+            return common
+    return widened

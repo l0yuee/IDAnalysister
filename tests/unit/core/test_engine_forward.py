@@ -1,6 +1,6 @@
 """ForwardSymbolicEngine (3.3): straight-line propagation, alias tracking,
 loop survival without widening, genuine non-convergence, and the
-documented stack-argument scope limit."""
+requirement for an explicit entry location."""
 
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.engine_forward import ForwardSymbolicEngine
@@ -103,7 +103,7 @@ def test_divergent_branches_yield_unknown(port64):
     assert isinstance(result, Unknown) and result.reason is UnknownReason.DIVERGENT_PATHS
 
 
-def test_stack_passed_argument_forward_tracking_is_unsupported_not_guessed(port64):
+def test_missing_entry_location_is_not_guessed(port64):
     port64.set_function(FUNC, 0x500100, blocks=(BasicBlockInfo(FUNC, 0x500100, (), ()),))
     engine = make_engine(port64)
     result = engine.resolve_at(FUNC, arg_index=0, target_ea=0x500000, initial_reg=None)
@@ -242,7 +242,7 @@ def test_unconverged_fixpoint_reports_budget_exceeded_rather_than_a_value(port64
         insn(0x500005, "jmp", 5, [mem_direct(0, 0x500000, 8)], written=(False,)),
     ]
     blocks = (
-        BasicBlockInfo(0x500000, 0x500005, succ_starts=(0x500005,), pred_starts=()),
+        BasicBlockInfo(0x500000, 0x500005, succ_starts=(0x500005,), pred_starts=(0x500005,)),
         BasicBlockInfo(0x500005, 0x500100, succ_starts=(0x500000,), pred_starts=(0x500000,)),
     )
     port64.add_instructions(insns)

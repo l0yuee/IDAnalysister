@@ -8,7 +8,23 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
-## 0.2.0 新功能
+## 0.3.0 新功能
+
+现在可以正向跟踪寄存器和栈传入的参数。当入口位置被覆盖时，`track_argument` 仍能列出其他位置保留的原始副本、派生表达式、定义指令和可确认的使用位置。以下示例跟踪 Microsoft x64 的第五个参数，其入口位置为 RSP + 0x28。请用当前 IDB 的函数入口和目标指令地址替换示例地址。
+
+```python
+from idanalysister import MS_X64, ParamExtractor
+
+extractor = ParamExtractor()
+result = extractor.track_argument(0x401000, 4, 0x401030, MS_X64, 5)
+print(result.entry, result.value, result.failure)
+print(result.live_locations, result.derived_values)
+print(result.definitions, result.uses, result.last_uses)
+```
+
+详见[跟踪参数副本与派生值](document/user_manual.zh-CN.md#313-跟踪参数副本与派生值)，包括 `entry_layout`、自定义入口栈偏移、失败诊断、最后使用位置和 JSON 导出。`resolve_argument_at` 仍读取目标指令执行前入口位置的当前值。
+
+## 0.2.0 的调用点证据功能
 
 使用 `extract_call` 单独复核一条指令。在单点或批量查询中传入 `trace=True`，即可查看定义指令、分析假设、失败详情和多分支候选。追踪默认关闭，候选不会覆盖原始结论。
 

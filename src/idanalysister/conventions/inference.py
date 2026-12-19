@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from idanalysister.conventions.base import ArgSlot, CallingConvention, SlotKind
+from idanalysister.conventions.base import ArgSlot, CallingConvention, EntrySlot, SlotKind
 from idanalysister.conventions.templates import BUILTIN_TEMPLATES, RegisterThenStackConvention
 
 if TYPE_CHECKING:
@@ -25,12 +25,10 @@ class PrototypeConvention(CallingConvention):
     """A `CallingConvention` built once from a `FunctionPrototype`'s
     already-resolved argument locations.
 
-    Note: `ArgLocation.stack_offset` (from `argloc_t.stkoff()`) is IDA's
-    callee-frame-relative stack offset, used here directly as the
-    caller-side offset from the stack pointer at call time. These usually
-    coincide but are not guaranteed identical in every ABI edge case; this
-    is a documented best-effort approximation rather than a fully general
-    frame translation.
+    For ordinary x86 near calls, `ArgLocation.stack_offset` is measured
+    from the argument area. The matching template translates that to the
+    callee's entry stack pointer. Unknown conventions still expose the
+    caller's locations but do not assert an entry stack layout.
     """
 
     def __init__(self, prototype: "FunctionPrototype"):
@@ -46,7 +44,12 @@ class PrototypeConvention(CallingConvention):
         return self._prototype.guessed
 
     def slots(self, num_args: int, port: "IdaPort") -> list[ArgSlot]:
-        by_index = {loc.index: loc for loc in self._prototype.arg_locations}
+        by_index = {}
+        for loc in self._prototype.arg_locations:
+            if type(loc.index) is int:
+                # A repeated index can represent a split argument. Choosing
+                # either piece would incorrectly label it as the whole.
+                by_index[loc.index] = None if loc.index in by_index else loc
         declared: list[ArgSlot] = []
         for index in range(self.arg_count):
             loc = by_index.get(index)
@@ -70,12 +73,28 @@ class PrototypeConvention(CallingConvention):
         further = None if template is None else template.slots_after(declared, num_args, port)
         return declared + (further or [_nowhere(index) for index in range(len(declared), num_args)])
 
+    def entry_slots(self, num_args: int, port: "IdaPort") -> list[EntrySlot | None]:
+        # A caller requesting only a prefix must still see conflicts with
+        # later parameters of the declared prototype.
+        count = max(num_args, self.arg_count) if type(num_args) is int and num_args >= 0 else num_args
+        return super().entry_slots(count, port)[:num_args]
+
+    def _entry_stack_offset(self, slot: ArgSlot, port: "IdaPort") -> int | None:
+        template = self._template(port)
+        return None if template is None else template._entry_stack_offset(slot, port)
+
     def _template(self, port: "IdaPort") -> RegisterThenStackConvention | None:
         # `calling_convention` tells the 32-bit ones apart. The 64-bit ABI
         # follows from the file type instead.
-        name = self._prototype.calling_convention if port.pointer_size() == 4 else port.default_convention()
+        name = self._prototype.calling_convention
+        if name not in BUILTIN_TEMPLATES:
+            return None
+        if port.pointer_size() == 8 and name not in ("ms_x64", "sysv_x64"):
+            name = port.default_convention()
         template = BUILTIN_TEMPLATES.get(name) if name is not None else None
-        return template if isinstance(template, RegisterThenStackConvention) else None
+        if isinstance(template, RegisterThenStackConvention) and template.stack_arg_size == port.pointer_size():
+            return template
+        return None
 
 
 def _nowhere(index: int) -> ArgSlot:

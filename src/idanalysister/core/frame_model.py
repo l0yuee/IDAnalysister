@@ -92,6 +92,12 @@ class FrameModel:
         address = self.positions.address_in(reg, ea)
         if address is not None and address.exact:
             return address.space, address.offset + disp
+        if reg is not None and reg == self.sp_reg and ea == self.func_ea and address is None:
+            entry = self.cfg.block_containing(ea)
+            if entry is not None and not entry.pred_starts:
+                # SP at the first instruction defines the coordinate origin,
+                # even if the adapter has no stack delta for this head.
+                return STACK, disp
         return (FRAME, disp) if reg is not None and reg == self.fp_reg else None
 
     def may_overlap(self, a: StackRange, b: StackRange) -> bool:

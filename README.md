@@ -17,7 +17,30 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
-## New in 0.2.0
+## New in 0.3.0
+
+Track register and stack arguments through a function. The entry location
+can be overwritten while a copy survives elsewhere. `track_argument` reports
+both, plus derived expressions, definition sites and observable reads.
+Use the function entry and target instruction addresses from your IDB.
+This example follows the fifth Microsoft x64 argument, at entry RSP + 0x28.
+
+```python
+from idanalysister import MS_X64, ParamExtractor
+
+extractor = ParamExtractor()
+result = extractor.track_argument(0x401000, 4, 0x401030, MS_X64, 5)
+print(result.entry, result.value, result.failure)
+print(result.live_locations, result.derived_values)
+print(result.definitions, result.uses, result.last_uses)
+```
+
+The [tracking guide](document/user_manual.md#313-track-argument-copies-and-derived-values)
+explains `entry_layout`, explicit custom stack offsets, query failures,
+last-use semantics and JSON export. `resolve_argument_at` reads the original
+location immediately before the target.
+
+## Call-site evidence in 0.2.0
 
 Use `extract_call` to inspect a single instruction, or pass `trace=True` to
 either call query to collect definitions, assumptions, failure details and

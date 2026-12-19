@@ -25,6 +25,7 @@ are built the way they are, see [`architecture.md`](architecture.md).
    - [3.10 Tune performance and resolution budgets](#310-tune-performance-and-resolution-budgets)
    - [3.11 Read and diagnose an `Unknown` result](#311-read-and-diagnose-an-unknown-result)
    - [3.12 Review a single call and export evidence](#312-review-a-single-call-and-export-evidence)
+   - [3.13 Track argument copies and derived values](#313-track-argument-copies-and-derived-values)
 4. [Module-by-module reference](#4-module-by-module-reference)
 5. [Testing your own extensions](#5-testing-your-own-extensions)
 6. [Troubleshooting / FAQ](#6-troubleshooting--faq)
@@ -61,13 +62,15 @@ that's the point at which it builds the real adapter
 
 **`ParamExtractor`** (`idanalysister.ParamExtractor`) is the one class you
 construct. It owns everything else internally (an IDA adapter, an
-instruction cache, a locator registry) and offers three queries.
+instruction cache, a locator registry) and offers five queries.
 
 - `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` analyzes one call or tail jump.
 - `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` resolves known references to the target.
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —
   requirement 3.3: resolve one argument's value at a specific point inside
   `func_ea`'s body.
+- `entry_layout(func_ea, convention=None, num_args=None)` shows the incoming register views and stack offsets.
+- `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` reports copies, derived values and observed accesses (§3.13).
 
 **Every resolved value** is one of five shapes
 (`idanalysister.core.values`), and you'll pattern-match on these constantly:
@@ -348,14 +351,10 @@ What comes back:
   `Unknown`: the callee may have changed it (see
   [§3.11](#311-read-and-diagnose-an-unknown-result)).
 
-**Important scope limit**: only *register-passed* arguments can be
-forward-tracked (`Unknown(UNSUPPORTED_OPERAND_SHAPE)` otherwise) — see
-[`architecture.md` §7](architecture.md#7-forward-resolution--intra-function-value-tracking-33)
-for why a stack-passed argument doesn't have a single well-defined
-offset to seed from generically. Pick a convention/argument index that
-puts the argument you care about in a register (which, for the "decrypt a
-buffer before use" pattern, is virtually always the case — the pointer is
-passed in, not the buffer contents).
+Since 0.3.0 the original location can also be an entry stack slot. Use
+`entry_layout` to check the location and `track_argument` to find copies
+after it is overwritten. A missing layout yields
+`Unknown(UNSUPPORTED_OPERAND_SHAPE)`. See [§3.13](#313-track-argument-copies-and-derived-values).
 
 **The engine resolves the pointer's identity, not decrypted bytes.** If
 you need the actual decrypted content, first confirm the pointer resolved
@@ -626,6 +625,78 @@ The defaults retain 128 events and 8 distinct alternatives per argument. Both li
 
 The writer replaces the destination after closing a temporary UTF-8 file in the same directory. Choose the path carefully and check reports for sensitive strings, data and addresses before sharing. Run `python -m benchmarks.run --iterations 500 --batch-size 32` to compare cold and warm caches, branch costs and tracing overhead. The [benchmark guide](../benchmarks/README.md) explains the synthetic adapter and why these timings cannot predict IDA latency.
 
+## 3.13 Track argument copies and derived values
+
+Consider a Microsoft x64 function that saves its fifth argument in RBX, clears the incoming slot and computes an offset address.
+
+```asm
+mov rbx, [rsp+28h]
+mov qword [rsp+28h], 0
+lea rax, [rbx+10h]
+call example
+```
+
+Just before the call, `resolve_argument_at` reads the incoming slot and returns `Concrete(0)`. The tracking query also finds the original `arg4` in RBX and the derived value `(arg4 + 0x10)` in RAX. Replace the addresses with your function entry and the start of the target instruction. Indices start at zero.
+
+```python
+from idanalysister import MS_X64, ParamExtractor
+
+extractor = ParamExtractor()
+func_ea, target_ea = 0x401000, 0x401030
+print(extractor.entry_layout(func_ea, MS_X64, 5)[4])
+
+result = extractor.track_argument(func_ea, 4, target_ea, MS_X64, 5)
+print(result.entry, result.value, result.failure)
+for loc in (*result.live_locations, *result.derived_values):
+    print(loc.reg, loc.bit_offset, loc.space, loc.stack_offset, loc.size, loc.value.expr)
+for event in result.uses:
+    print(hex(event.ea), event.mnemonic, event.role, event.location)
+print(result.last_use, result.last_uses)
+result.export_json("argument-4.json")
+```
+
+### Check the entry layout
+
+`entry_layout(func_ea, convention=None, num_args=None)` returns a tuple indexed by argument. Each `EntrySlot` records its `index`, byte width `size` and either a register number `reg` or a byte `stack_offset` relative to **SP at function entry**. The entry offset includes the near call's return address. The coordinate stays fixed as the prologue adjusts SP. These are the built-in template positions for ordinary integer arguments.
+
+| Convention | First stack argument index | Before call | At entry |
+|---|---:|---:|---:|
+| x86 cdecl / stdcall | 0 | 0 | 4 |
+| x86 fastcall | 2 | 0 | 4 |
+| x86 thiscall | 1 | 0 | 4 |
+| Microsoft x64 | 4 | 0x20 | 0x28 |
+| System V AMD64 | 6 | 0 | 8 |
+
+Microsoft x64 shadow space is already included in the caller offset. Omit the convention and count to use an available IDA prototype's layout and widths. Missing, split, overlapping and ambiguous slots are `None` without shifting later indices. Supply an explicit entry offset for a custom stack parameter. This example describes a two-byte second argument in a 32-bit function.
+
+```python
+from idanalysister.conventions.custom_builder import ConventionBuilder
+
+custom = (ConventionBuilder("custom32")
+          .reg(0, "ecx")
+          .stack_push(1, 0, entry_stack_offset=4, size=2)
+          .build())
+print(extractor.entry_layout(func_ea, custom, 2))
+```
+
+`stack_push` and `stack_offset` describe the caller. `entry_stack_offset` independently describes the callee. Omitting the latter still allows backward extraction. A configuration entry can likewise use `{"index":1,"stack_push":0,"entry_stack_offset":4,"size":2}`. Widths are 1, 2, 4 or 8 bytes. A pushed slot fits in one machine word. A custom register can specify a narrower view via `reg(0, "ecx", size=2)`. The default allocation limit for explicit and inferred counts is 65,536 arguments. Adjust it with `ParamExtractor(max_arguments=...)`.
+
+### Interpret ArgumentTrackingResult
+
+| Field | Meaning |
+|---|---|
+| `entry`, `value` | The entry location and its contents just before the target. A replacement value can be a constant, another symbol or unknown |
+| `live_locations` | Register views and stack cells proven to contain the original argument on all analyzed incoming paths |
+| `derived_values` | Proven transformations such as fixed offsets, slices, zero extension and sign extension. In `zext32(...)`, 32 is the source width in bits. The destination width is in `size` bytes |
+| `definitions` | Instructions writing a copy or derived value, with role `write`. The entry seed has no instruction |
+| `uses` | Explicit reads with role `read`, `base` or `index`. One instruction can have multiple uses. A register cleared by XOR with itself consumes no argument |
+| `last_uses`, `last_use` | Possible final observed read addresses found by following the CFG backward. A unique `last_use` requires all incoming paths to have a read and agree on its final address |
+| `failure`, `stack_complete` | Whole-query failures give a reason and empty location and access tuples. Register tracking can succeed with `stack_complete=False` when the frame scan is incomplete |
+
+`TrackedLocation.reg` is the canonical parent number. The `bit_offset` is 0 for AL and 8 for AH, which can both hold copies. Stack locations use `(space, stack_offset, size)`. Only offsets in `space == "stack"` are relative to entry SP. Keep dynamic spaces and unresolved frame-pointer space separate. A widened register can have a derived value and an exact low-width copy at the same time.
+
+Each `ArgumentAccess` has `ea`, `mnemonic`, `operand_index`, `role` and `location`. Events appear in block address and instruction order, including proven accesses on individual branches. The current target has yet to execute, although accesses from an earlier loop iteration can reach it. Reads whose identity was lost at a join, implicit call arguments, arbitrary heap contents and runtime path feasibility are outside this model. Expression chains are bounded at 24 levels. An unfinished walk publishes no partial copies. Tracking reports support the same JSON methods as §3.12.
+
 ## 4. Module-by-module reference
 
 Most users only ever need `api`, `conventions`, `typespec`, `postproc`,
@@ -635,8 +706,11 @@ extending the framework or debugging its behavior.
 ### `api` — what you call
 
 - **`api.facade.ParamExtractor`** — construct one per analysis session.
-  Use `extract_call`, `extract_calls` or `resolve_argument_at`. Public
+  Use `extract_call`, `extract_calls`, `entry_layout`, `track_argument`
+  or `resolve_argument_at`. Public
   attributes include the active `registry` and `port`.
+- **`core.tracking`** records `TrackedLocation` and `ArgumentAccess` events
+  for the public `ArgumentTrackingResult` in §3.13.
 - **`core.evidence`** provides `EvidenceStep`, `Candidate` and the frozen
   `ArgumentTrace`. See §3.12 for the result properties and JSON schema.
 - **`api.results`** — `CallSiteResult` (one call site: `.call_ea`,

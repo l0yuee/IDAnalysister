@@ -133,6 +133,17 @@ class Instruction:
         """A single-value `push`: operand 0 is written to a new stack slot."""
         return self.mnem == "push"
 
+    def push_width(self, word: int) -> int:
+        """A narrow register or memory push can move less than a word.
+
+        The encoded size of an immediate does not determine its stack
+        width. Prefer an actual SP delta when the adapter provides one.
+        """
+        source = self.operand(0)
+        if source and (source.kind is OperandKind.REG or source.is_memory) and 0 < source.dtype_size < word:
+            return source.dtype_size
+        return word
+
     def operand(self, number: int) -> Operand | None:
         for op in self.operands:
             if op.number == number:

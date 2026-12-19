@@ -21,6 +21,7 @@
    - [3.10 调整性能与解析预算](#310-调整性能与解析预算)
    - [3.11 读懂并诊断一个 `Unknown` 结果](#311-读懂并诊断一个-unknown-结果)
    - [3.12 复核单个调用点与导出证据](#312-复核单个调用点与导出证据)
+   - [3.13 跟踪参数副本与派生值](#313-跟踪参数副本与派生值)
 4. [逐模块参考](#4-逐模块参考)
 5. [为你自己的扩展编写测试](#5-为你自己的扩展编写测试)
 6. [常见问题 / 故障排查](#6-常见问题--故障排查)
@@ -50,11 +51,13 @@ from idanalysister import ParamExtractor, CDECL, STDCALL, FASTCALL, THISCALL, MS
 
 ## 2. 五分钟了解核心概念
 
-**`ParamExtractor`**（`idanalysister.ParamExtractor`）管理 IDA 适配器、指令缓存和定位器注册表，提供三种查询。
+**`ParamExtractor`**（`idanalysister.ParamExtractor`）管理 IDA 适配器、指令缓存和定位器注册表，提供五种查询。
 
 - `extract_call(call_ea, func_ea=None, convention=None, num_args=None, arg_types=None, *, trace=False)` 分析一个调用点或尾跳。
 - `extract_calls(func_ea, convention=None, num_args=None, arg_types=None, *, trace=False)` 解析目标的已知调用引用。
 - `resolve_argument_at(func_ea, arg_index, target_ea, convention=None, num_args=None)` —— 对应需求文档 3.3：解析某个参数在 `func_ea` 函数体内某一具体位置处的值。
+- `entry_layout(func_ea, convention=None, num_args=None)` 查询函数入口的寄存器视图和栈偏移。
+- `track_argument(func_ea, arg_index, target_ea, convention=None, num_args=None)` 返回副本、派生值和访问记录，见 §3.13。
 
 **每一个被解析出的值**都是以下五种形态之一（定义在 `idanalysister.core.values` 中），你会一直用类型判断来处理它们：
 
@@ -267,8 +270,7 @@ value = extractor.resolve_argument_at(
 - 如果不同路径上的结果互相矛盾，或者某个循环内被跟踪的值始终无法收敛，你会得到 `Unknown(DIVERGENT_PATHS)` 或 `Unknown(LOOP_NON_CONVERGENT)`。
 - 如果参数先被保存到某个局部变量，该局部变量的地址随后被传给了某次调用，之后又从中读回，你会得到 `Unknown`：被调用方可能已经修改了它（见 [§3.11](#311-读懂并诊断一个-unknown-结果)）。
 
-**重要的适用范围限制**：目前只有**通过寄存器传递**的参数才能被正向跟踪（否则会得到 `Unknown(UNSUPPORTED_OPERAND_SHAPE)`）——具体原因见
-[`architecture.md` 第 7 节](architecture.md#7-forward-resolution--intra-function-value-tracking-33)：一个通过栈传递的参数，在不同调用约定下并不存在一个能够被通用地推导出来的、单一确定的"被调用者帧内偏移量"可以作为种子值。请选择一个能把你关心的参数放进寄存器的调用约定/参数序号（对于"使用前先解密一个缓冲区"这种模式，这几乎总是成立的——传入的是指针，而不是缓冲区内容本身）。
+从 0.3.0 起，参数入口可以是寄存器或栈槽。用 `entry_layout` 核对位置，原位置被覆盖后用 `track_argument` 查找其他副本。无法确定入口布局时返回 `Unknown(UNSUPPORTED_OPERAND_SHAPE)`。详见[§3.13](#313-跟踪参数副本与派生值)。
 
 **该引擎解析的是指针本身的身份，而不是解密后的字节内容。** 如果你需要实际解密后的内容，先确认指针已经被解析为某个具体的、已知的值,然后使用一个自定义后处理器（§3.5）自行读取并解码该地址处的内存——引擎故意不会去猜测"这看起来像一个 XOR 循环"并凭空编造解密后的数据。
 
@@ -473,13 +475,86 @@ site.export_json("call-site.json")
 
 保存时先写同目录临时文件，再替换目标文件。请确认输出路径，报告可能含有地址、原始数据和字符串，分享前请复核。运行 `python -m benchmarks.run --iterations 500 --batch-size 32` 可对比冷热缓存、分支、单点和批量的追踪开销。详见[基准说明](../benchmarks/README.md)，这里的模拟适配器结果不能推断真实 IDA 会话的延迟。
 
+## 3.13 跟踪参数副本与派生值
+
+设一个 Microsoft x64 函数将第五个参数保存到 RBX，随后清空原来的参数槽，再计算一个偏移地址。
+
+```asm
+mov rbx, [rsp+28h]
+mov qword [rsp+28h], 0
+lea rax, [rbx+10h]
+call example
+```
+
+在 `call` 之前，`resolve_argument_at` 读取第五个参数的入口槽，结果是 `Concrete(0)`。`track_argument` 还会告诉你 RBX 中仍有原参数 `arg4`，RAX 中有派生值 `(arg4 + 0x10)`。将示例地址替换为当前数据库中函数入口和目标指令的起始地址。参数序号从 0 开始。
+
+```python
+from idanalysister import MS_X64, ParamExtractor
+
+extractor = ParamExtractor()
+func_ea, target_ea = 0x401000, 0x401030
+print(extractor.entry_layout(func_ea, MS_X64, 5)[4])
+
+result = extractor.track_argument(func_ea, 4, target_ea, MS_X64, 5)
+print(result.entry, result.value, result.failure)
+for loc in (*result.live_locations, *result.derived_values):
+    print(loc.reg, loc.bit_offset, loc.space, loc.stack_offset, loc.size, loc.value.expr)
+for event in result.uses:
+    print(hex(event.ea), event.mnemonic, event.role, event.location)
+print(result.last_use, result.last_uses)
+result.export_json("argument-4.json")
+```
+
+### 确认入口布局
+
+`entry_layout(func_ea, convention=None, num_args=None)` 返回按参数序号排列的元组。每个 `EntrySlot` 记录 `index`、字节宽度 `size`，以及寄存器编号 `reg` 或相对**函数入口 SP** 的字节偏移 `stack_offset`。栈偏移已计入近调用的返回地址，函数序言改变 SP 后仍使用同一个入口坐标。以下是内置模板对普通整型参数的布局。
+
+| 调用约定 | 首个栈参数序号 | 调用前偏移 | 入口偏移 |
+|---|---:|---:|---:|
+| x86 cdecl / stdcall | 0 | 0 | 4 |
+| x86 fastcall | 2 | 0 | 4 |
+| x86 thiscall | 1 | 0 | 4 |
+| Microsoft x64 | 4 | 0x20 | 0x28 |
+| System V AMD64 | 6 | 0 | 8 |
+
+Microsoft x64 的 0x20 字节预留区已经包含在调用前偏移中。函数有可用的 IDA 原型时，省略约定和参数数量可使用原型给出的布局与宽度。缺失、拆分、重叠或无法确认的槽位为 `None`，后续序号保持不变。自定义栈参数需明确声明入口偏移。例如，以下 32 位函数的第二个参数占两个字节。
+
+```python
+from idanalysister.conventions.custom_builder import ConventionBuilder
+
+custom = (ConventionBuilder("custom32")
+          .reg(0, "ecx")
+          .stack_push(1, 0, entry_stack_offset=4, size=2)
+          .build())
+print(extractor.entry_layout(func_ea, custom, 2))
+```
+
+`stack_push` 和 `stack_offset` 描述调用前的位置，`entry_stack_offset` 单独描述入口坐标。省略入口偏移仍可反向提取。配置字典中也可以写 `{"index":1,"stack_push":0,"entry_stack_offset":4,"size":2}`。宽度只支持 1、2、4、8 字节，压栈参数不得宽于一个机器字。自定义寄存器可用 `reg(0, "ecx", size=2)` 指定较窄视图。参数表默认最多分配 65,536 项，`ParamExtractor(max_arguments=...)` 可调整显式及推断的参数数量上限。
+
+### 解读 ArgumentTrackingResult
+
+| 字段 | 说明 |
+|---|---|
+| `entry`、`value` | 入口布局和目标指令执行前该位置的当前值，原位置被覆盖后可能是常量、其他符号值或未知值 |
+| `live_locations` | 所有到达目标的已分析路径都能确认与入口参数相同的寄存器视图或栈槽 |
+| `derived_values` | 可以证明与参数相关的变换，如固定偏移、位截断、零扩展或符号扩展。表达式 `zext32(...)` 中的 32 是源位宽，结果宽度看 `size` |
+| `definitions` | 写入参数副本或派生值的指令，角色为 `write`。不把函数入口计为写入指令 |
+| `uses` | 显式读取参数或派生值的指令，角色为 `read`、`base` 或 `index`。同一指令可产生多条使用记录。同寄存器异或清零不计读取 |
+| `last_uses`、`last_use` | 按控制流回溯到的最后可确认使用地址集合。所有路径都存在使用且最后地址一致时，`last_use` 才有值 |
+| `failure`、`stack_complete` | 整体分析失败时 `failure` 给出原因，位置和访问记录为空。寄存器分析成功但栈扫描不完整时 `stack_complete` 为假，栈信息不可依赖 |
+
+`TrackedLocation.reg` 是父寄存器的编号，`bit_offset` 以位为单位。例如 AL 和 AH 的偏移分别为 0 和 8，两者可同时保留。栈位置由 `(space, stack_offset, size)` 唯一标识，只有 `space == "stack"` 的偏移才相对入口 SP。动态调整后的独立空间和未定位的帧指针空间不能混用。扩展后的寄存器可能同时出现在派生值列表及低位原始副本列表中。
+
+`ArgumentAccess` 提供 `ea`、`mnemonic`、`operand_index`、`role` 和 `location`。记录按基本块地址及块内指令顺序展示，包含各分支中能确认的访问。目标指令在当前到达时尚未执行，循环中先前迭代的访问仍可能到达目标。分支合并后已失去身份的信息、隐式调用参数、任意堆内存和运行时可行性均不在保证范围。表达式派生链限制为 24 层。若查询超出整体预算，框架不会发布未收敛的副本。结果支持与 §3.12 相同的 JSON 导出方式。
+
 ## 4. 逐模块参考
 
 绝大多数用户只需要用到 `api`、`conventions`、`typespec`、`postproc` 和 `config`。其余部分（`core`、`locators`、`adapters`）在你需要扩展框架或调试其行为时才会用到。
 
 ### `api` —— 你实际调用的部分
 
-- **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
+- **`api.facade.ParamExtractor`** 每次分析会话构造一个实例，使用 `extract_call`、`extract_calls`、`entry_layout`、`track_argument` 或 `resolve_argument_at` 查询。`registry` 和 `port` 是公开属性。
+- **`core.tracking`** 记录 `TrackedLocation` 和 `ArgumentAccess`，用于构造 §3.13 中的 `ArgumentTrackingResult`。
 - **`core.evidence`** 提供 `EvidenceStep`、`Candidate` 和冻结的 `ArgumentTrace`。查询结果属性和 JSON 格式见 §3.12。
 - **`api.results`** —— `CallSiteResult`（一个调用点：`.call_ea`、`.func_ea`、`.arguments`、`.argument(index)`）、`ArgumentResult`（一个参数：`.index`、`.raw_value`、`.processed_value`、`.label`、`.source`、`.is_known`）、`ExtractionReport`（`.func_ea`、`.call_sites`、`.call_count`）。
 

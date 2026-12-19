@@ -11,7 +11,17 @@ and the move locators go through the helpers here instead.
 from __future__ import annotations
 
 from idanalysister.core.diagnostics import UnknownReason
-from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import (
+    ArgumentValue,
+    Concrete,
+    MemoryRef,
+    SplitRegister,
+    Symbolic,
+    Unknown,
+    ValueKind,
+    ValueLattice,
+    unknown,
+)
 
 #: A symbolic value (`arg0`, `ret(...)`) keeps its plain name when at least
 #: this many of its low bits are read. 64-bit code moves ordinary `int`
@@ -43,6 +53,71 @@ def opaque(value: ValueLattice, detail: str = "") -> Unknown:
     return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail=detail or "value has no integer representation")
 
 
+def extend_argument(value: ArgumentValue, size: int, *, signed: bool = False) -> ValueLattice:
+    """Extend to a byte width, keeping a reversible link to the low part."""
+    if size < value.size:
+        return opaque(value, "extension would discard argument bits")
+    if size == value.size:
+        return value.at(0)
+    # Successive zero extensions collapse, as does sign-extending an
+    # already zero-extended number (the sign bit is necessarily clear).
+    if value.operation == "zext" or (signed and value.operation == "sext"):
+        return extend_argument(value.source, size, signed=value.operation == "sext")
+    operation = "sext" if signed else "zext"
+    return value.derive(operation, size, f"{operation}{value.size * 8}({value.expr})")
+
+
+def _slice_argument(value: ArgumentValue, bit_offset: int, bit_size: int) -> ValueLattice:
+    end = bit_offset + bit_size
+    if bit_offset < 0 or bit_size <= 0 or bit_size % 8 or end > value.size * 8:
+        return opaque(value, "read outside the known argument view")
+    if bit_size == value.size * 8:
+        return value.at(0)
+    if value.operation == "slice":
+        return _slice_argument(value.source, value.operand + bit_offset, bit_size)
+    if value.operation in ("sext", "zext"):
+        source = value.source
+        if end <= source.size * 8:
+            return _slice_argument(source, bit_offset, bit_size)
+        if bit_offset == 0:
+            return extend_argument(source, bit_size // 8, signed=value.operation == "sext")
+        if value.operation == "zext" and bit_offset >= source.size * 8:
+            return Concrete(0)
+    shifted = f"({value.expr} >> {bit_offset})" if bit_offset else value.expr
+    expr = f"({shifted} & {(1 << bit_size) - 1:#x})"
+    return value.derive("slice", bit_size // 8, expr, bit_offset)
+
+
+def read_argument_view(value: ArgumentValue | SplitRegister, offset: int, bits: int) -> ValueLattice:
+    """Read a register view by absolute bit position in its parent."""
+    if isinstance(value, SplitRegister):
+        # Neither part on its own supplies a read of the combined register.
+        value = value.low if offset < 8 else value.high
+    return _slice_argument(value, offset - value.bit_offset, bits)
+
+
+def adjust_argument(value: ArgumentValue, delta: int, size: int) -> ValueLattice:
+    """A fixed displacement, modulo the instruction's destination width."""
+    if not 0 < size <= 8 or size > value.size:
+        return opaque(value, "unknown arithmetic width or missing upper bits")
+    if size < value.size:
+        low = _slice_argument(value, 0, size * 8)
+        if not isinstance(low, ArgumentValue):
+            return low
+        value = low
+    if value.operation == "add":
+        delta += value.operand
+        value = value.source
+    modulus = 1 << (8 * size)
+    delta %= modulus
+    if not delta:
+        return value.at(0)
+    if delta >= modulus // 2:
+        delta -= modulus
+    sign = "+" if delta > 0 else "-"
+    return value.derive("add", size, f"({value.expr} {sign} {abs(delta):#x})", delta)
+
+
 def slice_value(value: ValueLattice, bit_offset: int, bit_size: int) -> ValueLattice:
     """Bits `[bit_offset, bit_offset + bit_size)` of `value`.
 
@@ -50,6 +125,8 @@ def slice_value(value: ValueLattice, bit_offset: int, bit_size: int) -> ValueLat
     stays labelled a pointer."""
     if isinstance(value, Unknown):
         return value
+    if isinstance(value, ArgumentValue):
+        return _slice_argument(value, bit_offset, bit_size)
     mask = (1 << bit_size) - 1
     if isinstance(value, Concrete):
         if not isinstance(value.value, int):
@@ -79,6 +156,10 @@ def sign_extend_value(value: ValueLattice, from_bits: int, to_bits: int) -> Valu
     bit pattern of a `to_bits`-bit register."""
     if isinstance(value, Unknown) or from_bits >= to_bits:
         return value
+    if isinstance(value, ArgumentValue):
+        if from_bits != value.size * 8 or to_bits % 8:
+            return opaque(value, "inconsistent sign extension widths")
+        return extend_argument(value, to_bits // 8, signed=True)
     if isinstance(value, Concrete) and isinstance(value.value, int):
         extended = value.value & ((1 << from_bits) - 1)
         if extended >> (from_bits - 1):

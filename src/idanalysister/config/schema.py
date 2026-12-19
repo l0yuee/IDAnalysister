@@ -16,7 +16,7 @@ A custom convention is expressed as:
 
     {"convention": {"custom": [
         {"index": 0, "reg": "rcx"},
-        {"index": 1, "stack_offset": 0x28},
+        {"index": 1, "stack_offset": 0x28, "entry_stack_offset": 0x30, "size": 4},
         {"index": 2, "stack_push": 0},
     ]}}
 
@@ -29,6 +29,7 @@ from __future__ import annotations
 from idanalysister.conventions.base import CallingConvention
 from idanalysister.conventions.custom_builder import ConventionBuilder
 from idanalysister.conventions.templates import by_name
+from idanalysister.errors import ConventionError
 from idanalysister.postproc.registry import create
 from idanalysister.typespec.argtype import ArgTypeSpec
 
@@ -54,16 +55,20 @@ def _build_convention(spec) -> CallingConvention:
             if not isinstance(entry, dict) or len({"reg", "stack_offset", "stack_push"} & entry.keys()) != 1:
                 raise ValueError(f"expected exactly one custom slot location: {entry!r}")
             index = _nonnegative_int(entry.get("index"), "index")
-            if "reg" in entry:
-                if not isinstance(entry["reg"], str) or not entry["reg"].strip():
-                    raise ValueError("reg must be a register name")
-                builder.reg(index, entry["reg"])
-            elif "stack_offset" in entry:
-                if type(entry["stack_offset"]) is not int:
-                    raise ValueError("stack_offset must be an integer")
-                builder.stack_offset(index, entry["stack_offset"])
-            else:
-                builder.stack_push(index, _nonnegative_int(entry["stack_push"], "stack_push"))
+            size = entry.get("size")
+            offset = entry.get("entry_stack_offset")
+            try:
+                if "reg" in entry:
+                    if offset is not None:
+                        raise ValueError("entry_stack_offset cannot be used on a register")
+                    builder.reg(index, entry["reg"], size=size)
+                elif "stack_offset" in entry:
+                    builder.stack_offset(index, entry["stack_offset"], entry_stack_offset=offset, size=size)
+                else:
+                    position = _nonnegative_int(entry["stack_push"], "stack_push")
+                    builder.stack_push(index, position, entry_stack_offset=offset, size=size)
+            except ConventionError as exc:
+                raise ValueError(str(exc)) from exc
         return builder.build()
     raise ValueError(f"unrecognized convention spec: {spec!r}")
 

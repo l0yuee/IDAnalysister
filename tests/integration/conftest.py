@@ -25,6 +25,8 @@ _FIXTURES = {
     "probe": ("elf32", "elf_i386"),
     "callsites32": ("elf32", "elf_i386"),
     "forward32": ("elf32", "elf_i386"),
+    "tracking32": ("elf32", "elf_i386"),
+    "tracking64": ("elf64", "elf_x86_64"),
     "callsites64": ("elf64", "elf_x86_64"),
     "shellcode32": ("bin", None),
 }
@@ -111,6 +113,23 @@ def sites_in(report, caller: str) -> list:
 
     pfn = ida_funcs.get_func(function_ea(caller))
     return [s for s in report.call_sites if pfn.start_ea <= s.call_ea < pfn.end_ea]
+
+
+def tracking_query(extractor, name, index, convention=None, num_args=None):
+    """Inspect the state immediately before the fixture's single call to observe.
+
+    Use actual IDA instruction heads for access assertions. The fixture
+    source fixes the order, but linker addresses and instruction sizes vary.
+    """
+    import idautils
+
+    start = function_ea(name)
+    items = sorted(idautils.FuncItems(start))
+    (target,) = set(items).intersection(idautils.CodeRefsTo(function_ea("observe"), 0))
+    result = extractor.track_argument(start, index, target, convention=convention, num_args=num_args)
+    assert result.failure is None, result.failure
+    assert result.value == extractor.resolve_argument_at(start, index, target, convention=convention, num_args=num_args)
+    return result, items[:items.index(target)]
 
 
 @pytest.fixture(scope="module")

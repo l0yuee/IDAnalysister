@@ -11,14 +11,16 @@ anything else yields `Unknown`, never the operand's own value with the
 arithmetic left out, matching the "constant-fold simple
 arithmetic, don't guess" requirement from 3.3 (this module is shared by
 both the backward resolver and, via `apply_forward`, the forward engine).
+The forward engine also keeps fixed displacements from an argument as
+width-aware expressions when their source is known.
 """
 
 from __future__ import annotations
 
-from idanalysister.core.bitslice import int_of, opaque
+from idanalysister.core.bitslice import adjust_argument, int_of, opaque, sign_extend_value
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.state import AbstractState
-from idanalysister.core.values import Concrete, ValueKind, ValueLattice
+from idanalysister.core.values import ArgumentValue, Concrete, ValueKind, ValueLattice
 from idanalysister.locators._common import wrap_to_width
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
@@ -48,15 +50,19 @@ class LeaRegDisplLocator(Locator):
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         dst, src = instr.operand(0), instr.operand(1)
-        state.set_register(dst.reg, self._fold(instr, state.get_register(src.reg)), dst.dtype_size)
+        # A narrow destination reads only the corresponding low address bits.
+        base = state.get_register(src.reg, dst.dtype_size)
+        state.set_register(dst.reg, self._fold(instr, base), dst.dtype_size)
         return state
 
     @staticmethod
     def _fold(instr: Instruction, base: ValueLattice) -> ValueLattice:
+        dst, src = instr.operand(0), instr.operand(1)
+        if isinstance(base, ArgumentValue):
+            return adjust_argument(base, src.disp, dst.dtype_size)
         base_int = int_of(base)
         if base_int is None:
             return opaque(base)
-        dst, src = instr.operand(0), instr.operand(1)
         return Concrete(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER)
 
 
@@ -82,11 +88,18 @@ class AddSubRegImmLocator(Locator):
 
     @staticmethod
     def _fold(instr: Instruction, prior: ValueLattice) -> ValueLattice:
+        dst, src = instr.operand(0), instr.operand(1)
+        # x86 adds/subtracts a sign-extended immediate when the encoding
+        # uses fewer bits than the destination (e.g. imm8 = 0xff is -1).
+        immediate = src.imm_value
+        if src.dtype_size in (1, 4) and src.dtype_size < dst.dtype_size <= 8:
+            immediate = int_of(sign_extend_value(Concrete(immediate), src.dtype_size * 8, dst.dtype_size * 8))
+        delta = immediate if instr.mnem == "add" else -immediate
+        if isinstance(prior, ArgumentValue):
+            return adjust_argument(prior, delta, dst.dtype_size)
         prior_int = int_of(prior)
         if prior_int is None:
             return opaque(prior)
-        dst, src = instr.operand(0), instr.operand(1)
-        delta = src.imm_value if instr.mnem == "add" else -src.imm_value
         return Concrete(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT)
 
 
