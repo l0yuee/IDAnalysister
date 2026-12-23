@@ -88,6 +88,20 @@ class IdaPort(ABC):
         """For a marked thunk, return (direct target, pointer slot). A slot wins."""
         return None
 
+    def stubs_of(self, ea: int) -> tuple[int, ...]:
+        """Functions that do nothing but jump to `ea`: other names for it."""
+        return ()
+
+    # -- names --------------------------------------------------------------------
+    # Only for looking functions up. The analysis depends on neither.
+    def address_of_name(self, name: str) -> int | None:
+        """Address of the function or import called `name`, or `None`."""
+        return None
+
+    def names_like(self, name: str) -> tuple[str, ...]:
+        """A few names in the database that resemble `name`."""
+        return ()
+
     # -- functions / control flow ------------------------------------------------
     @abstractmethod
     def get_func_start(self, ea: int) -> int | None:

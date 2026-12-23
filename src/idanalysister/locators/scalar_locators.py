@@ -6,7 +6,7 @@ be replayed through each consuming operation before it becomes an argument.
 
 from __future__ import annotations
 
-from idanalysister.core.bitslice import int_of, opaque
+from idanalysister.core.bitslice import computed, int_of, opaque
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.state import AbstractState
@@ -96,7 +96,7 @@ class ScaledLeaLocator(Locator):
         dst, src = instr.operands
         if dst.kind is not OperandKind.REG or dst.dtype_size not in (2, 4, 8):
             return False
-        if not src.has_index or src.scale not in (1, 2, 4, 8):
+        if src.index_reg is None or src.address_size or src.scale not in (1, 2, 4, 8):
             return False
         if src.kind is OperandKind.MEM_DIRECT:
             return src.reg is None and type(src.addr) is int
@@ -122,7 +122,7 @@ class ScaledLeaLocator(Locator):
         direct = src.kind is OperandKind.MEM_DIRECT
         displacement = src.addr if direct else src.disp
         scale = src.scale if direct else 1 + src.scale
-        return Concrete(wrap_to_width(displacement + bits * scale, dst.dtype_size), ValueKind.POINTER)
+        return computed(wrap_to_width(displacement + bits * scale, dst.dtype_size), ValueKind.POINTER, index)
 
 
 _UNARY = frozenset({"inc", "dec", "neg"})
@@ -181,10 +181,10 @@ class ScalarRegLocator(Locator):
             return opaque(left)
         a = wrap_to_width(a, width)
         if mnem in _UNARY:
-            return Concrete(wrap_to_width({"inc": a + 1, "dec": a - 1, "neg": -a}[mnem], width))
+            return computed(wrap_to_width({"inc": a + 1, "dec": a - 1, "neg": -a}[mnem], width), ValueKind.INT, left)
         src = instr.operands[1]
         if src.kind is OperandKind.IMMEDIATE:
-            b = immediate_bits(src, width)
+            b, right = immediate_bits(src, width), left
         else:
             right = read(src)
             b = int_of(right)
@@ -197,7 +197,7 @@ class ScalarRegLocator(Locator):
             answer = a << b if mnem in ("shl", "sal") else a >> b
         else:
             answer = {"and": a & b, "or": a | b, "xor": a ^ b, "add": a + b, "sub": a - b}[mnem]
-        return Concrete(wrap_to_width(answer, width))
+        return computed(wrap_to_width(answer, width), ValueKind.INT, left, right)
 
 
 def register_builtins(registry: LocatorRegistry) -> None:

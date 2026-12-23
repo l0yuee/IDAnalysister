@@ -148,6 +148,7 @@ class FrameModel:
         code = [
             (instr, block.start_ea) for block in self.cfg.blocks for instr in self.positions.instructions(block)
         ]
+        self._record_handler_writes()
         checked = set().union(*(self._compared_with_stack_pointer(instr) for instr, _block in code))
         for instr, block_start in code:
             if instr.is_control_transfer:
@@ -168,6 +169,12 @@ class FrameModel:
                             self._record_range(
                                 instr, block_start, address.space, address.offset, unbounded=not address.exact
                             )
+                        elif self.positions.address_in(op.reg, instr.ea) and not self.positions.sets_constant(
+                            instr, op.reg
+                        ):
+                            # A pointer stepping through a buffer in a loop,
+                            # or moved by an amount only known at run time.
+                            self._record_range(instr, block_start, STACK, 0, unbounded=True)
                 continue
             destination = next(
                 (op.reg for op in instr.operands if op.kind is OperandKind.REG and instr.is_written(op.number)), None
@@ -180,6 +187,31 @@ class FrameModel:
                 if destination in checked and self._only_compared_with_stack_pointer(instr, block_start, destination):
                     continue
             self._record_taken_address(instr, block_start, copies_fp)
+
+    def _record_handler_writes(self) -> None:
+        """Locals set in code that nothing in the flow graph leads to:
+        exception handlers. Any call may throw, and what it then runs is
+        the same to its caller as a write through a pointer."""
+        entry = self.cfg.block_containing(self.func_ea)
+        if entry is None:
+            return
+        ordinary = self.cfg.blocks_after(entry.start_ea) | {entry.start_ea}
+        for block in self.cfg.blocks:
+            if block.start_ea in ordinary:
+                continue
+            for instr in self.positions.instructions(block):
+                for op in instr.operands:
+                    if not op.is_memory or not instr.is_written(op.number) or op.segment_name:
+                        continue
+                    location = self.locate(op.reg, op.disp, instr.ea)
+                    if location is None:
+                        continue
+                    space, low = location
+                    if space == FRAME or op.has_index or instr.is_repeated:
+                        written = StackRange(STACK, -_NO_END, _NO_END)
+                    else:
+                        written = StackRange(space, low, low + (op.dtype_size or self.port.pointer_size()))
+                    self._taken.append(_TakenAddress(self.func_ea, entry.start_ea, written, is_local=False))
 
     def _record_taken_address(self, instr: Instruction, block_start: int, copies_fp: bool) -> None:
         operand = next((op for op in instr.operands if op.is_memory), None) if instr.takes_address else None

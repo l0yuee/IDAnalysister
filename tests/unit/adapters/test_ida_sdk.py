@@ -12,13 +12,17 @@ BAD = 2**64 - 1
 
 def _install(monkeypatch, **modules):
     monkeypatch.setitem(sys.modules, "ida_idaapi", NS(BADADDR=BAD))
+    no_references = dict.fromkeys(("get_first_fcref_to", "get_first_dref_to"), lambda ea: BAD)
+    monkeypatch.setitem(sys.modules, "ida_xref", NS(**no_references))
     for name, attributes in modules.items():
         monkeypatch.setitem(sys.modules, "ida_" + name, NS(**attributes))
     return IdaPortImpl()
 
 
 def _member():
-    return NS(offset=8, size=32, type=NS(is_array=lambda: True), is_special_member=lambda: False)
+    element = NS(is_array=lambda: False, is_partial=lambda: False, is_floating=lambda: False)
+    array = NS(is_array=lambda: True, get_array_element=lambda: element)
+    return NS(offset=8, size=32, type=array, is_special_member=lambda: False)
 
 
 def test_legacy_pointers_remain_available(monkeypatch):

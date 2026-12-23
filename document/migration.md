@@ -46,3 +46,17 @@ assert build_from_config(settings)[:2] == (CDECL, 2)
 2. On 2.0 run the same default query first. Compare `before.diff(after)`, `before.diff_evidence(after)` and the [benchmark gates](../benchmarks/README.md). Inspect lost candidates and previously unknown entries that became concrete. Compare assumptions separately when the old scope is missing.
 3. Enable returns, path combinations, memory replay or discovery explicitly. Review disagreements on the original instructions. For a moved image, compare [build identities](builds.md) before transferring any note.
 4. Retain the original JSON and environment until verified. To roll back, use that copy with 1.x. Old readers do not consume version 2 session, configuration or progress documents.
+
+## From 2.0.0 to 2.0.1
+
+Scripts run unchanged. These results can differ for the same database:
+
+- Some values are now `Unknown`. The reason is a write 2.0.0 did not see, or a path into the code that IDA's flow chart leaves out.
+- `extract_calls` lists the callers of a jump stub instead of the stub's own jump. The jump is still listed if nobody calls the stub.
+- A `Concrete` can have `from_memory`, the address whose content it was computed from. It shows in `repr`, not in equality or reports.
+- Hex-Rays answers are matched by register or stack offset instead of by index.
+- A prototype without arguments, such as `int __fastcall f()`, determines the convention if you pass `num_args`.
+- 32-bit code in a 64-bit database is analyzed as 32-bit code.
+- A call from another thread than IDA's main one raises `WrongThreadError` instead of returning an empty report.
+
+Saved batch progress from 2.0.0 is not reused, because it can contain such values. Reports and review histories stay readable.

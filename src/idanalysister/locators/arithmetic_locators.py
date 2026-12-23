@@ -17,7 +17,7 @@ width-aware expressions when their source is known.
 
 from __future__ import annotations
 
-from idanalysister.core.bitslice import adjust_argument, int_of, opaque, sign_extend_value
+from idanalysister.core.bitslice import adjust_argument, computed, int_of, opaque, sign_extend_value
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import ArgumentValue, Concrete, ValueKind, ValueLattice
@@ -63,7 +63,7 @@ class LeaRegDisplLocator(Locator):
         base_int = int_of(base)
         if base_int is None:
             return opaque(base)
-        return Concrete(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER)
+        return computed(wrap_to_width(base_int + src.disp, dst.dtype_size), ValueKind.POINTER, base)
 
 
 class AddSubRegImmLocator(Locator):
@@ -100,7 +100,7 @@ class AddSubRegImmLocator(Locator):
         prior_int = int_of(prior)
         if prior_int is None:
             return opaque(prior)
-        return Concrete(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT)
+        return computed(wrap_to_width(prior_int + delta, dst.dtype_size), ValueKind.INT, prior)
 
 
 class ZeroIdiomLocator(Locator):

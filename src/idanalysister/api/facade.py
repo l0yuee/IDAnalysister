@@ -107,6 +107,19 @@ def _check_ea(name: str, ea: int) -> None:
         raise ValueError(f"{name} must be a valid address")
 
 
+#: Longest chain of stubs (an import's, an incremental linker's) to follow.
+_MAX_STUB_DEPTH = 4
+
+
+def _named(convention: CallingConvention | str | None) -> CallingConvention | None:
+    if not isinstance(convention, str):
+        return convention
+    try:
+        return by_name(convention)
+    except KeyError as exc:
+        raise ConventionError(str(exc.args[0])) from None
+
+
 def _direct_target(call: Instruction) -> int | None:
     # In 'call [address]', the address names a pointer slot, not the callee.
     op = call.operand(0)
@@ -183,6 +196,8 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         self.use_hexrays_fallback = engine_mode == "fallback"
         self._hexrays = None
         self._hexrays_checked = False
+        self._stubs: dict[int, frozenset[int]] = {}
+        self._stubs_revision = None
         self._mode(engine_mode)
 
     @property
@@ -217,7 +232,49 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         return mode
 
     def _sync_database(self):
-        return self._guard.sync(), self.registry.generation
+        revision = self._guard.sync(), self.registry.generation
+        if revision != self._stubs_revision:
+            self._stubs_revision = revision
+            self._stubs.clear()
+        return revision
+
+    def _address(self, function: int | str | None) -> int | None:
+        """`function` itself, or the address of what has this name."""
+        if not isinstance(function, str):
+            return function
+        ea = self.port.address_of_name(function)
+        if ea is None:
+            similar = self.port.names_like(function)
+            hint = f"; did you mean {', '.join(similar)}?" if similar else ""
+            raise ValueError(
+                f"func_ea must be a valid address or the name of a function; "
+                f"nothing is named {function!r} in this database{hint}"
+            )
+        return ea
+
+    def _stubs_of(self, target: int) -> frozenset[int]:
+        """Functions that do nothing but jump to `target`, directly or
+        through one another. Calling one of them is calling `target`."""
+        if target not in self._stubs:
+            found: set[int] = set()
+            pending = [target]
+            for _ in range(_MAX_STUB_DEPTH):
+                pending = [s for ea in pending for s in self.port.stubs_of(ea) if s != target and s not in found]
+                if not pending:
+                    break
+                found.update(pending)
+            self._stubs[target] = frozenset(found)
+        return self._stubs[target]
+
+    def _references_to(self, target: int) -> tuple[int, ...]:
+        """Transfers to `target`, those through stubs included. The jump
+        that makes up a stub passes on what its callers passed; it is only
+        of interest if there are none."""
+        direct = set(self.cache.code_refs_to(target))
+        stubs = self._stubs_of(target)
+        through = {ref for stub in stubs for ref in self.cache.code_refs_to(stub)}
+        reached = {ref for ref in direct | through if self.port.get_func_start(ref) not in stubs}
+        return tuple(sorted(reached or direct))
 
     def close(self) -> None:
         """Detach this session's observers. Safe to call repeatedly."""
@@ -231,15 +288,17 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         self.close()
 
     def start_batch(
-        self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
+        self, targets: Iterable[int | str | BatchTarget], convention: CallingConvention | str | None = None,
         num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *, trace: bool = False,
         engine_mode: str | None = None,
     ) -> BatchJob:
         """Create a resumable job. No target is analyzed until step() or run()."""
-        return BatchJob(self, requests(targets, convention, num_args, arg_types), trace=trace, engine_mode=engine_mode)
+        addresses = map(self._address, targets)
+        return BatchJob(self, requests(addresses, _named(convention), num_args, arg_types), trace=trace,
+                        engine_mode=engine_mode)
 
     def extract_batch(
-        self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
+        self, targets: Iterable[int | str | BatchTarget], convention: CallingConvention | str | None = None,
         num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *,
         trace: bool = False, cancel: Callable[[], bool] | None = None,
         on_progress: Callable[[BatchProgress], None] | None = None,
@@ -252,8 +311,8 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
     # -- 3.1: call-site argument extraction ------------------------------------------
     def extract_calls(
         self,
-        func_ea: int,
-        convention: CallingConvention | None = None,
+        func_ea: int | str,
+        convention: CallingConvention | str | None = None,
         num_args: int | None = None,
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
         *,
@@ -262,9 +321,13 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         on_progress: Callable[[BatchProgress], None] | None = None,
         engine_mode: str | None = None,
     ) -> ExtractionReport:
-        """Analyze IDA's known references, optionally recording evidence per argument."""
+        """Analyze IDA's known references, optionally recording evidence per argument.
+
+        `func_ea` can be the function's name, and `convention` that of a
+        built-in template, here and in the other methods that take them."""
+        func_ea = self._address(func_ea)
         _check_ea("func_ea", func_ea)
-        target = BatchTarget(func_ea, convention, num_args, arg_types)
+        target = BatchTarget(func_ea, _named(convention), num_args, arg_types)
         job = BatchJob(self, (target,), trace=trace, strict=True, engine_mode=engine_mode)
         result = job.run(cancel=cancel, on_progress=on_progress)
         return result.reports[0] if result.reports else ExtractionReport(func_ea, (), cancelled=True)
@@ -272,8 +335,8 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
     def extract_call(
         self,
         call_ea: int,
-        func_ea: int | None = None,
-        convention: CallingConvention | None = None,
+        func_ea: int | str | None = None,
+        convention: CallingConvention | str | None = None,
         num_args: int | None = None,
         arg_types: "dict[int, ArgTypeSpec] | None" = None,
         *,
@@ -290,7 +353,7 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         return self._single(call_ea, func_ea, convention, num_args, arg_types, trace, engine_mode)[0]
 
     def extract_call_report(
-        self, call_ea: int, func_ea: int | None = None, convention: CallingConvention | None = None,
+        self, call_ea: int, func_ea: int | str | None = None, convention: CallingConvention | str | None = None,
         num_args: int | None = None, arg_types: "dict[int, ArgTypeSpec] | None" = None, *,
         trace: bool = False, engine_mode: str | None = None,
     ) -> ExtractionReport:
@@ -300,8 +363,8 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
 
     def _single(self, call_ea, func_ea, convention, num_args, arg_types, trace, engine_mode):
         revision = self._sync_database()
-        call, func_ea, explicit = self._validated_transfer(call_ea, func_ea)
-        plan = self._prepare_call(func_ea, convention, num_args, arg_types, trace, self._mode(engine_mode))
+        call, func_ea, explicit = self._validated_transfer(call_ea, self._address(func_ea))
+        plan = self._prepare_call(func_ea, _named(convention), num_args, arg_types, trace, self._mode(engine_mode))
         result = self._extract_one_call_safe(call_ea, func_ea, plan, call, explicit_target=explicit)
         if revision != self._sync_database():
             failure = unknown(UnknownReason.ANALYSIS_CHANGED, "analysis changed during call extraction")
@@ -321,9 +384,10 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         direct = _direct_target(call)
         if direct is not None:
             _check_ea("direct target", direct)
-            if func_ea is not None and direct != func_ea:
+            if func_ea is None:
+                func_ea = direct
+            elif direct != func_ea and direct not in self._stubs_of(func_ea):
                 raise ValueError(f"func_ea conflicts with direct target {direct:#x}")
-            func_ea = direct
         elif func_ea is None:
             raise ValueError("func_ea is required for an indirect call or jump")
         if not call.is_call:
@@ -343,12 +407,13 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         return tuple(validate_entry_slots(entries, count, self.port))
 
     def entry_layout(
-        self, func_ea: int, convention: CallingConvention | None = None, num_args: int | None = None,
+        self, func_ea: int | str, convention: CallingConvention | str | None = None, num_args: int | None = None,
     ) -> tuple[EntrySlot | None, ...]:
         """Callee-entry slots, indexed by argument. None denotes an ambiguous slot."""
+        func_ea = self._address(func_ea)
         _check_ea("func_ea", func_ea)
         self._sync_database()
-        resolved, count = self._resolve_convention(func_ea, convention, num_args)
+        resolved, count = self._resolve_convention(func_ea, _named(convention), num_args)
         try:
             return self._entry_slots(resolved, count)
         except ConventionError:
@@ -358,18 +423,18 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
 
     def resolve_argument_at(
         self,
-        func_ea: int,
+        func_ea: int | str,
         arg_index: int,
         target_ea: int,
-        convention: CallingConvention | None = None,
+        convention: CallingConvention | str | None = None,
         num_args: int | None = None,
     ) -> ValueLattice:
         """Value in the argument's entry location immediately before target_ea."""
         return self._forward(func_ea, arg_index, target_ea, convention, num_args, None).value
 
     def track_argument(
-        self, func_ea: int, arg_index: int, target_ea: int,
-        convention: CallingConvention | None = None, num_args: int | None = None,
+        self, func_ea: int | str, arg_index: int, target_ea: int,
+        convention: CallingConvention | str | None = None, num_args: int | None = None,
     ) -> ArgumentTrackingResult:
         """Track the argument's identity across registers and stack locations."""
         if type(arg_index) is not int or not 0 <= arg_index < 1 << 53:
@@ -377,15 +442,16 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         return self._forward(func_ea, arg_index, target_ea, convention, num_args, TrackingHistory(arg_index))
 
     def _forward(
-        self, func_ea: int, arg_index: int, target_ea: int, convention: CallingConvention | None,
+        self, func_ea: int | str, arg_index: int, target_ea: int, convention: CallingConvention | str | None,
         num_args: int | None, history: TrackingHistory | None,
     ) -> ArgumentTrackingResult:
         from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP, ForwardSymbolicEngine
 
+        func_ea = self._address(func_ea)
         _check_ea("func_ea", func_ea)
         _check_ea("target_ea", target_ea)
         self._sync_database()
-        resolved, count = self._resolve_convention(func_ea, convention, num_args)
+        resolved, count = self._resolve_convention(func_ea, _named(convention), num_args)
         entry = None
 
         def failed(value: Unknown) -> ArgumentTrackingResult:
@@ -487,13 +553,15 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
             _logger.exception("Failed to decode transfer at %#x", ea)
             return None
 
-    @staticmethod
-    def _matches_reference(call: Instruction | None, target: int) -> bool:
+    def _matches_reference(self, call: Instruction | None, target: int) -> bool:
         # A user-added xref or one awaiting reanalysis after a patch
         # cannot override the destination encoded by a direct transfer.
         if call is None:
             return True  # retain undecodable references for diagnostics
-        return (call.is_call or call.mnem == "jmp") and _direct_target(call) in (None, target)
+        if not call.is_call and call.mnem != "jmp":
+            return False
+        direct = _direct_target(call)
+        return direct is None or direct == target or direct in self._stubs_of(target)
 
     def _prepare_call(
         self,
@@ -527,8 +595,8 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
             inferred = inference.infer(func_ea, self.port)
             if inferred is not None and num_args and not inferred.arg_count:
                 # The caller knows of arguments the prototype doesn't have
-                # (`int f()`), so the prototype can't say where they are.
-                inferred = None
+                # (`int f()`), so all it says is which convention applies.
+                inferred = inferred._template(self.port)
             convention = inferred or self._default_convention(func_ea, num_args)
         if num_args is None:
             if isinstance(convention, inference.PrototypeConvention):
@@ -655,7 +723,31 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
                 rec.record("tail_call", call_ea, "skip return address", width=self.port.pointer_size())
         return rec
 
-    def _try_hexrays(self, call_ea: int, num_args: int) -> tuple[dict[int, ValueLattice], str]:
+    def _by_place(self, places: dict, values: dict, slots: list[ArgSlot]) -> dict[int, ValueLattice]:
+        """What the decompiler found where each slot is. Its prototype may
+        have more or other arguments than the convention in use, so the
+        same index can be another argument."""
+        word = self.port.pointer_size()
+        found = {}
+        for slot in slots:
+            if slot.kind is SlotKind.COMPOSITE:
+                if slot.index in values:
+                    found[slot.index] = values[slot.index]
+                continue
+            if slot.kind is SlotKind.REGISTER:
+                place = "register", slot.reg
+            elif slot.kind is SlotKind.STACK_PUSH:
+                place = "stack", (slot.stack_push_position or 0) * word
+            else:
+                place = "stack", slot.stack_offset
+            size, value = places.get(place, (0, None))
+            if value is not None and size <= max(slot.size or 0, word):
+                found[slot.index] = value
+        return found
+
+    def _try_hexrays(
+        self, call_ea: int, num_args: int, slots: list[ArgSlot] | None = None
+    ) -> tuple[dict[int, ValueLattice], str]:
         """A secondary backend failure must not discard the primary answers."""
         if self._hexrays is None:
             return {}, "unavailable"
@@ -663,6 +755,9 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
             values = self._hexrays.resolve_call_args(call_ea, num_args)
             if values is None:
                 return {}, "no result"
+            places = getattr(values, "places", None)
+            if places is not None:
+                values = dict(values) if slots is None else self._by_place(places, values, slots)
             if type(values) is not dict:
                 return {}, "invalid backend result"
             # True, 1.0 and non-standard equality hooks can alias an integer
@@ -751,7 +846,7 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         status = "unavailable"
         if primary and (compare or (plan.engine_mode == "fallback" and any(not v.is_known for v, _ in primary))):
             with self._guard.decompiling(func_ea):
-                secondary, status = self._try_hexrays(call_ea, plan.num_args)
+                secondary, status = self._try_hexrays(call_ea, plan.num_args, plan.slots)
 
         selected = []
         for index, (raw, recorder) in enumerate(primary):

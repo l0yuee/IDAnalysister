@@ -225,6 +225,7 @@ class PathResolver(BackwardResolver):
         self, query, before_ea: int, func_ea: int, match: Callable,
         at_block_start: Callable = lambda _block_start, _query: None,
         at_entry: Callable = lambda _query: _NOT_FOUND,
+        across_edge: Callable = lambda _source, _block, _query: None,
     ) -> list:
         if self._trace.depth >= _MAX_DEFINITION_DEPTH:
             return [unknown(UnknownReason.BUDGET_EXCEEDED, "chain of path definitions is too long")]
@@ -254,6 +255,8 @@ class PathResolver(BackwardResolver):
                             self._trace.record("stop", instr.ea, describe(result))
                         return [result]
                 result = at_block_start(blocks[position].start_ea, query)
+                if result is None and position:
+                    result = across_edge(blocks[position - 1], blocks[position], query)
                 if result is not None:
                     return [result]
             return [at_entry(query)]

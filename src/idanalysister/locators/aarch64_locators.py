@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from idanalysister.core.aarch64_model import AArch64Instruction
-from idanalysister.core.bitslice import adjust_argument, int_of, opaque, sign_extend_value
+from idanalysister.core.bitslice import adjust_argument, computed, int_of, opaque, sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.state import AbstractState
@@ -34,6 +34,7 @@ def _wide(instr: Instruction, read: Callable[[Operand], ValueLattice]) -> ValueL
     if type(amount) is not int or amount not in (0, 16, 32, 48) or amount >= dst.dtype_size * 8:
         return _invalid()
     value = bits << amount
+    prior: ValueLattice = Concrete(0)
     if instr.mnem == "movn":
         value = ~value
     if instr.mnem == "movk":
@@ -42,7 +43,7 @@ def _wide(instr: Instruction, read: Callable[[Operand], ValueLattice]) -> ValueL
         if type(old) is not int:
             return opaque(prior, "MOVK requires the preserved register bits")
         value |= old & ~(0xFFFF << amount)
-    return Concrete(wrap_to_width(value, dst.dtype_size))
+    return computed(wrap_to_width(value, dst.dtype_size), ValueKind.INT, prior)
 
 
 def _arithmetic(instr: Instruction, read: Callable[[Operand], ValueLattice]) -> ValueLattice:
@@ -89,7 +90,7 @@ def _arithmetic(instr: Instruction, read: Callable[[Operand], ValueLattice]) -> 
             "add": a + b, "sub": a - b, "mul": a * b,
             "and": a & b, "orr": a | b, "eor": a ^ b,
         }[op]
-    return Concrete(wrap_to_width(answer, size))
+    return computed(wrap_to_width(answer, size), ValueKind.INT, left, right)
 
 
 class AArch64Scalar(Locator):

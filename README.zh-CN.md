@@ -8,6 +8,14 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
+## 2.0.1 修复
+
+接口没有变化，但部分结果会不同，参见[与 2.0.0 的差异](document/migration.zh-CN.md#从-200-升级到-201)。
+
+- **减少过时的值。** 系统调用、AVX 写入、`__finally` 块、多个函数共用的代码以及指针副本，都曾可能导致把旧值当作确定结果报告。根据变量在文件中的内容计算出的值，现在会注明来源。
+- **找到更多调用点。** 经由跳转桩的调用计为对其背后函数的调用。
+- **支持名称。** 可以直接使用 `extract_calls("CreateFileA", "stdcall", 7)`，名称拼写有误时会给出建议。
+
 ## 2.0.0 新功能
 
 可以从单次调用、目标函数或调用者开始分析，核对原始证据和同一路径上的参数组合，将判断保存在本地，再与下次运行比较。指令引擎覆盖 x86、x86-64 和小端 AArch64 的部分指令，Hex-Rays 为可选组件。

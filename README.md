@@ -12,6 +12,14 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
+## Fixed in 2.0.1
+
+No interface has changed, but some results have. See [what differs from 2.0.0](document/migration.md#from-200-to-201).
+
+- **Fewer outdated values.** System calls, AVX stores, `__finally` blocks, code shared between functions and copies of a pointer were cases where an older value could be reported as certain. Values computed from a variable's content in the file now say so.
+- **More call sites.** Calls through a jump stub count as calls of the function behind it.
+- **Names.** `extract_calls("CreateFileA", "stdcall", 7)` works, and a misspelled name gets suggestions.
+
 ## What's new in 2.0.0
 
 Start with a call, a target function or a caller. Review the raw evidence and joint argument choices, save decisions locally, then compare the next run. The instruction engine supports x86, x86-64 and a bounded little-endian AArch64 subset. Hex-Rays remains optional.

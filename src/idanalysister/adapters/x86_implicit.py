@@ -22,11 +22,8 @@ from __future__ import annotations
 _ALL = ("ax", "cx", "dx", "bx", "sp", "bp", "si", "di")
 
 _WRITES: dict[str, tuple[str, ...]] = {
-    # sign extension within the accumulator: IDA's operand has the width of
-    # the *source*, so the upper half would look untouched
-    "cbw": ("ax",),
-    "cwde": ("ax",),
-    "cdqe": ("ax",),
+    # sign extension into dx
+    # (cbw/cwde/cdqe: see `ACCUMULATOR_EXTENSIONS`)
     "cwd": ("dx",),
     "cdq": ("dx",),
     "cqo": ("dx",),
@@ -95,10 +92,27 @@ _WRITES_BY_PREFIX: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("leave", ("sp", "bp")),
     ("ret", ("sp",)),
     ("iret", ("sp",)),
+    # VIA PadLock
+    ("xstore", ("ax", "dx", "di")),
+    ("xcrypt", ("ax", "cx", "dx", "bx", "si", "di")),
+    ("xsha", ("ax", "cx", "si", "di")),
+    ("montmul", ("ax", "cx", "dx", "si")),
 )
 
+#: `cbw`, `cwde` and `cdqe` as `(bytes written, bytes read)` of the
+#: accumulator. IDA's operand has the width of the source.
+ACCUMULATOR_EXTENSIONS = {"cbw": (2, 1), "cwde": (4, 2), "cdqe": (8, 4)}
+
+#: Instructions that hand control to a kernel, hypervisor or enclave, which
+#: may write through the pointers it is given.
+_KERNEL_ENTRIES = frozenset({"syscall", "sysenter", "int", "vmcall", "vmmcall", "enclu", "encls", "enclv"})
+
+#: Helpers through which compilers move the stack pointer by a run-time
+#: amount. (`__chkstk` of 64-bit code leaves it alone.)
+_STACK_ALLOCATORS = ("_alloca_probe", "_chkstk", "_alloca")
+
 #: Operands that are written although IDA does not flag them.
-_UNFLAGGED_WRITES = {"lar": 0, "movdiri": 0}
+_UNFLAGGED_WRITES = {"lar": 0, "movdiri": 0, "ins": 0}
 
 #: Bytes stored by instructions whose memory operand IDA gives a smaller
 #: size. With a 16-bit operand prefix some store less; that is ignored.
@@ -147,6 +161,25 @@ def store_size(mnem: str, reported: int, pointer_size: int) -> int:
     if mnem in _DESCRIPTOR_TABLE_STORES:
         return pointer_size + 2
     return _STORE_SIZES.get(mnem, reported)
+
+
+def enters_kernel(mnem: str) -> bool:
+    return mnem in _KERNEL_ENTRIES
+
+
+def allocates_stack(function_name: str) -> bool:
+    """Whether a 32-bit function of this name returns with the stack
+    pointer lowered by the amount it was asked for."""
+    return function_name.lstrip("_").startswith(tuple(name.lstrip("_") for name in _STACK_ALLOCATORS))
+
+
+def is_no_op(mnem: str, same_register: bool, size: int, pointer_size: int, is_own_address: bool = False) -> bool:
+    """Whether `mnem` is padding that leaves its operands as they were:
+    `xchg ax, ax`, and `lea esi, [esi+0]` (`is_own_address`). A 32-bit
+    `xchg eax, eax` in 64-bit code isn't: it clears the upper half."""
+    if mnem == "xchg":
+        return same_register and (size != 4 or pointer_size == 4)
+    return mnem == "lea" and is_own_address and size == pointer_size
 
 
 def popped_before_addressing(mnem: str) -> bool:

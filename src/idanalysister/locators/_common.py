@@ -23,8 +23,9 @@ from idanalysister.locators.base import ResolutionContext
 _DEFAULT_REGISTER_WIDTH = 8
 
 #: Plain moves, and the subset of them that sign-extends a narrower source.
-MOVE_MNEMONICS = ("mov", "movzx", "movsx", "movsxd")
-_SIGN_EXTENDING = ("movsx", "movsxd")
+#: (The adapter gives `cdqe` and its kin a destination and a source operand.)
+_SIGN_EXTENDING = ("movsx", "movsxd", "cbw", "cwde", "cdqe")
+MOVE_MNEMONICS = ("mov", "movzx") + _SIGN_EXTENDING
 
 
 def wrap_to_width(value: int, size_bytes: int) -> int:
@@ -72,6 +73,11 @@ def unsupported_address_shape(op: Operand) -> ValueLattice | None:
       statically, so it is not a linear address and must not be read as
       one.
     """
+    if op.address_size:
+        return unknown(
+            UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
+            detail=f"only {op.address_size} bytes of the address register count, so the address is not known",
+        )
     if op.has_index:
         return unknown(
             UnknownReason.UNSUPPORTED_OPERAND_SHAPE,

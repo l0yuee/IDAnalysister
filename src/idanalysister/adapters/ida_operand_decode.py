@@ -47,13 +47,41 @@ _REX_PREFIX_MASK = 0xF0
 _REX_PREFIX_VALUE = 0x40
 
 
-def rex_bits(insn_prefix: int | None) -> int:
+#: `insn_t.auxpref` bits of IDA's x86 module: the instruction has a VEX or an
+#: EVEX prefix (`aux_vexpr`, `aux_evex`); no prefix changed its address size
+#: (`aux_natad`).
+_AUX_VEX = 0x4000
+_AUX_EVEX = 0x10000
+_AUX_NATIVE_ADDRESS_SIZE = 0x1000
+
+#: Instructions whose index register is a vector register.
+_VECTOR_INDEXED = ("vgather", "vpgather", "vscatter", "vpscatter")
+
+
+def address_size(auxpref: int, pointer_size: int) -> int:
+    """Bytes of an address that a 67h prefix leaves in use, or 0 for the
+    ordinary full size: `[ecx+4]` in 64-bit code, `[bx+si]` in 32-bit code."""
+    return 0 if auxpref & _AUX_NATIVE_ADDRESS_SIZE else pointer_size // 2
+
+
+def has_vector_index(mnem: str) -> bool:
+    """Whether `mnem` accesses one element for each part of an index
+    *vector*. Number 4 is an ordinary register there (`zmm4`)."""
+    return mnem.startswith(_VECTOR_INDEXED)
+
+
+def rex_bits(insn_prefix: int | None, auxpref: int = 0) -> int:
     """The REX byte of an x86-64 instruction, or 0 when there is none.
+
+    A VEX or EVEX prefix carries the same bits, which IDA stores without the
+    0x40 that marks a REX byte: `vmovdqu [r12], xmm0` has `insnpref` 1.
 
     `insn_t.insnpref` carries the REX prefix on x86-64 and is 0 in 32-bit
     databases; anything that isn't a REX byte (0x40..0x4F) is ignored so
     this stays harmless on processors that use `insnpref` differently.
     """
+    if auxpref & (_AUX_VEX | _AUX_EVEX):
+        return _REX_PREFIX_VALUE | ((insn_prefix or 0) & 0x0F)
     if not insn_prefix:
         return 0
     if (insn_prefix & _REX_PREFIX_MASK) != _REX_PREFIX_VALUE:
@@ -61,7 +89,7 @@ def rex_bits(insn_prefix: int | None) -> int:
     return insn_prefix
 
 
-def decode_sib(sib_byte: int, rex: int) -> tuple[int, int | None, int]:
+def decode_sib(sib_byte: int, rex: int, vector_index: bool = False) -> tuple[int, int | None, int]:
     """Split a SIB byte into `(base_reg, index_reg, scale)`.
 
     Register numbers come back in IDA's own numbering, which for x86-64
@@ -74,13 +102,13 @@ def decode_sib(sib_byte: int, rex: int) -> tuple[int, int | None, int]:
     base_bits = sib_byte & 7
 
     base_reg = base_bits | (8 if rex & _REX_B else 0)
-    if index_bits == _SIB_NO_INDEX and not (rex & _REX_X):
+    if index_bits == _SIB_NO_INDEX and not (rex & _REX_X) and not vector_index:
         return base_reg, None, scale
     return base_reg, index_bits | (8 if rex & _REX_X else 0), scale
 
 
 def memory_operand_addressing(
-    op_reg: int, has_sib: bool, sib_byte: int, rex: int
+    op_reg: int, has_sib: bool, sib_byte: int, rex: int, vector_index: bool = False
 ) -> tuple[int, int | None, int]:
     """`(base_reg, index_reg, scale)` for an `o_phrase`/`o_displ` operand.
 
@@ -89,10 +117,12 @@ def memory_operand_addressing(
     """
     if not has_sib:
         return op_reg, None, 1
-    return decode_sib(sib_byte, rex)
+    return decode_sib(sib_byte, rex, vector_index)
 
 
-def direct_operand_index(has_sib: bool, sib_byte: int, rex: int) -> tuple[int | None, int]:
+def direct_operand_index(
+    has_sib: bool, sib_byte: int, rex: int, vector_index: bool = False
+) -> tuple[int | None, int]:
     """`(index_reg, scale)` for an `o_mem` operand.
 
     `index_reg` is `None` for a plain global, including x86-64's SIB
@@ -101,7 +131,7 @@ def direct_operand_index(has_sib: bool, sib_byte: int, rex: int) -> tuple[int | 
     """
     if not has_sib:
         return None, 1
-    _base, index_reg, scale = decode_sib(sib_byte, rex)
+    _base, index_reg, scale = decode_sib(sib_byte, rex, vector_index)
     return index_reg, scale
 
 
@@ -125,3 +155,10 @@ def unsigned_of_width(value: int, size_bytes: int) -> int:
     if not size_bytes or size_bytes <= 0 or size_bytes > 8:
         return value
     return value & ((1 << (size_bytes * 8)) - 1)
+
+
+def undecorated(name: str) -> str:
+    """The name a 32-bit `__stdcall` or `__fastcall` function has in source
+    code: `Sleep` for `_Sleep@4`, `@Sleep@4` and `__imp__Sleep@4`."""
+    base, _, stack_bytes = name.removeprefix("__imp_").rpartition("@")
+    return base[1:] if base[:1] in ("_", "@") and stack_bytes.isdigit() else name

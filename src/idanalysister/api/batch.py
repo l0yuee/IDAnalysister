@@ -203,7 +203,7 @@ class BatchJob:
                     ea, request.convention, request.num_args, request.arg_types, self._trace, self._engine_mode
                 )
                 scope = ex._scope(plan)
-                refs = tuple(sorted(set(ex.cache.code_refs_to(ea))))
+                refs = ex._references_to(ea)
             except Exception as exc:
                 if self._strict:
                     raise

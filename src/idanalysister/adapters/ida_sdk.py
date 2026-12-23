@@ -26,6 +26,24 @@ def segment_info(ea: int):
     return ida_segment.getseg(ea)
 
 
+def only_32_bit_code() -> bool:
+    """Whether all code in a 64-bit database is 32-bit. A raw binary is
+    opened as 64-bit code; shellcode of the other kind is then switched over
+    one segment at a time."""
+    import ida_segment
+    import idautils
+
+    segments = [segment_info(ea) for ea in idautils.Segments()]
+    found = {_attribute(s, "bitness") for s in segments
+             if s is not None and _attribute(s, "type") in (ida_segment.SEG_CODE, ida_segment.SEG_NORM)}
+    return bool(found) and max(found) == 1
+
+
+def _attribute(info, name: str) -> int:
+    getter = getattr(info, "get_" + name, None)
+    return getter() if getter is not None else getattr(info, name)
+
+
 def permissions(segment) -> int:
     if segment is None:
         return 0

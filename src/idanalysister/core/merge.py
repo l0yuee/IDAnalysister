@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from typing import Iterable
 
-from idanalysister.core.bitslice import read_argument_view
+from idanalysister.core.bitslice import computed, origin_of, read_argument_view
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
     ArgumentValue,
@@ -53,7 +53,10 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
                     return unknown(UnknownReason.DIVERGENT_PATHS, "different floating-point values")
             # `kind` is a formatting hint, not part of the value: `mov eax,
             # offset x` and `lea eax, x` agree. Keep the more telling one.
-            return b if b.kind is ValueKind.POINTER else a
+            kept, other = (b, a) if b.kind is ValueKind.POINTER else (a, b)
+            if origin_of(kept) is None and origin_of(other) is not None:
+                return computed(kept.value, kept.kind, other)
+            return kept
         detail = "different concrete values"
         if _number(a.value) and _number(b.value):
             detail = f"{a.value} vs {b.value}"

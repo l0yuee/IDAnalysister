@@ -106,3 +106,11 @@ def test_direct_operand_without_an_index():
 
 def test_direct_operand_with_an_extended_index_register():
     assert direct_operand_index(True, 0xE5, 0x42) == (12, 8)  # table[r12*8]
+
+
+def test_undecorated_names():
+    from idanalysister.adapters.ida_operand_decode import undecorated
+
+    assert {undecorated(name) for name in ("_Sleep@4", "@Sleep@4", "__imp__Sleep@4")} == {"Sleep"}
+    for name in ("Sleep", "_start", "memcpy@plt", "?f@@YAXXZ", "read@@GLIBC_2.2.5", ""):
+        assert undecorated(name) == name

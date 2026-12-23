@@ -98,7 +98,7 @@ class AddressReader:
         for position in range(before):
             self.session.charge()
             _, insn = self.code[position]
-            if insn.may_write_other_memory or len(insn.operand_written) != len(insn.operands):
+            if insn.may_write_other_memory or insn.enters_kernel or len(insn.operand_written) != len(insn.operands):
                 return True
             if not self.arm and sp not in stack and (insn.is_call or insn.mnem.startswith(("push", "enter"))):
                 # An explicitly reassigned SP can place the implicit store

@@ -39,6 +39,24 @@ def int_of(value: ValueLattice) -> int | None:
     return None
 
 
+def origin_of(value: ValueLattice) -> int | None:
+    """The address that `value` was read from, or from whose content it was
+    computed."""
+    if isinstance(value, MemoryRef):
+        return value.addr
+    return value.from_memory if isinstance(value, Concrete) else None
+
+
+def computed(value, kind: ValueKind = ValueKind.INT, *sources: ValueLattice) -> Concrete:
+    """The result of computing with `sources`, marked as coming from memory
+    if one of them does."""
+    result = Concrete(value, kind)
+    origin = next((origin for origin in map(origin_of, sources) if origin is not None), None)
+    if origin is not None:
+        object.__setattr__(result, "from_memory", origin)
+    return result
+
+
 def opaque(value: ValueLattice, detail: str = "") -> Unknown:
     """The result of computing with a `value` that has no integer form:
     the original reason if it was already `Unknown`, otherwise "this shape
@@ -132,11 +150,11 @@ def slice_value(value: ValueLattice, bit_offset: int, bit_size: int) -> ValueLat
         if not isinstance(value.value, int):
             return opaque(value)
         sliced = (value.value >> bit_offset) & mask
-        return value if sliced == value.value else Concrete(sliced, ValueKind.INT)
+        return value if sliced == value.value else computed(sliced, ValueKind.INT, value)
     if isinstance(value, MemoryRef):
         inner = slice_value(value.value, bit_offset, bit_size)
         if bit_offset % 8:
-            return inner
+            return computed(inner.value, inner.kind, value) if isinstance(inner, Concrete) else inner
         if inner == value.value and not bit_offset:
             return value
         return MemoryRef(addr=value.addr + bit_offset // 8, value=inner)
@@ -164,7 +182,7 @@ def sign_extend_value(value: ValueLattice, from_bits: int, to_bits: int) -> Valu
         extended = value.value & ((1 << from_bits) - 1)
         if extended >> (from_bits - 1):
             extended = (extended - (1 << from_bits)) & ((1 << to_bits) - 1)
-        return value if extended == value.value else Concrete(extended, ValueKind.INT)
+        return value if extended == value.value else computed(extended, ValueKind.INT, value)
     if isinstance(value, MemoryRef):
         return MemoryRef(addr=value.addr, value=sign_extend_value(value.value, from_bits, to_bits))
     if isinstance(value, Symbolic):

@@ -53,6 +53,16 @@ def available() -> bool:
         return False
 
 
+class CallArguments(dict):
+    """Arguments by index in the decompiler's prototype, which need not be
+    the caller's. `places` has the size and value of each by where it is
+    passed: `("register", number)` or `("stack", offset)`."""
+
+    def __init__(self, values, places):
+        super().__init__(values)
+        self.places: dict[tuple[str, int], tuple[int, ValueLattice]] = places
+
+
 class HexraysBackend:
     """Read call arguments without retaining a live decompiler object.
 
@@ -115,7 +125,17 @@ class HexraysBackend:
                 if insn.d.t != ida_hexrays.mop_f or insn.d.f is None:
                     return 0
                 args = insn.d.f.args
-                self.result = {index: convert(args[index]) for index in range(min(num_args, len(args)))}
+                values, places = {}, {}
+                for index in range(len(args)):
+                    arg = args[index]
+                    value = convert(arg)
+                    if index < num_args:
+                        values[index] = value
+                    if arg.argloc.is_reg1():
+                        places["register", arg.argloc.reg1()] = arg.size, value
+                    elif arg.argloc.is_stkoff():
+                        places["stack", arg.argloc.stkoff()] = arg.size, value
+                self.result = CallArguments(values, places)
                 return 1  # stop visiting
 
         finder = CallFinder()

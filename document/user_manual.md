@@ -137,6 +137,14 @@ FASTCALL, THISCALL, MS_X64, SYSV_X64`):
 `num_args` is required here — a template alone has no way to know how many
 arguments a specific call actually has.
 
+The function can also be given by name, and a built-in template by the name
+of its convention: `extractor.extract_calls("CreateFileA", "stdcall", 7)`. This works
+wherever a method takes `func_ea`, and for the targets of a batch. A
+misspelled name raises a `ValueError` that suggests similar ones.
+
+Calls that go through a jump stub, as for many imports, are listed as calls
+of the function itself.
+
 "Pushed" describes where the argument ends up, not the instruction that put
 it there. `CDECL` also finds arguments stored with `mov [esp+N], ...` (older
 mingw and gcc versions), and those pushed before a nested call, as in
@@ -492,7 +500,9 @@ for arg in report.call_sites[0].arguments:
 ```
 
 This is always opt-in and never changes a value the raw engine already
-resolved — `arg.source` tells you exactly which engine is responsible for
+resolved. Its answers are matched by where an argument is passed (register
+or stack offset), so a prototype that differs from yours can't shift them.
+`arg.source` tells you exactly which engine is responsible for
 each value, so a Hex-Rays-derived result is never silently indistinguishable
 from a raw one. If Hex-Rays isn't licensed/available, this flag is a no-op
 (logged, not an error) and everything still works via the raw engine alone.
@@ -1164,6 +1174,13 @@ check `func_ea` is actually the function whose *call sites* you want
 analyzed (not the caller), and that `convention`/`num_args` match reality;
 a wrong register/offset for a slot will walk back through unrelated code
 forever and find nothing.
+
+**A value shows `from_memory=0x...`** — it was computed from what the file
+contains at that address. If the program changes that variable before the
+call, the argument is different. A `MemoryRef` means the same.
+
+**"`WrongThreadError: IDA can only be used from its main thread`"** — wrap
+the call in `ida_kernwin.execute_sync(...)`.
 
 **I'm not inside IDA and want to experiment** — everything except
 `ParamExtractor()`'s default port construction works fine outside IDA;

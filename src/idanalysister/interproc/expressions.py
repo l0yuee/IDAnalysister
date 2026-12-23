@@ -285,7 +285,7 @@ class _ExpressionWalk(_FunctionWalk):
             return state
         if len(instr.operand_written) != len(instr.operands):
             self.untrusted = True
-        if instr.may_write_other_memory:
+        if instr.may_write_other_memory or instr.enters_kernel:
             self.external_write = True
         if not self.arm and (instr.is_push or instr.is_call):
             # Both operations store below the *current* SP. A pivot or

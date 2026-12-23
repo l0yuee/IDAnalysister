@@ -17,5 +17,9 @@ class ResolutionBudgetExceeded(IdanalysisterError):
     """A backward/forward walk exceeded its configured step/block/time budget."""
 
 
+class WrongThreadError(IdanalysisterError, RuntimeError):
+    """IDA was called from a thread other than its main one."""
+
+
 class ConventionError(IdanalysisterError):
     """A calling convention could not be constructed or applied."""

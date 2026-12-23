@@ -37,6 +37,7 @@ from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
+from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
 from idanalysister.locators.base import ResolutionContext
 from idanalysister.logging_ import get_logger
 
@@ -284,7 +285,11 @@ class StackPositions:
         # no predecessors in the flow chart. For the stack pointer there is
         # IDA's word, and a frame pointer that has only one value has it
         # there as well.
-        others = [b for b in self.cfg.blocks if b is not entry and not self.cfg.predecessors(b)]
+        # The same goes for a block that is also entered from elsewhere.
+        others = [
+            b for b in self.cfg.blocks
+            if b is not entry and (not b.pred_starts or len(self.cfg.predecessors(b)) != len(b.pred_starts))
+        ]
         frame = self._only_frame_pointer_value() if others else None
         registers = {} if frame is None else {self.fp_reg: frame}
         order = self.cfg.reverse_postorder(entry, *others)
@@ -444,8 +449,18 @@ class StackPositions:
         While `recording`, the number of the block."""
         updates: dict[int, StackAddress | None] = {}
         if instr.is_call:
+            if only_pushes_its_address(instr):
+                return state
             updates = dict.fromkeys(self._destroyed_by_call)
-            return self._updated(state, state.sp, updates)
+            updates.update(dict.fromkeys(reg for reg, _value in instr.call_results))
+            if runs_part_of_own_function(instr):
+                updates.update(dict.fromkeys(state.registers, _ANYWHERE))
+            sp = state.sp
+            if instr.moves_stack_pointer and self._delta(instr.ea) == self._delta_after(instr):
+                highest = self._stack_pointer_address(state.sp, instr.ea)
+                sp = self._start_space(instr, highest, self._delta_after(instr), recording)
+                state = _State(state.sp, _leaving_space(state.registers, sp.space))
+            return self._updated(state, sp, updates)
         sp, moved = state.sp, False
         implicit = set(instr.implicit_reg_writes)
         if implicit:
@@ -466,7 +481,7 @@ class StackPositions:
         if (
             (_SAVED_FRAME_POINTER in state.registers or _SAVED_FRAME_POINTER in updates)
             and updates.get(self.fp_reg, _ANYWHERE) is None
-            and not self._is_constant(instr, self.fp_reg)
+            and not self.sets_constant(instr, self.fp_reg)
         ):
             updates[self.fp_reg] = _ANYWHERE
         state = self._updated(state, sp, updates)
@@ -491,7 +506,7 @@ class StackPositions:
             before is None or after is None or before - after > self.port.pointer_size()
         )
 
-    def _is_constant(self, instr: Instruction, reg: int) -> bool:
+    def sets_constant(self, instr: Instruction, reg: int) -> bool:
         """Whether `instr` sets `reg` to the same value every time."""
         return any(
             op.kind is OperandKind.REG

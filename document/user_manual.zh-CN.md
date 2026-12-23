@@ -115,6 +115,10 @@ for site in report.call_sites:
 
 这里必须提供 `num_args`——仅凭一个模板本身无法知道某次具体调用到底有多少个参数。
 
+函数也可以用名称指定，内置模板也可以用调用约定的名称指定：`extractor.extract_calls("CreateFileA", "stdcall", 7)`。所有接受 `func_ea` 的方法以及批量分析的目标都支持这种写法。名称拼写有误时会抛出 `ValueError`，并给出相近的名称。
+
+经由跳转桩（许多导入函数都是如此）发起的调用，会作为对该函数本身的调用列出。
+
 这里的"`push` 入栈"描述的是参数最终所在的位置，而不是写入它的指令。`CDECL` 同样能找到用 `mov [esp+N], ...` 写入的参数（较旧版本的 mingw 和 gcc），以及在嵌套调用之前压入的参数，例如 `g(f(2), 1)`。
 
 ## 3.2 让 IDA 自动推断调用约定
@@ -370,7 +374,7 @@ for arg in report.call_sites[0].arguments:
     print(arg.index, arg.raw_value, arg.source)  # source 取值为 "raw" 或 "hexrays_fallback"
 ```
 
-这个选项永远是按需开启的，并且绝不会覆盖原始引擎已经成功解析出的值——`arg.source` 会明确告诉你每个值究竟是哪个引擎产出的，因此来自 Hex-Rays 的结果永远不会被悄悄混入、变得与原始结果无法区分。如果 Hex-Rays 未被授权或不可用，这个开关就是一个空操作（会记录日志，但不会报错），框架仍然可以仅凭原始引擎正常工作。关于为什么这是一个可选项而不是默认行为，见
+这个选项永远是按需开启的，并且绝不会覆盖原始引擎已经成功解析出的值。它的结果按参数的传递位置（寄存器或栈偏移）对应，因此即使反编译器的原型与你指定的不同，也不会错位。`arg.source` 会明确告诉你每个值究竟是哪个引擎产出的，因此来自 Hex-Rays 的结果永远不会被悄悄混入、变得与原始结果无法区分。如果 Hex-Rays 未被授权或不可用，这个开关就是一个空操作（会记录日志，但不会报错），框架仍然可以仅凭原始引擎正常工作。关于为什么这是一个可选项而不是默认行为，见
 [`architecture.md` 第 10 节](architecture.md#10-hex-rays-optional-never-primary-adaptershexrays_backendpy)。另外需要注意，目前 Hex-Rays 交叉验证只覆盖调用点提取（3.1），尚不覆盖函数内部正向解析（3.6 / 3.3）。
 
 ## 3.10 调整性能与解析预算
@@ -953,6 +957,10 @@ extractor.registry.register(MyLocator())
 **"`ConventionError: no recognized prototype...`"** —— 64 位裸二进制文件无法表明它遵循的是 Microsoft 还是 System V 调用约定。请传入 `convention=MS_X64` 或 `convention=SYSV_X64`。
 
 **所有参数都返回 `Unknown(NO_DEFINITION_FOUND)`** —— 请确认 `func_ea` 确实是你想分析其**调用点**的那个函数（而不是调用方本身），并确认 `convention`/`num_args` 与实际情况相符；如果某个槽位的寄存器/偏移量指定错了，解析过程会在无关代码中一直回溯却始终一无所获。
+
+**值中显示 `from_memory=0x...`** —— 它是根据文件在该地址处的内容计算得出的。如果程序在调用之前修改了这个变量，实际参数就会不同。`MemoryRef` 的含义相同。
+
+**"`WrongThreadError: IDA can only be used from its main thread`"** —— 请用 `ida_kernwin.execute_sync(...)` 包装这次调用。
 
 **我不在 IDA 里，只是想先试验一下** —— 除了 `ParamExtractor()` 默认构建适配器这一步之外，其余一切在 IDA 之外都能正常工作；显式传入 `port=FakeIdaPort(...)` 即可（见第 5 节）。
 

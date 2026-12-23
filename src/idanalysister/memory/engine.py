@@ -110,6 +110,8 @@ def _run(
             if insn is None or insn.next_ea > end:
                 raise Stop("invalid instruction boundary", UnknownReason.ADAPTER_ERROR)
             if insn.is_call:
+                if insn.local_call_target is not None or insn.moves_stack_pointer:
+                    raise Stop("call with an unmodelled effect on this function's frame", UnknownReason.INDIRECT_CONTROL_FLOW)
                 execute_call(state, insn, summaries.get(direct_target(insn)))
             else:
                 if insn.is_control_transfer:

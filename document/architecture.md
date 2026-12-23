@@ -124,11 +124,32 @@ leave out:
   nothing is read.
 - `is_control_transfer` — from `CF_CALL|CF_JUMP|CF_STOP` *or* a near/far
   code operand. IDA sets none of the three flags for a direct `jmp` or `jz`.
+- `may_write_other_memory` — a store with no usable destination operand:
+  string instructions without a prefix, scatters, `[ecx+4]` in 64-bit code.
+- Facts only a few x86 instructions have are fields of
+  `core/x86_model.X86Instruction`, a subclass, since the fields of
+  `Instruction` belong to the frozen v2 interface. Every `Instruction`
+  answers them with a default. `enters_kernel` (`syscall`, `int 80h`): the
+  kernel may write through pointers it was given. `call_results`: what a
+  call is known to leave in a register (`__x86.get_pc_thunk.bx`).
+  `moves_stack_pointer`: `call __alloca_probe`. `local_call_target`: a call
+  into the middle of the same function, which shares its registers and
+  locals (a `__finally` block).
+
+The adapter also completes the flow chart. If a block can be entered from
+another function (GCC's `.cold` parts, shared tails), by a call, or by a
+jump IDA could not follow, the address it is reached from is listed in
+`pred_starts` although no block starts there. Every walk already stops with
+`INDIRECT_CONTROL_FLOW` at such a block.
 
 `core/bitslice.py` takes a narrower part of a value (`al` out of a constant
 in `eax`, one byte out of a stored dword) and sign-extends it. What cannot
 be computed is labelled, not passed off as the whole: the low byte of
-`arg0` is `Symbolic("(arg0 & 0xff)")`.
+`arg0` is `Symbolic("(arg0 & 0xff)")`. `computed()` there makes every value
+that is computed from another one, and passes on where that came from: a
+`Concrete` derived from the content of a variable has its address in
+`from_memory`. Such a pointer is no proof that a write misses the stack. A
+locator that computes something should use it.
 
 ### Cache invalidation across IDB edits
 
@@ -318,18 +339,28 @@ Both engines ask one `FrameModel` per function where a stack operand points
   `fill(&x)` followed by a read of an unrelated neighbour. Declaring the
   variable's type in IDA narrows the rule and recovers the neighbours.
 
+- **Handlers.** What an exception handler in the same function writes counts
+  as written by any call, since any call may throw. The return register does
+  not hold the call's result on the way into a handler.
+
 ### What is still assumed
 
 These are approximations on purpose. Each could, in principle, yield an
 outdated value:
 
 - Two registers with unresolvable values are assumed to point to different
-  memory. There is no general alias analysis.
+  memory. There is no general alias analysis. Excepted are registers that
+  hold the same named value (`ret(0x401000)`), pointers with a different
+  value on each path, and an unknown index into a table (`table[eax]`).
+- Exception handlers that IDA made functions of their own (`catch`,
+  `__finally`), and `__SEH_prolog4`, write to the frame of the function they
+  belong to unseen.
 - Global and heap memory is assumed to survive a call. Treating every call
   as clobbering it would make nearly every global `Unknown`.
 - Static bytes of a writable global are reported if no write to it is found
   in the function, although other functions may write it before. Pointers
-  loaded from such a global are followed on the same basis.
+  loaded from such a global are followed on the same basis. The value is a
+  `MemoryRef`, or a `Concrete` whose `from_memory` is set.
 - A register subtracted from the stack pointer (`sub esp, eax`) is taken to
   hold a size, so the stack pointer moves down.
 - For arguments of **unknown width**, a write to only the first bytes of an
@@ -496,6 +527,14 @@ Without a prototype, `IdaPort.default_convention()` decides: cdecl for
 or Mach-O. For any other 64-bit file there is no safe default, and
 `ParamExtractor` raises a `ConventionError` asking for one.
 
+A prototype without arguments (`int __fastcall f()`) still names the
+convention, which is used if the caller passes `num_args`.
+
+Calls through a jump stub (an import's, an incremental linker's) are calls
+of the function behind it. `extract_calls` lists the callers of the stubs
+that `IdaPort.stubs_of` reports, and the stub's own jump only if nobody
+calls the stub.
+
 Slots describe the stack as a `call` finds it. A tail call (`jmp target`)
 runs with the return address already on top of the stack, so
 `ParamExtractor` reads every stack slot one position further up there.
@@ -560,6 +599,8 @@ vs. address, exact form used) the framework's contract promises.
 `mcallinfo_t.args`). In fallback mode, `ParamExtractor(use_hexrays_fallback=True)`
 only substitutes unknowns and marks them with `source="hexrays_fallback"`.
 In compare mode the extractor checks all argument positions (§14).
+Arguments are matched by register or stack offset, not by index: the
+decompiler may know of a `this` that the convention in use does not have.
 Reading a writable global returns `Unknown(MUTATED_MEMORY_CONTENT)`.
 Its address is a `POINTER`. Availability is probed defensively
 (`ida_hexrays.init_hexrays_plugin()` inside a `try/except`), so its absence

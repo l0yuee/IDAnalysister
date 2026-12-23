@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from typing import ClassVar
 
 
 class OperandKind(Enum):
@@ -32,7 +33,10 @@ _IMPLICIT_STORES = frozenset({
     "maskmovq", "maskmovdqu", "vmaskmovdqu",
     "stos", "stosb", "stosw", "stosd", "stosq", "movs", "movsb", "movsw", "movsq",
     "ins", "insb", "insw", "insd",
+    "movdir64b", "enqcmd", "enqcmds", "clzero",
 })
+#: VIA PadLock: xstorerng, xcryptecb, xsha1, montmul and the like.
+_IMPLICIT_STORE_FAMILIES = ("xstore", "xcrypt", "xsha", "montmul")
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,8 @@ class Operand:
     dtype_size: int = 0  # operand size in bytes
     segment_reg: int | None = None  # non-None for segment-override forms (e.g. gs:[...])
     segment_name: str | None = None
+    #: Set by `core.x86_model.X86Operand`.
+    address_size: ClassVar[int] = 0
 
     @property
     def is_memory(self) -> bool:
@@ -70,8 +76,9 @@ class Operand:
         """Whether this is an indexed addressing form. The value of the
         index is generally not statically known, so a memory operand with
         an index cannot be normalized to a single `(base, disp)` location
-        (see `index_reg`)."""
-        return self.index_reg is not None
+        (see `index_reg`). The same goes for one whose base register is
+        cut off (see `address_size`)."""
+        return self.index_reg is not None or bool(self.address_size)
 
 
 @dataclass(frozen=True)
@@ -128,6 +135,11 @@ class Instruction:
     #: The adapter already translated a post-increment SP-based destination
     #: (e.g. POP [ESP+4]) to the instruction's entry SP.
     stack_destination_adjusted: bool = False
+    #: Set by `core.x86_model.X86Instruction`, which explains them.
+    call_results: ClassVar[tuple[tuple[int, int], ...]] = ()
+    enters_kernel: ClassVar[bool] = False
+    moves_stack_pointer: ClassVar[bool] = False
+    local_call_target: ClassVar[int | None] = None
 
     @property
     def next_ea(self) -> int:
@@ -154,7 +166,9 @@ class Instruction:
         name = self.mnem
         if name.startswith(("rep ", "repe ", "repne ", "repz ", "repnz ", "lock ")):
             name = name.partition(" ")[2].lstrip()
-        if name in _IMPLICIT_STORES:
+        if name in _IMPLICIT_STORES or name.startswith(_IMPLICIT_STORE_FAMILIES):
+            return True
+        if any(op.is_memory and op.address_size and self.is_written(op.number) for op in self.operands):
             return True
         if name == "movsd":
             return not any(op.kind is OperandKind.REG for op in self.operands)

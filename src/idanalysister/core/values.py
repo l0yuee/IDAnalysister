@@ -9,7 +9,7 @@ outcome carries an explicit reason (see `core.diagnostics.UnknownReason`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from typing import Any
 
@@ -60,9 +60,16 @@ class Concrete(ValueLattice):
 
     value: Any
     kind: ValueKind = ValueKind.INT
+    #: If the value was *computed* from something read at run time (`mov
+    #: eax, [g]; add eax, 4`): the address `g`. It is then only right as
+    #: long as the memory still holds what the database has for it, exactly
+    #: like a `MemoryRef`. Set by `core.bitslice.computed`; two values are
+    #: equal whatever this says.
+    from_memory: int | None = field(default=None, init=False, compare=False)
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
-        return f"Concrete({self.value!r}, {self.kind.name})"
+        source = "" if self.from_memory is None else f", from_memory={self.from_memory:#x}"
+        return f"Concrete({self.value!r}, {self.kind.name}{source})"
 
 
 @dataclass(frozen=True)

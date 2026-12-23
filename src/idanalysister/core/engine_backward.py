@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Callable
 
 from idanalysister.core.architecture import architecture_name
-from idanalysister.core.bitslice import int_of, slice_value
+from idanalysister.core.bitslice import computed, int_of, origin_of, slice_value
 from idanalysister.core.cfg_model import CfgModel, build_cfg
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import TraceRecorder, describe
@@ -36,7 +36,16 @@ from idanalysister.core.insn_cache import InstructionCache
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.merge import join_all
 from idanalysister.core.stack_positions import STACK, StackRange
-from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import (
+    Concrete,
+    MemoryRef,
+    Symbolic,
+    Unknown,
+    ValueKind,
+    ValueLattice,
+    unknown,
+)
+from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
 from idanalysister.locators.base import LocatorOutcome, LocatorRegistry, ResolutionContext
 from idanalysister.locators.scalar_locators import is_byte_set
 from idanalysister.logging_ import get_logger
@@ -166,6 +175,7 @@ class _RegisterQuery:
     # Include them in the walk's visited key so branches stay independent.
     known_mask: int = 0
     known_bits: int = 0
+    known_from: tuple[ValueLattice, ...] = field(default=(), compare=False)
 
     def combine(self, older: ValueLattice) -> ValueLattice:
         if not self.known_mask or not older.is_known:
@@ -173,7 +183,7 @@ class _RegisterQuery:
         bits = int_of(older)
         if type(bits) is not int:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "partial register over symbolic input")
-        return Concrete((bits & ~self.known_mask) | self.known_bits)
+        return computed((bits & ~self.known_mask) | self.known_bits, ValueKind.INT, older, *self.known_from)
 
 
 @dataclass(frozen=True)
@@ -205,6 +215,9 @@ class _MemoryQuery:
     #: The base register points into the stack, but it is not known where:
     #: somewhere in this range.
     within: StackRange | None = None
+    #: What the base register holds, if that has a name (`ret(0x...)`):
+    #: another register holding the same writes to the same address.
+    symbol: ValueLattice | None = None
 
     @property
     def stack_range(self) -> StackRange:
@@ -465,6 +478,7 @@ class BackwardResolver:
         match: Callable,
         at_block_start: Callable = lambda _block_start, _query: None,
         at_entry: Callable = lambda _query: _NOT_FOUND,
+        across_edge: Callable = lambda _source, _block, _query: None,
     ) -> list:
         """Every outcome `query` can have when control reaches `before_ea`.
 
@@ -472,8 +486,9 @@ class BackwardResolver:
         continue, a new query of the same type to continue with that, or a
         final result. An `Unknown` ends the walk at once: no other path can
         turn it into an answer. `at_block_start(start, query)` may end a
-        path with a result where control enters a block. A path that
-        reaches the start of the function contributes `at_entry(query)`."""
+        path with a result where control enters a block, and
+        `across_edge(predecessor, block, query)` the whole walk on the way
+        from one to the next. A path that reaches the start of the function contributes `at_entry(query)`."""
         cfg = self._cfg_for(func_ea)
         if self._trace and cfg.block_containing(before_ea) is None:
             self._trace.assume("linear_fallback", before_ea)
@@ -513,6 +528,9 @@ class BackwardResolver:
             if block.start_ea == func_ea or not predecessors:
                 results.append(at_entry(current))
             for predecessor in reversed(predecessors):
+                outcome = across_edge(predecessor, block, current)
+                if outcome is not None:
+                    return [outcome]
                 key = (predecessor.start_ea, current)
                 if key in visited:
                     continue
@@ -555,7 +573,8 @@ class BackwardResolver:
         else:
             query = _RegisterQuery(reg, view.parent, view.bit_offset, view.bit_offset + view.bit_size)
         results = self._walk(
-            query, before_ea, func_ea, lambda instr, q: self._match_register_definition(instr, q, func_ea)
+            query, before_ea, func_ea, lambda instr, q: self._match_register_definition(instr, q, func_ea),
+            across_edge=self._arrives_by_exception,
         )
         if not results:
             return self._stop(UnknownReason.NO_DEFINITION_FOUND, before_ea, "every path into this block loops back")
@@ -565,12 +584,38 @@ class BackwardResolver:
             )
         return join_all(results)
 
+    def _arrives_by_exception(
+        self, source: BasicBlockInfo, block: BasicBlockInfo, query: _RegisterQuery
+    ) -> ValueLattice | None:
+        """What the return register holds in an exception handler that a
+        call leads to: the exception, not what the call returned."""
+        identity = query.reg if query.parent is None else query.parent
+        if block.start_ea == source.end_ea or identity != self.port.return_value_reg():
+            return None
+        last = self.port.prev_head(source.end_ea, source.start_ea)
+        instr = None if last is None else self.cache.get(last)
+        if instr is None or not instr.is_call:
+            return None
+        return self._stop(
+            UnknownReason.INDIRECT_CONTROL_FLOW, instr.ea,
+            f"reached when the call at {instr.ea:#x} throws an exception",
+        )
+
     def _match_register_definition(
         self, instr: Instruction, query: _RegisterQuery, func_ea: int
     ) -> ValueLattice | _RegisterQuery | None:
         identity = query.reg if query.parent is None else query.parent
         width = query.high - query.low
-        if instr.is_call:
+        if instr.is_call and not only_pushes_its_address(instr):
+            for reg, number in instr.call_results:
+                if reg == identity:
+                    result = Concrete(number, ValueKind.POINTER)
+                    return query.combine(slice_value(result, query.low, width) if width else result)
+            if runs_part_of_own_function(instr) and identity != self.port.stack_pointer_reg():
+                return unknown(
+                    UnknownReason.INDIRECT_CONTROL_FLOW,
+                    detail=f"the call at {instr.ea:#x} runs another part of this function",
+                )
             # A call both defines the return register (requirement 3.1
             # form #8) and destroys every other caller-saved one. Carrying
             # a value backward past a call through a volatile register
@@ -627,9 +672,10 @@ class BackwardResolver:
                     known = query.known_mask | mask
                     if self._trace:
                         self._trace.record("partial_write", instr.ea, f"bits [{low}, {high})")
+                    sources = (*query.known_from, part)
                     if known == (1 << width) - 1:
-                        return Concrete(combined)
-                    return replace(query, known_mask=known, known_bits=combined)
+                        return computed(combined, ValueKind.INT, *sources)
+                    return replace(query, known_mask=known, known_bits=combined, known_from=sources)
             return unknown(
                 UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
                 detail=f"{instr.mnem} at {instr.ea:#x} writes only bits [{low}, {high}) of the tracked register",
@@ -647,8 +693,11 @@ class BackwardResolver:
         parent = reg if view is None else view.parent
         if parent in instr.implicit_reg_writes:
             return True
-        if instr.is_call and (parent == self.port.return_value_reg() or parent in self.port.call_clobbered_registers()):
-            return True
+        if instr.is_call and not only_pushes_its_address(instr):
+            if parent == self.port.return_value_reg() or parent in self.port.call_clobbered_registers():
+                return True
+            if runs_part_of_own_function(instr) and parent != self.port.stack_pointer_reg():
+                return True
         for op in instr.operands:
             if op.kind is OperandKind.REG and instr.is_written(op.number):
                 write = self.port.register_view(op.reg, op.dtype_size)
@@ -703,6 +752,7 @@ class BackwardResolver:
                     disp=disp,
                     base_error=_address_failure(base_value),
                     within=self._possible_stack_range(base_reg, disp, size, before_ea, func_ea),
+                    symbol=base_value if isinstance(base_value, Symbolic) else None,
                 )
         if func_ea is not None:
             results = self._walk(
@@ -744,7 +794,7 @@ class BackwardResolver:
                 self._trace.assume("downward_stack_adjustment", instr.ea)
         if query.lower_bytes is not None:
             return self._match_rest_of_slot(instr, query, func_ea)
-        if instr.is_call:
+        if instr.is_call or instr.enters_kernel:
             changed = self._match_call_effect(instr, query, func_ea)
             if changed is not None:
                 return changed
@@ -793,7 +843,7 @@ class BackwardResolver:
                 UnknownReason.UNSUPPORTED_OPERAND_SHAPE,
                 detail=f"argument slot is put together from several writes, one of them at {instr.ea:#x}",
             )
-        return Concrete(low | high << (query.lower_size * 8), ValueKind.INT)
+        return computed(low | high << (query.lower_size * 8), ValueKind.INT, query.lower_bytes, upper)
 
     def _leave_stack_space(self, query: _MemoryQuery, space: str | None, ea: int) -> ValueLattice | None:
         """The end of a walk at the point where the query's stack space
@@ -814,11 +864,12 @@ class BackwardResolver:
         if query.stack is not None or query.within is not None:
             cell = query.stack_range if query.stack is not None else query.within
             top = self._stack_cell(self.port.stack_pointer_reg(), 0, instr.ea, func_ea)
-            if top is None:
+            if top is None and instr.is_call:
                 return unknown(
                     UnknownReason.NO_DEFINITION_FOUND, detail=f"unknown stack position at the call at {instr.ea:#x}"
                 )
-            if frame.may_overlap(StackRange(top[0], -_FAR, top[1]), cell):
+            # (The kernel has a stack of its own.)
+            if instr.is_call and frame.may_overlap(StackRange(top[0], -_FAR, top[1]), cell):
                 return unknown(
                     UnknownReason.NO_DEFINITION_FOUND,
                     detail=f"stack below the stack pointer is destroyed by the call at {instr.ea:#x}",
@@ -829,10 +880,15 @@ class BackwardResolver:
             if self._trace:
                 self._trace.assume("nonstack_memory_survives_call", instr.ea)
             return None
+        if runs_part_of_own_function(instr):
+            return unknown(
+                UnknownReason.MUTATED_MEMORY_CONTENT,
+                detail=f"the call at {instr.ea:#x} runs another part of this function, which can change its locals",
+            )
         if frame.may_be_written_through_pointer(*cell, instr.ea):
             return unknown(
                 UnknownReason.MUTATED_MEMORY_CONTENT,
-                detail=f"address of this local was taken; the call at {instr.ea:#x} may have changed it",
+                detail=f"address of this local was taken; the {instr.mnem} at {instr.ea:#x} may have changed it",
             )
         return None
 
@@ -886,6 +942,13 @@ class BackwardResolver:
                 return self._possible_alias(instr)
             if query.base_error is not None and cell is None:
                 return query.base_error
+            if query.symbol is not None and cell is None and self._base_value(op.reg, instr.ea) == query.symbol:
+                # Another copy of the pointer the query goes through. (In a
+                # loop, it can be from an earlier round.)
+                block = self._cfg_for(func_ea).block_containing(instr.ea)
+                if unbounded or block is None or block.start_ea in self._cfg_for(func_ea).cyclic_starts:
+                    return self._possible_alias(instr)
+                return self._apply_store(instr, op.number, op.disp, width, query.disp, query, func_ea)
             # Two different registers, neither with a known value. Assuming
             # they point to different cells is the one documented
             # approximation here: there is no general aliasing analysis.
@@ -897,6 +960,8 @@ class BackwardResolver:
         base_value = self._base_value(op.reg, instr.ea)
         base = int_of(base_value)
         if base is None:
+            if op.disp > 0 and self.port.is_mapped(op.disp) and _address_failure(base_value) is None:
+                return self._possible_alias(instr)  # `table[eax]`
             if self._trace and _address_failure(base_value) is None:
                 self._trace.assume("unresolved_pointers_distinct", instr.ea)
             return _address_failure(base_value)
@@ -916,9 +981,17 @@ class BackwardResolver:
         reachable = frame.may_be_written_through_pointer(*query.stack_range, instr.ea, below) or (
             op.reg == self.port.frame_pointer_reg() and frame.frame_pointer_may_point_into_stack(instr.ea)
         )
-        if not reachable or int_of(self._base_value(op.reg, instr.ea)) is not None:
+        if not reachable or self._points_elsewhere(self._base_value(op.reg, instr.ea)):
             return None
         return self._possible_alias(instr)
+
+    def _points_elsewhere(self, value: ValueLattice) -> bool:
+        """Whether a pointer is known not to point into the stack. What a
+        variable contains in the file is no proof: it may have been set."""
+        if int_of(value) is None:
+            return False
+        origin = origin_of(value)
+        return origin is None or self.port.is_read_only(origin, self.port.pointer_size())
 
     def _may_point_to(
         self,
@@ -951,7 +1024,7 @@ class BackwardResolver:
         below = _FAR if unbounded else max(0, -op.disp)
         return (
             self._frame_for(func_ea).may_be_written_through_pointer(*wanted, instr.ea, below)
-            and int_of(self._base_value(op.reg, instr.ea)) is None
+            and not self._points_elsewhere(self._base_value(op.reg, instr.ea))
         )
 
     def _may_be_at(self, query: _MemoryQuery, written: StackRange, instr: Instruction, func_ea: int) -> bool:

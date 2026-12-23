@@ -53,6 +53,7 @@ from idanalysister.core.stack_positions import StackRange
 from idanalysister.core.state import AbstractState
 from idanalysister.core.tracking import TrackingHistory
 from idanalysister.core.values import ArgumentValue, Concrete, Symbolic, Unknown, ValueKind, ValueLattice, unknown
+from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -373,6 +374,8 @@ class ForwardSymbolicEngine:
             # location outside any one declared destination.
             for cell in state.stack:
                 state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
+        if instr.enters_kernel:
+            self._forget_exposed_cells(instr, state, func_ea, _FAR)
         self._apply_stack_growth(instr, moved, state, func_ea)
         for reg in instr.implicit_reg_writes:
             state.invalidate_register(reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
@@ -435,18 +438,34 @@ class ForwardSymbolicEngine:
         platform, which only `IdaPort` knows — the same reason the backward
         resolver treats a call specially rather than pushing it into a
         locator."""
+        if only_pushes_its_address(instr):
+            self._forget_overlapping(self._below_top(instr, func_ea), state, func_ea)
+            return state
+        if runs_part_of_own_function(instr):
+            for reg in list(state.registers):
+                state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+            for cell in state.stack:
+                state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
         for reg in self.port.call_clobbered_registers():
             state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+        for reg in instr.implicit_reg_writes:
+            if reg != self.port.stack_pointer_reg():
+                state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+        for reg, value in instr.call_results:
+            state.set_register(reg, Concrete(value, ValueKind.POINTER))
         return_reg = self.port.return_value_reg()
         if return_reg is not None:
             state.set_register(return_reg, Symbolic(f"ret({instr.ea:#x})"))
         # The callee runs on the stack below this point, and may write to
         # any local it was given the address of.
-        top = self._stack_top(instr, func_ea)
-        below = None if top is None else StackRange(top[0], top[1] - _FAR, top[1])
-        self._forget_overlapping(below, state, func_ea)
+        self._forget_overlapping(self._below_top(instr, func_ea), state, func_ea)
         self._forget_exposed_cells(instr, state, func_ea)
+        self._forget_space(self._frame_for(func_ea).positions.space_started_by(instr.ea), state)
         return state
+
+    def _below_top(self, instr: Instruction, func_ea: int) -> StackRange | None:
+        top = self._stack_top(instr, func_ea)
+        return None if top is None else StackRange(top[0], top[1] - _FAR, top[1])
 
     def _forget_exposed_cells(self, instr: Instruction, state: AbstractState, func_ea: int, below: int = 0) -> None:
         frame = self._frame_for(func_ea)

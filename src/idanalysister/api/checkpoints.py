@@ -27,6 +27,7 @@ from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.ida_types import ArgLocation, ArgPart, FunctionPrototype
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.values import Unknown
+from idanalysister.core.x86_model import X86Instruction, X86Operand
 from idanalysister.interproc.models import FunctionSpec
 from idanalysister.locators.base import is_builtin_locator
 from idanalysister.postproc.base import PostProcessorChain
@@ -46,6 +47,7 @@ _RETRY = (UnknownReason.ADAPTER_ERROR, UnknownReason.INTERNAL_ERROR, UnknownReas
           UnknownReason.MEMORY_READ_FAILED)
 _RECORDS = (
     ArgSlot, ArgLocation, ArgPart, FunctionPrototype, RegisterThenStackConvention, Instruction, AArch64Instruction, Operand,
+    X86Instruction, X86Operand,
     ArgTypeSpec, DataType, Interpret, FunctionSpec, ReturnPolicy,
 )
 

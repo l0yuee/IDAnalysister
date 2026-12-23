@@ -33,6 +33,8 @@ _FIXTURES = {
     "abi32": ("elf32", "elf_i386"),
     "abi64": ("elf64", "elf_x86_64"),
     "callsites64": ("elf64", "elf_x86_64"),
+    "effects32": ("elf32", "elf_i386"),
+    "effects64": ("elf64", "elf_x86_64"),
     "shellcode32": ("bin", None),
 }
 
