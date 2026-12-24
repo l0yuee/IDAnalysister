@@ -12,6 +12,27 @@ design write-up and [`document/user_manual.md`](document/user_manual.md)
 for a task-by-task usage guide (中文版用户手册:
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)).
 
+## 3.0.0 · Review a project offline
+
+Connect a candidate target, arguments, scalar returns and object bytes on one path. Save the supporting evidence with the review, reopen it without IDA and compare independent opinions. The IDA plugin, Python API and local command line share the same project format.
+
+| Start here | What to try |
+|---|---|
+| [Project walkthrough](document/project-v3.md) | Save an investigation, exchange decisions on matching snapshots, compare a build and export a private HTML review. |
+| [Evidence engine](document/engine-v3.md) | Check joint paths, field changes and bounded loops. Declare mixed scalar AAPCS64 arguments. |
+| [IDA workflow](document/workflow-v3.md) | Preview names, group unresolved calls, try a signature and resume a partially reviewed match list. |
+| [Commands and checkpoints](document/automation-v3.md) | Validate a task, run a batch on a local copy, resume progress and inspect reuse decisions. |
+
+After installing the package, run these commands in the checkout with a new directory name. The example uses synthetic data. The full archive and HTML contain private evidence.
+
+```sh
+python examples/project_offline.py review-v3
+python -m idanalysister validate review-v3/case.json
+python -m idanalysister overview review-v3/case.json
+```
+
+Open `review-v3/review.html`. The two real pairs in this fixture are `(0x3000, 4)` and `(0x4000, 8)`. Even with both pairs present, the branch input remains unknown. See the [evaluation](benchmarks/README.md) and [migration notes](document/migration.md). The public API version is `(3, 0)`. Existing call reports, v2 sessions and v2 settings remain readable. Recompute old checkpoints.
+
 ## Fixed in 2.0.1
 
 Existing calls remain supported. See [what differs from 2.0.0](document/migration.md#from-200-to-201) and the [2.0.1 audit and regression cases](document/audit-2.0.1.md). Recreate saved batch progress after updating.
@@ -35,7 +56,7 @@ Start with a call, a target function or a caller. Review the raw evidence and jo
 | 1.7 | [Compare builds and resume batches](document/builds.md). Review proposed matches before transferring notes. |
 | 2.0 | [Analyze AAPCS64 integer arguments](document/aarch64.md) and [migrate v1 data](document/migration.md). |
 
-These milestones ship together. The v1 call report remains readable. The API is now `(2, 0)` and local review sessions and portable settings use their own version 2 formats.
+These milestones shipped together in 2.0.0 with API `(2, 0)`, version 1 call reports and version 2 sessions and settings.
 
 In the [2.0 measurements](benchmarks/README.md), the original compiler matrix went from 46/72 calls with exact candidate sets at every position to 62/72 by default and 71/72 with helper signatures and return substitution. The separate held-out source yielded 68/72. These are fixture-specific results.
 

@@ -7,6 +7,7 @@ image. A later definite write can replace any subset of those bytes.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import groupby
 from typing import TYPE_CHECKING
@@ -38,8 +39,11 @@ class Budget:
     events: int
     work: int = 2 << 20
     reads: int = 16384
+    cancelled: Callable[[], bool] | None = None
 
     def tick(self, count: int = 1) -> None:
+        if self.cancelled and self.cancelled():
+            raise Stop("cancelled")
         self.steps -= count
         if self.steps < 0:
             raise Stop("memory replay step limit")

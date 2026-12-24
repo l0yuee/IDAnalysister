@@ -132,6 +132,14 @@ def _needs_review(session, site, index=None):
     return session.note(*key) is not None and session.status(*key) == "needs_review"
 
 
+def _outstanding(session, site, arg=None):
+    if session:
+        key = (site.func_ea, site.call_ea, arg.index if arg else None)
+        if session.note(*key):
+            return session.status(*key) in ("pending", "needs_review")
+    return arg is not None and (arg.evidence_level is not EvidenceLevel.PROVEN or arg.has_conflict)
+
+
 class OverviewRows:
     """One line per transfer. Keep the columns stable across heterogeneous targets."""
 
@@ -151,9 +159,8 @@ class OverviewRows:
 
     def cells(self, row, named_address):
         site, _ = self.at(row)
-        review = sum(a.evidence_level is not EvidenceLevel.PROVEN or a.has_conflict
-                     or _needs_review(self.session, site, a.index) for a in site.arguments)
-        review += _needs_review(self.session, site)
+        review = sum(_outstanding(self.session, site, arg) for arg in site.arguments)
+        review += _outstanding(self.session, site)
         conflicts = sum(a.has_conflict for a in site.arguments)
         flags = f"{review} to review" if review else ""
         if conflicts:
@@ -184,19 +191,28 @@ class OverviewRows:
 class ReviewRows:
     """Include stale decisions even if the latest automatic evidence is proven."""
 
-    def __init__(self, report, session=None):
+    def __init__(self, report, session=None, *, keys=None):
         self.with_status = session is not None
+        self.session = session
+        if session is not None:
+            if keys is None:
+                keys = session.queue(report=report)
+            self.rows = []
+            for key in keys:
+                site = session.current.sites[key[:2]]
+                arg = site.argument(key[2]) if key[2] is not None else None
+                reason = _review_reason(arg) if arg is not None else "CALL"
+                if reason != "CONFLICT" and _needs_review(session, site, key[2]):
+                    reason = "NEEDS_REVIEW"
+                self.rows.append((site, arg, reason))
+            return
         groups = {
             key: [] for key in ("CONFLICT", "NEEDS_REVIEW", "UNKNOWN", "MULTIPLE", "PARTIAL", "SYMBOLIC",
                                 "ASSUMPTION_BASED")
         }
         for site in report.call_sites:
-            if _needs_review(session, site):
-                groups["NEEDS_REVIEW"].append((site, None, "NEEDS_REVIEW"))
             for arg in site.arguments:
                 reason = _review_reason(arg)
-                if reason != "CONFLICT" and _needs_review(session, site, arg.index):
-                    reason = "NEEDS_REVIEW"
                 if reason != "PROVEN":
                     groups.setdefault(reason, []).append((site, arg, reason))
         self.rows = [row for group in groups.values() for row in group]
@@ -213,7 +229,7 @@ class ReviewRows:
         site, arg, reason = self.at(row)
         if arg is None:
             return [address(site.call_ea), named_address(site.caller_ea), named_address(site.func_ea),
-                    "Call", reason, "", "Check the previous call decision"]
+                    "Call", reason, "", self.session.status(site.func_ea, site.call_ea)]
         if arg.has_conflict:
             note = "Instructions " + clean(display(arg.comparison.raw), 160)
             note += " · Hex-Rays " + clean(display(arg.comparison.hexrays), 160)
@@ -229,7 +245,8 @@ class ReviewRows:
             review = arg.review
             unique = {True: "unique", False: "not unique", None: "uncollected"}[review.unique]
             why = f" ({review.reason.name})" if review.reason else ""
-            note = f"{note} · raw {review.coverage}, {unique} · {review.interpretation}{why}"
+            state = self.session.status(site.func_ea, site.call_ea, arg.index)
+            note = f"{state} · {note} · raw {review.coverage}, {unique} · {review.interpretation}{why}"
         return [
             address(site.call_ea),
             named_address(site.caller_ea),

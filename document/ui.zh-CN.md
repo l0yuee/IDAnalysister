@@ -1,6 +1,6 @@
 # 在 IDA 中复核调用参数
 
-[English](ui.md) · [中文用户手册](user_manual.zh-CN.md)
+[English](ui.md) · [中文用户手册](user_manual.zh-CN.md) · [v3.0 项目复核工作流](workflow-v3.zh-CN.md)
 
 可选插件使用 IDA 原生表单、结果窗口和定时器，默认以 balanced 模式记录分析证据。插件不会修改指令、重命名符号或写入注释。仅在显式选择保存、进度记录或导出时写入本地文件。IDA 及其反编译器仍可能自动补充分析元数据。
 
@@ -8,7 +8,7 @@
 
 将软件包安装到 IDA 使用的 Python 环境。将[插件入口文件](../plugins/idanalysister_plugin.py)复制到 IDA 用户目录下的 `plugins` 子目录，然后重启 IDA。详细步骤见[安装与首次使用](user_manual.zh-CN.md#315-ida-原生插件)。
 
-在反汇编窗口中右键选择 **IDAnalysister**。用 **Analyze this call…** 分析光标处的调用指令，间接调用需填写假定的目标地址。**Find callers of this function…** 查找当前函数的已知调用者。**Analyze multiple targets…** 接受逗号分隔的函数入口地址。地址采用十六进制，数量和参数序号采用十进制，序号从零开始。
+在反汇编窗口中右键选择 **IDAnalysister**。用 **Analyze this call…** 分析光标处的调用指令，间接调用需填写假定的目标地址。**Find callers of this function…** 查找当前函数的已知调用者。**Analyze multiple targets…** 接受逗号分隔的名称和函数入口地址。用 **Preview only** 检查拼写、歧义和重复项。分析策略与引擎模式分别选择。地址采用十六进制，数量和参数序号采用十进制，序号从零开始。
 
 假设 x86 cdecl 函数的第一个参数指向缓冲区，第二个参数提供字节数。选择 **cdecl**，参数数量填 **2**，在 **Argument types** 中填入 `0:buffer@1, 1:u32`。将引擎模式设为 **compare** 可以查看与 Hex-Rays 的分歧。没有反编译器授权时仍可查看指令引擎的结果。[类型解释](types.zh-CN.md)和[传参位置](abi.zh-CN.md)介绍布局规则。类型读取依赖静态数据库，运行时内容可能已经变化。
 
@@ -39,7 +39,7 @@
 
 1. 用 **Review decision…** 保存判断、备注与标签。在总览中记录整条调用，在参数行中记录该参数。**Show review notes** 同时显示当前状态。证据、配置或构建变化后，旧备注仍可见。**NEEDS_REVIEW** 表示需要重新检查。**Filter calls…** 支持原始覆盖状态、假设码、限制原因和停止地址。
 2. 在参数表或总览中选 **Save target signature…** 设置该目标的 ABI、参数个数、类型和可选返回宽度。批量分析优先采用已保存的预设。开启 **Resolve scalar returns** 可根据显式签名或已有原型解释有界的直接调用，在证据窗口查看逐层替换。默认关闭。
-3. 关闭数据库前选择 **Save review session…** 保存历史、筛选和判断。在反汇编菜单中选择 **Open review session…** 恢复。插件用数据库路径、可用的输入摘要、映像基址和架构生成本地身份摘要，为每份报告另存修订摘要。无法稳定识别的数据库使用临时标识。数据库身份不符时整个会话只读。修订不符时，旧快照仍可查阅和脱敏预览，禁用跳转、重跑和普通导出。可在同一数据库的反汇编窗口发起新查询，生成当前快照并重审保留的旧备注。
+3. 关闭数据库前选择 **Save review session…** 保存历史、筛选和判断。在反汇编菜单中选择 **Open review session or project…** 恢复。选择 **Save review project…** 可一并保存附件、独立意见和构建副本。插件用数据库路径、可用的输入摘要、映像基址和架构生成本地身份摘要，为每份报告另存修订摘要。无法稳定识别的数据库使用临时标识。数据库身份不符时整个会话只读。修订不符时，旧快照仍可查阅和脱敏预览，禁用跳转、重跑和普通导出。可在同一数据库的反汇编窗口发起新查询，生成当前快照并重审保留的旧备注。
 4. 选择 **Preview redacted export** 核对保留的列和行。在预览窗口选择 **Save redacted preview…** 写入同一份 JSON、CSV 或 HTML 内容。普通报告、进度文件和会话包含未脱敏证据。详见[证据与复核](review.zh-CN.md)。
 
 没有返回调用时，**Empty report** 窗口仍可打开历史、查看备注、比较、保存和预览脱敏结果。复核队列中 **Call** 行用于处理整条调用的判断，参数行单独记录各位置的判断。仅出现在旧快照的地址以文本显示。路径和内存查询沿用当前报告的调用约定和参数个数，修改预设只影响后续查询。
@@ -47,7 +47,7 @@
 ## 路径、内存与调用目标
 
 - **Show argument combinations** 按[共同路径](paths.zh-CN.md)列出原始实参组合、条件依据和排除或未决原因。不能将独立的候选列表自行做笛卡尔积。
-- 在指针参数上选择 **Inspect pointer memory…**，输入固定字节数，或清空该项并指定长度参数下标和元素字节数。窗口列出[内存回放](memory.zh-CN.md)的写入、字节片段和不确定项。复杂读写摘要用 Python API 声明。
+- 在指针参数上选择 **Inspect pointer memory…**，输入固定字节数，或清空该项并指定长度参数下标和元素字节数。窗口列出[内存回放](memory.zh-CN.md)的写入、字节片段和不确定项。读写摘要可在 Python 中声明，也可在 **Analysis and review tools…** 中选择 **Preview memory summary**。
 - 在反汇编窗口选 **Discover calls from this function** 查找当前调用者的直接和间接目标。检查槽位、跳板、来源和未解析路径。存在有效签名预设时也会尝试分析参数。发现候选与原有被调函数引用查询分开，详见[目标发现](discovery.zh-CN.md)。
 
 ## 构建比较与进度文件

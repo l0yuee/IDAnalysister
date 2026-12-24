@@ -294,6 +294,18 @@ class IdaPortImpl(IdaPort):
             return None
         return min(matches, key=lambda match: not match[0].startswith("__imp_"))[1] if matches else None
 
+    def name_matches(self, names: set[str]) -> tuple[tuple[int, str], ...]:
+        """Return every matching spelling so a caller can distinguish ambiguity from absence."""
+        import idautils
+
+        matches = []
+        for ea, spelling in idautils.Names():
+            base = spelling.removeprefix("__imp_")
+            if (spelling in names or base in names or base.removeprefix("_") in names
+                    or base.removeprefix(".") in names or undecorated(spelling) in names):
+                matches.append((ea, spelling))
+        return tuple(matches)
+
     @_safe(default=_empty_tuple)
     def names_like(self, name: str) -> tuple[str, ...]:
         import idautils
@@ -601,6 +613,11 @@ class IdaPortImpl(IdaPort):
             if size == ida_typeinf.BADSIZE:
                 size = None
             floating = arg.type.is_floating()
+            if aapcs64 and (arg.type.is_udt() or arg.type.is_array() or size not in (1, 2, 4, 8)
+                            or floating and size not in (4, 8)):
+                # An HFA/HVA or other aggregate is not a scalar just
+                # because its total size is that of a machine word.
+                continue
             if loc.is_reg1() and not loc.regoff():
                 reg = loc.reg1()
                 locations.append(

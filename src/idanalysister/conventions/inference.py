@@ -82,6 +82,10 @@ class PrototypeConvention(CallingConvention):
                 )
         if num_args <= len(declared):
             return declared[:num_args]
+        if self._prototype.calling_convention == "aapcs64" and self._prototype.is_variadic:
+            # The platform may assign unnamed arguments to different
+            # banks or stack slots. A plain integer extension is unsafe.
+            return declared + [_nowhere(i) for i in range(len(declared), num_args)]
         # More arguments than the prototype has: the variable part of a
         # `printf`, or IDA guessed the prototype and saw fewer than the
         # caller knows of. They go where the function's convention puts the

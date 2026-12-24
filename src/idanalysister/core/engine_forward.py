@@ -42,7 +42,8 @@ import heapq
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from idanalysister.core.bitslice import origins_of
+from idanalysister.core.aarch64_model import AArch64Instruction, adjusted_base, index_value
+from idanalysister.core.bitslice import int_of, origins_of, sign_extend_value
 from idanalysister.core.cfg_model import CfgModel, build_cfg
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.frame_model import FRAME, STACK, FrameModel
@@ -53,7 +54,7 @@ from idanalysister.core.stack_positions import StackRange
 from idanalysister.core.state import AbstractState
 from idanalysister.core.tracking import TrackingHistory
 from idanalysister.core.values import ArgumentValue, Concrete, Symbolic, Unknown, ValueKind, ValueLattice, unknown
-from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
+from idanalysister.core.x86_model import LeafLimit, constant_leaf_writes, only_pushes_its_address, runs_part_of_own_function
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -107,6 +108,7 @@ class ForwardSymbolicEngine:
         self.loop_widen_after = loop_widen_after
         self._frame: FrameModel | None = None
         self._history: TrackingHistory | None = None
+        self._active_budget: dict | None = None
 
     def resolve_at(
         self, func_ea: int, arg_index: int, target_ea: int, initial_reg: int | None, initial_size: int = 0,
@@ -257,6 +259,8 @@ class ForwardSymbolicEngine:
         if call is None or not call.is_call or only_pushes_its_address(call):
             return state
         exceptional = state.copy()
+        for reg in self.port.call_clobbered_registers():
+            exceptional.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
         result = self.port.return_value_reg()
         if result is not None:
             exceptional.invalidate_register(result, UnknownReason.INDIRECT_CONTROL_FLOW)
@@ -348,12 +352,17 @@ class ForwardSymbolicEngine:
             if self._history is not None:
                 self._history.reads(instr, state, self._frame)
             try:
+                self._active_budget = budget
                 state = self._step(instr, state, func_ea)
+            except LeafLimit:
+                return state, unknown(UnknownReason.BUDGET_EXCEEDED, detail="constant leaf scan")
             except Exception:
                 # Extensions may have modified any part of the state before
                 # raising. Even unrelated copies are now unsafe to publish.
                 _logger.exception("Forward transfer failed at %#x", instr.ea)
                 return state, unknown(UnknownReason.INTERNAL_ERROR, detail=f"forward transfer failed at {instr.ea:#x}")
+            finally:
+                self._active_budget = None
             if self._history is not None:
                 self._history.register_writes(instr, state, self._frame)
         return state, None
@@ -369,6 +378,22 @@ class ForwardSymbolicEngine:
         if instr.is_call:
             return self._apply_call(instr, state, func_ea)
 
+        base = None
+        if isinstance(instr, AArch64Instruction):
+            if instr.writeback is not None:
+                base = next((op.reg for op in instr.operands if op.is_memory), None)
+                if base is not None:
+                    adjusted = adjusted_base(state.get_register(base, 8), instr.writeback)
+            if any(op.index_reg is not None for op in instr.operands):
+                operands = []
+                for op in instr.operands:
+                    if op.is_memory and op.index_reg is not None and op.scale in (1, 2, 4, 8):
+                        index = index_value(op, int_of(state.get_register(op.index_reg, 8)))
+                        if index is not None:
+                            op = replace(op, index_reg=None, disp=op.disp + index * op.scale)
+                    operands.append(op)
+                instr = replace(instr, operands=tuple(operands))
+
         # A locator that defines real forward semantics gets first refusal,
         # *before* the central memory handling below looks at operand
         # shapes. `lea reg, [ebp-8]` is why: its source operand looks
@@ -377,7 +402,20 @@ class ForwardSymbolicEngine:
         # slot's contents instead of computing a pointer to it.
         locator = self.registry.match(instr)
         moved = None
-        if locator is not None and _defines_forward_semantics(locator):
+        pair = {}
+        if (isinstance(instr, AArch64Instruction) and instr.mnem in ("ldp", "ldnp", "ldpsw", "stp", "stnp")
+                and len(instr.operands) == 4):
+            # Read both sources against the pre-instruction state. In
+            # particular an LDP destination can also be the input base.
+            for op in instr.operands:
+                if instr.is_written(op.number):
+                    value = self._read(instr, instr.operand(op.number ^ 2), state, func_ea)
+                    pair[op.number] = sign_extend_value(value, 32, 64) if instr.mnem == "ldpsw" else value
+            for i, value in pair.items():
+                op = instr.operand(i)
+                if op.kind is OperandKind.REG:
+                    state.set_register(op.reg, value, op.dtype_size)
+        elif locator is not None and _defines_forward_semantics(locator):
             state = locator.apply_forward(instr, state)
             if not isinstance(state, AbstractState):
                 raise TypeError("expected AbstractState from forward locator")
@@ -402,7 +440,7 @@ class ForwardSymbolicEngine:
             if op.is_memory and instr.is_written(op.number):
                 # A read-modify-write (`add [ebp-8], eax`) leaves a function
                 # of the old contents behind, not the source operand.
-                stored = moved if instr.is_pure_definition_of(op.number) else None
+                stored = pair.get(op.number, moved) if instr.is_pure_definition_of(op.number) else None
                 self._store(instr, op, stored, state, func_ea)
         if instr.may_write_other_memory:
             # An implicit store can also hit a previously tracked stack
@@ -411,9 +449,12 @@ class ForwardSymbolicEngine:
                 state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
         if instr.enters_kernel:
             self._forget_exposed_cells(instr, state, func_ea, _FAR)
-        self._apply_stack_growth(instr, moved, state, func_ea)
+        if base is None:
+            self._apply_stack_growth(instr, moved, state, func_ea)
         for reg in instr.implicit_reg_writes:
             state.invalidate_register(reg, UnknownReason.UNSUPPORTED_INSTRUCTION)
+        if base is not None:
+            state.set_register(base, adjusted, 8)
         frame = self._frame_for(func_ea)
         self._forget_old_frame(instr, state, frame)
         self._forget_space(frame.positions.space_started_by(instr.ea), state)
@@ -481,8 +522,16 @@ class ForwardSymbolicEngine:
                 state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
             for cell in state.stack:
                 state.stack[cell] = unknown(UnknownReason.MUTATED_MEMORY_CONTENT)
-        for reg in self.port.call_clobbered_registers():
-            state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+        def charge():
+            if self._active_budget is not None:
+                self._active_budget["instr"] += 1
+                return self._active_budget["instr"] <= self.max_instructions
+            return True
+
+        writes = constant_leaf_writes(self.port, self.cache, instr, step=charge)
+        for reg in self.port.call_clobbered_registers() if writes is None else writes:
+            if reg != self.port.stack_pointer_reg():
+                state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
         for reg in instr.implicit_reg_writes:
             if reg != self.port.stack_pointer_reg():
                 state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
@@ -493,7 +542,8 @@ class ForwardSymbolicEngine:
         for reg, value in instr.call_results:
             state.set_register(reg, Concrete(value, ValueKind.POINTER))
         frame = self._frame_for(func_ea)
-        if frame.fp_reg in instr.implicit_reg_writes or any(reg == frame.fp_reg for reg, _ in instr.call_results):
+        if (frame.fp_reg in instr.implicit_reg_writes or any(reg == frame.fp_reg for reg, _ in instr.call_results)
+                or writes is not None and frame.fp_reg in writes):
             self._forget_space(FRAME, state)
         # The callee runs on the stack below this point, and may write to
         # any local it was given the address of.

@@ -13,6 +13,7 @@ from idanalysister.api.analysis import _by_address
 from idanalysister.api.batch import BatchTarget
 from idanalysister.api.builds import BuildComparison, BuildIdentity, SiteFingerprint, compare_builds
 from idanalysister.api.comparison import EngineComparison
+from idanalysister.api.memory_presets import decode_summary, encode_summary
 from idanalysister.api.reading import (
     MAX_FILE_BYTES, Report, _dict, _ea, _flag, _hex, _list, _number, _optional, _text, load_document, read_report,
 )
@@ -20,10 +21,12 @@ from idanalysister.api.reporting import _atomic_output
 from idanalysister.api.results import ArgumentResult, BatchReport, CallSiteResult, ExtractionReport
 from idanalysister.api.returns import ReturnStep, ReturnTrace
 from idanalysister.api.review import compare_site
+from idanalysister.api.review_tasks import ReviewCause, causes, positions
 from idanalysister.config.portable import check_architecture
 from idanalysister.conventions.templates import BUILTIN_TEMPLATES
 from idanalysister.core.evidence import ArgumentTrace, Candidate
 from idanalysister.core.values import Concrete, MemoryRef
+from idanalysister.memory.model import MemorySummary
 from idanalysister.typespec import AggregateValue
 
 SESSION_VERSION = 2
@@ -141,7 +144,8 @@ class SignaturePreset:
     def as_target(self) -> BatchTarget:
         from idanalysister.ui.models import types
 
-        return BatchTarget(self.func_ea, BUILTIN_TEMPLATES.get(self.abi), self.count, types(self.types, self.count))
+        return BatchTarget(self.func_ea, BUILTIN_TEMPLATES.get(self.abi), self.count,
+                           types(self.types, self.count) or None)
 
     def to_dict(self):
         return dict(func_ea=hex(self.func_ea), abi=self.abi, count=self.count, types=self.types,
@@ -173,6 +177,35 @@ class ReviewNote:
     def to_dict(self):
         return dict(key=_key_data(self.key), decision=self.decision, comment=self.comment,
                     tags=list(self.tags), snapshot=self.snapshot, transferred=self.transferred)
+
+
+def _read_note(n):
+    return ReviewNote(_read_key(n["key"]), n["decision"], n["comment"], tuple(_list(n["tags"], 128)),
+                      n["snapshot"], n["transferred"])
+
+
+@dataclass(frozen=True, slots=True)
+class NoteRevision:
+    """Append-only audit entry. Undo events identify the exact withdrawn note."""
+
+    action: str
+    note: ReviewNote
+    source: tuple[str, str | None, Position, int] | None = None
+
+    def to_dict(self):
+        source = None
+        if self.source:
+            db, build, key, snapshot = self.source
+            source = [db, build, _key_data(key), snapshot]
+        return dict(action=self.action, note=self.note.to_dict(), source=source)
+
+
+@dataclass(frozen=True, slots=True)
+class NoteTransfer:
+    source: ReviewNote
+    destination: Position
+    status: str
+    existing: ReviewNote | None
 
 
 @dataclass(frozen=True)
@@ -218,6 +251,8 @@ class ReviewSnapshot:
             if mode not in ("call", "function", "batch"):
                 raise ValueError("invalid saved request")
             _address(ea)
+            if data.get("analysis", "balanced") not in ("balanced", "strict", "exploratory"):
+                raise ValueError("invalid analysis policy")
             object.__setattr__(self, "request", (mode, ea, MappingProxyType(_options(data))))
         object.__setattr__(self, "filters", MappingProxyType(_options(self.filters)))
         if self.build is not None and type(self.build) is not BuildIdentity:
@@ -263,7 +298,11 @@ class ReviewSession:
         self.architecture = architecture
         self._frames: list[ReviewSnapshot] = []
         self._notes: dict[Position, ReviewNote] = {}
+        self._note_history: list[NoteRevision] = []
+        self._undo: list[tuple[ReviewNote, ReviewNote | None]] = []
         self._presets: dict[int, SignaturePreset] = {}
+        self._prior_presets: list[tuple[int, SignaturePreset | None]] = []
+        self._summaries: dict[int, MemorySummary] = {}
         self._cursor = -1
         self._readonly = False
         self._live_revision = None
@@ -289,6 +328,28 @@ class ReviewSession:
     @property
     def notes(self) -> tuple[ReviewNote, ...]:
         return tuple(self._notes.values())
+
+    @property
+    def note_history(self) -> tuple[NoteRevision, ...]:
+        return tuple(self._note_history)
+
+    def queue(self, *, status: str | None = None, tag: str | None = None,
+              report: Report | None = None) -> tuple[Position, ...]:
+        """Current tasks in priority order. Completed decisions leave the default queue."""
+        return positions(self, self.current.selection if report is None else report, status, tag)
+
+    def causes(self, *, report: Report | None = None) -> tuple[ReviewCause, ...]:
+        """One task may contribute to several groups, such as a limit and a helper."""
+        return causes(self, self.current.selection if report is None else report)
+
+    def next_pending(self, after: Position | None = None, *, tag: str | None = None,
+                     report: Report | None = None) -> Position | None:
+        keys = self.queue(tag=tag, report=report)
+        if after is not None:
+            self.current.check(after)
+            if after in keys:
+                return keys[(keys.index(after) + 1) % len(keys)]
+        return keys[0] if keys else None
 
     @property
     def presets(self) -> tuple[SignaturePreset, ...]:
@@ -375,8 +436,43 @@ class ReviewSession:
         key = (func_ea, call_ea, arg_index)
         self.current.check(key)
         note = ReviewNote(key, decision, comment, tags, self._cursor)
-        self._notes[key] = note
+        self._apply_note(NoteRevision("annotate", note))
         return note
+
+    def _apply_note(self, event: NoteRevision):
+        note = event.note
+        self._frames[note.snapshot].check(note.key)
+        if event.action == "undo":
+            if not self._undo or self._undo[-1][0] != note or event.source is not None:
+                raise ValueError("inconsistent note undo")
+            _, previous = self._undo.pop()
+            if previous is None:
+                del self._notes[note.key]
+            else:
+                self._notes[note.key] = previous
+        elif event.action in ("annotate", "transfer"):
+            if ((event.action == "transfer") != note.transferred or
+                    (event.source is not None and not note.transferred)
+                    or (event.action == "transfer" and note.key in self._notes)):
+                raise ValueError("invalid note origin")
+            if event.source is not None:
+                db, build, key, _ = event.source
+                if (not db.strip() or len(db) > 1024 or key[2] != note.key[2]
+                        or build is not None and (not build.strip() or len(build) > 1024)):
+                    raise ValueError("inconsistent transfer origin")
+            self._undo.append((note, self._notes.get(note.key)))
+            self._notes[note.key] = note
+        else:
+            raise ValueError("unknown note event")
+        self._note_history.append(event)
+
+    def undo_note(self) -> bool:
+        """Withdraw the last decision without removing its evidence or edit history."""
+        self._writable()
+        if not self._undo:
+            return False
+        self._apply_note(NoteRevision("undo", self._undo[-1][0]))
+        return True
 
     def note(self, func_ea: int, call_ea: int, arg_index: int | None = None) -> ReviewNote | None:
         return self._notes.get((func_ea, call_ea, arg_index))
@@ -416,21 +512,49 @@ class ReviewSession:
         if type(preset) is not SignaturePreset:
             raise TypeError("expected a signature preset")
         check_architecture(self.architecture, preset.abi)
+        self._prior_presets.append((preset.func_ea, self._presets.get(preset.func_ea)))
         self._presets[preset.func_ea] = preset
+
+    def undo_preset(self) -> bool:
+        self._writable()
+        if not self._prior_presets:
+            return False
+        ea, previous = self._prior_presets.pop()
+        if previous is None:
+            del self._presets[ea]
+        else:
+            self._presets[ea] = previous
+        return True
+
+    @property
+    def memory_presets(self) -> Mapping[int, MemorySummary]:
+        return MappingProxyType(self._summaries.copy())
+
+    def set_memory_preset(self, func_ea: int, summary: MemorySummary | None) -> None:
+        """Only an explicit query option applies these declarations to memory replay."""
+        self._writable()
+        _address(func_ea)
+        if summary is None:
+            self._summaries.pop(func_ea, None)
+        else:
+            encode_summary(summary, self.architecture)
+            self._summaries[func_ea] = summary
 
     def targets(self, targets, **defaults) -> tuple[BatchTarget, ...]:
         """Explicit per-target presets take precedence over shared values."""
         return tuple(self._presets[t].as_target() if t in self._presets else BatchTarget(_address(t), **defaults)
                      for t in targets)
 
-    def transfer_notes(self, previous: ReviewSession, mapping: dict[SiteKey, SiteKey]) -> int:
-        """Copy notes only for accepted one-to-one matches. Never override an existing decision."""
-        self._writable()
+    def preview_transfer(self, previous: ReviewSession, mapping: dict[SiteKey, SiteKey]) -> tuple[NoteTransfer, ...]:
+        """Show both decisions before a transfer, including missing argument positions."""
         if self.architecture != previous.architecture and "unknown" not in (self.architecture, previous.architecture):
             raise ValueError("incompatible architectures")
         if len(set(mapping.values())) != len(mapping):
             raise ValueError("ambiguous mapping")
-        pending = {}
+        pending = []
+        for source, dest in mapping.items():
+            previous.current.check((*source, None))
+            self.current.check((*dest, None))
         for note in previous.notes:
             source = note.key[:2]
             if source not in mapping or source not in previous.current.sites:
@@ -441,19 +565,44 @@ class ReviewSession:
                 continue
             dest = mapping[source]
             new = (*dest, note.key[2])
-            self.current.check(new)
-            if new in self._notes:
-                raise ValueError("existing review would be overwritten")
-            pending[new] = replace(note, key=new, snapshot=self.cursor, transferred=True)
-        self._notes.update(pending)
-        return len(pending)
+            existing = self._notes.get(new)
+            status = "conflict" if existing else "ready"
+            if new[2] is not None and self.current.sites[dest].argument(new[2]) is None:
+                status = "uncovered"
+            pending.append(NoteTransfer(note, new, status, existing))
+        return tuple(pending)
+
+    def transfer_notes(self, previous: ReviewSession, mapping: dict[SiteKey, SiteKey]) -> int:
+        """Copy notes only for accepted one-to-one matches. Never override an existing decision."""
+        self._writable()
+        rows = self.preview_transfer(previous, mapping)
+        if any(row.status == "conflict" for row in rows):
+            raise ValueError("existing review would be overwritten")
+        if any(row.status == "uncovered" for row in rows):
+            raise ValueError("destination does not cover every reviewed position")
+        for row in rows:
+            note = row.source
+            build = previous._frames[note.snapshot].build
+            origin = (previous.database_id, build.build_id if build else None, note.key, note.snapshot)
+            copied = replace(note, key=row.destination, snapshot=self.cursor, transferred=True)
+            self._apply_note(NoteRevision("transfer", copied, origin))
+        return len(rows)
 
     def to_dict(self) -> dict:
         if not self._frames:
             raise ValueError("no report to save")
-        return dict(type="ReviewSession", schema_version=SESSION_VERSION, database_id=self.database_id,
+        data = dict(type="ReviewSession", schema_version=SESSION_VERSION, database_id=self.database_id,
                     architecture=self.architecture, cursor=self.cursor, history=[f.to_dict() for f in self._frames],
                     notes=[n.to_dict() for n in self.notes], presets=[p.to_dict() for p in self.presets])
+        if len(self._note_history) != len(self._notes) or any(n.source for n in self._note_history):
+            data["note_history"] = [event.to_dict() for event in self._note_history]
+        if len(self._prior_presets) > len(self._presets):
+            data["preset_history"] = [[hex(ea), prior.to_dict() if prior else None]
+                                      for ea, prior in self._prior_presets]
+        if self._summaries:
+            data["memory_presets"] = [[hex(ea), encode_summary(summary, self.architecture)]
+                                      for ea, summary in self._summaries.items()]
+        return data
 
     def save(self, path: str | Path) -> None:
         self._writable()
@@ -466,7 +615,13 @@ class ReviewSession:
     @classmethod
     def open(cls, path: str | Path, *, database_id: str | None = None,
              revision_id: str | None = None) -> Self:
-        data = load_document(path)
+        return cls.from_dict(load_document(path), database_id=database_id, revision_id=revision_id)
+
+    @classmethod
+    def from_dict(cls, data: dict, *, database_id: str | None = None,
+                  revision_id: str | None = None) -> Self:
+        """Validate in memory with the same revision checks as a file-based session."""
+        _dict(data)
         if data.get("type") != "ReviewSession" or type(data.get("schema_version")) is not int or (
             data["schema_version"] != SESSION_VERSION
         ):
@@ -493,18 +648,54 @@ class ReviewSession:
                                           _revision(entry.get("revision_id")))
                 session._frames.append(snapshot)
             session.visit(data["cursor"])
+            # Validate declarations on the selected frame before applying caller-supplied access limits.
+            session._live_revision = session.current.revision_id
             for n in _list(data["notes"]):
-                note = ReviewNote(_read_key(n["key"]), n["decision"], n["comment"], tuple(_list(n["tags"], 128)),
-                                  n["snapshot"], n["transferred"])
+                note = _read_note(n)
                 if note.key in session._notes:
                     raise ValueError("duplicate review note")
-                session._frames[note.snapshot].check(note.key)
-                session._notes[note.key] = note
+                session._apply_note(NoteRevision("transfer" if note.transferred else "annotate", note))
+            if "note_history" in data:
+                expected, session._notes = session._notes, {}
+                session._note_history.clear()
+                session._undo.clear()
+                for event in _list(data["note_history"]):
+                    origin = event["source"]
+                    if origin is not None:
+                        db, build, key, snapshot = _list(origin, 4)
+                        origin = (_text(db), _optional(_text, build), _read_key(key), _number(snapshot))
+                    session._apply_note(NoteRevision(_text(event["action"]), _read_note(event["note"]), origin))
+                if session._notes != expected:
+                    raise ValueError("note history does not reproduce active decisions")
             for p in _list(data["presets"]):
                 preset = SignaturePreset(_ea(p["func_ea"]), p["abi"], p["count"], p["types"], p.get("return_size"))
                 if preset.func_ea in session._presets:
                     raise ValueError("duplicate preset")
                 session.set_preset(preset)
+            if "preset_history" in data:
+                session._prior_presets.clear()
+                seen = set()
+                for row in _list(data["preset_history"]):
+                    key, p = _list(row, 2)
+                    ea = _ea(key)
+                    if ea not in session._presets or ((ea in seen) != (p is not None)):
+                        raise ValueError("invalid preset history")
+                    prior = None
+                    if p is not None:
+                        prior = SignaturePreset(_ea(p["func_ea"]), p["abi"], p["count"], p["types"], p.get("return_size"))
+                        if prior.func_ea != ea:
+                            raise ValueError("preset history target mismatch")
+                        check_architecture(session.architecture, prior.abi)
+                    seen.add(ea)
+                    session._prior_presets.append((ea, prior))
+                if seen != session._presets.keys():
+                    raise ValueError("incomplete preset history")
+            for row in _list(data.get("memory_presets", [])):
+                key, declaration = _list(row, 2)
+                ea = _ea(key)
+                if ea in session._summaries:
+                    raise ValueError("duplicate memory preset")
+                session.set_memory_preset(ea, decode_summary(declaration, session.architecture))
             session._readonly = database_id != session.database_id
             session._live_revision = _revision(revision_id)
             return session

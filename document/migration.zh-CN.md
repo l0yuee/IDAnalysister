@@ -1,6 +1,21 @@
-# 从 1.x 迁移至 2.0
+# 从 1.x 或 2.x 迁移至 3.0
 
 [English](migration.md) · [兼容性](compatibility.zh-CN.md) · [复核工作流](review.zh-CN.md)
+
+## 升级 2.0.1 的复核数据
+
+将新版安装到 IDAPython 使用的解释器，用 `python -m idanalysister --version` 核对环境，重启插件。先备份旧会话与配置。软件包 API 为 `(3, 0)`，调用报告、会话和配置的版本分别保持 1、2、2。新增的意见修改和预设历史字段可选，用旧版重新保存可能丢失这些新字段。
+
+```sh
+python -m idanalysister validate session.json
+python -m idanalysister project session.json -o project.json
+python -m idanalysister overview project.json
+python -m idanalysister html project.json --language zh-CN -o review.html
+```
+
+请选择新文件名。核实快照、备注数量、参数值、假设与范围后再使用副本。项目保留原会话身份，单独的调用报告缺少实时修订号，未指定身份时按离线导入处理。迁移无法推断缺失的历史或路径关联。如需回退，用原版本打开原文件。旧进度文件单独保留，升级后为新批次选择新的检查点路径。
+
+`load_evidence` 可以单独校验各类专项证据文件。脱敏摘要不能作为完整报告导入。权限检查、选择性交换及上限见[项目指南](project-v3.zh-CN.md)。
 
 ## 选择对应的读取方式
 

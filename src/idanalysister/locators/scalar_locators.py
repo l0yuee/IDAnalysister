@@ -10,7 +10,7 @@ from idanalysister.core.bitslice import computed, int_of, opaque
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.state import AbstractState
-from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import Concrete, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.locators._common import immediate_bits, read_operand, wrap_to_width
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
@@ -161,7 +161,46 @@ class ScalarRegLocator(Locator):
     def extract(self, instr: Instruction, dest_operand: int, ctx: ResolutionContext) -> LocatorOutcome:
         if dest_operand != 0:
             return LocatorOutcome.not_applicable()
-        return LocatorOutcome.resolved(self._fold(instr, lambda op: read_operand(op, ctx, instr.ea)))
+        def read(op):
+            value = read_operand(op, ctx, instr.ea)
+            if (instr.mnem == "and" and op.kind is OperandKind.REG
+                    and isinstance(value, Unknown) and value.reason is UnknownReason.UNSUPPORTED_INSTRUCTION
+                    and ctx.func_ea is not None):
+                # A standalone NOT stays an extension point. Interpret an
+                # adjacent NOT/AND pair only if both are in the same block.
+                ea = ctx.port.prev_head(instr.ea, max(0, instr.ea - 15))
+                prev = ctx.cache.get(ea) if ea is not None else None
+                if (prev and prev.mnem == "not" and prev.next_ea == instr.ea and not prev.is_repeated
+                        and len(prev.operands) == 1 and prev.operands[0].kind is OperandKind.REG
+                        and prev.operands[0].reg == op.reg and prev.operands[0].dtype_size == op.dtype_size
+                        and not prev.implicit_reg_writes and prev.is_written(0)
+                        and any(b.start_ea <= ea < instr.ea < b.end_ea
+                                for b in ctx.port.get_flowchart_blocks(ctx.func_ea))):
+                    prior = ctx.resolve_register(op.reg, ea, op.dtype_size)
+                    bits = int_of(prior)
+                    if type(bits) is int:
+                        return computed(wrap_to_width(~bits, op.dtype_size), ValueKind.INT, prior)
+                    return opaque(prior)
+            return value
+
+        result = self._fold(instr, read)
+        if (instr.mnem == "and" and ctx.choose and isinstance(result, Unknown)
+                and instr.operands[1].kind is OperandKind.IMMEDIATE):
+            dst, src = instr.operands
+            mask = immediate_bits(src, dst.dtype_size)
+            if mask > 0 and not mask & (mask - 1):
+                result = self._masked_bit(instr, ctx, mask, result)
+        return LocatorOutcome.resolved(result)
+
+    @staticmethod
+    def _masked_bit(instr: Instruction, ctx: ResolutionContext, mask: int, result: Unknown) -> ValueLattice:
+        """A one-bit projection can have two outcomes, even without a full input."""
+        if result.reason is UnknownReason.NO_DEFINITION_FOUND:
+            selected = ctx.choose("masked_bit", instr.ea, (0, 1))
+            if selected is not None:
+                return Concrete(mask * selected)
+            return unknown(UnknownReason.DIVERGENT_PATHS, f"one-bit mask at {instr.ea:#x}")
+        return result
 
     def apply_forward(self, instr: Instruction, state: AbstractState) -> AbstractState:
         if any(op.is_memory for op in instr.operands):

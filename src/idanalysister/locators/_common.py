@@ -9,8 +9,9 @@ local-write-shadowing search.
 
 from __future__ import annotations
 
-from idanalysister.core.aarch64_model import AArch64Instruction
-from idanalysister.core.bitslice import extend_argument, sign_extend_value
+from idanalysister.core.aarch64_model import AArch64Instruction, index_value
+from idanalysister.core.architecture import architecture_name
+from idanalysister.core.bitslice import dependent_on, extend_argument, int_of, sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.values import ArgumentValue, Concrete, ValueKind, ValueLattice, unknown
@@ -93,6 +94,14 @@ def unsupported_address_shape(op: Operand) -> ValueLattice | None:
 
 def load_memory_operand(op: Operand, ctx: ResolutionContext, before_ea: int) -> ValueLattice:
     """Resolve the value referenced by a memory operand of any shape."""
+    if (op.index_reg is not None and op.reg is not None and not op.address_size
+            and not op.segment_name and op.segment_reg is None and op.scale in (1, 2, 4, 8)
+            and architecture_name(ctx.port) == "aarch64"):
+        source = ctx.resolve_register(op.index_reg, before_ea, 8)
+        index = index_value(op, int_of(source))
+        if index is not None:
+            value = ctx.resolve_memory(op.reg, op.disp + index * op.scale, before_ea, op.dtype_size)
+            return dependent_on(value, source)
     rejected = unsupported_address_shape(op)
     if rejected is not None:
         return rejected

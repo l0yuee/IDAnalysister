@@ -304,7 +304,7 @@ def main(argv=None):
     parser.add_argument(
         "--fail-on-false-concrete", action="store_true", help="exit 1 for any incorrect constant"
     )
-    parser.add_argument("--suite", choices=("synthetic", "extended", "compiled", "holdout", "returns"),
+    parser.add_argument("--suite", choices=("synthetic", "extended", "compiled", "holdout", "returns", "layout", "warehouse"),
                         default="synthetic")
     parser.add_argument("--fail-on-extra-candidate", action="store_true", help="reject any incorrect candidate")
     parser.add_argument("--compiler", choices=("all", *COMPILERS), default="all")
@@ -313,8 +313,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.fail_on_regression and not args.baseline:
         parser.error("--fail-on-regression requires --baseline")
-    if args.suite not in ("compiled", "holdout", "returns") and (args.compiler, args.bits, args.profile) != ("all", "all", "all"):
-        parser.error("build options require --suite compiled, returns or holdout")
+    if args.suite in ("synthetic", "extended") and (args.compiler, args.bits, args.profile) != ("all", "all", "all"):
+        parser.error("build options require --suite compiled, returns, layout, warehouse or holdout")
     if Path(idanalysister.__file__).resolve().parent != (_ROOT / "src" / "idanalysister").resolve():
         parser.error("run python -m benchmarks.accuracy from this checkout")
     try:

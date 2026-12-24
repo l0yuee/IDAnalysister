@@ -162,7 +162,7 @@ def validate_entry_slots(
         return [None] * num_args
     if slots and len(slots) != num_args:
         raise ConventionError("expected one ordered slot per argument")
-    ranges = list(_reserved_ranges(slots, port, caller=caller))
+    ranges = [r for r in _reserved_ranges(slots, port, caller=caller) if entries[r[3]] is None]
     bias = stack_return_size(port)
     for index, entry in enumerate(entries):
         if entry is None:
@@ -242,7 +242,7 @@ class CallingConvention(ABC):
         translate = getattr(self, "_entry_stack_offset", None)
         bias = stack_return_size(port)
         for slot in slots:
-            if slot.floating or slot.kind is SlotKind.COMPOSITE:
+            if (slot.floating and (bias or slot.size not in (4, 8))) or slot.kind is SlotKind.COMPOSITE:
                 # Forward and interprocedural tracking only seed integer slots.
                 continue
             size = slot.size if slot.size is not None else word

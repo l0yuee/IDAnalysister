@@ -5,11 +5,17 @@ import hashlib
 import os
 from pathlib import Path
 
-from idanalysister import MemoryRequest, ReviewSession, SignaturePreset, redacted_preview
+from idanalysister import ReviewSession, SignaturePreset, redacted_preview
+from idanalysister.api.reading import load_document
 from idanalysister.core.architecture import architecture_name
-from idanalysister.ui import builds, models
+from idanalysister.project import ReviewProject
+from idanalysister.ui import builds, models, project_view
 
 COMMANDS = {
+    "Project overview": "project",
+    "Save review project…": "save_project",
+    "Next pending review": "next_pending",
+    "Analysis and review tools…": "tools",
     "Review decision…": "decision",
     "Show review notes": "notes",
     "Save target signature…": "preset",
@@ -24,6 +30,7 @@ COMMANDS = {
     "Preview redacted export": "share",
 }
 READ_ONLY = {"notes", "history", "back", "changed", "compare_previous", "share", "overview", "review", "inspect",
+             "project", "next_pending", "tools",
              "evidence", "branches", "filter", "unknowns", "conflicts", "clear", "statistics", "preview", "last"}
 
 
@@ -52,6 +59,7 @@ def start_report(app, report, request, revision):
     active = identity(app)
     if app.book is None or app.book.database_id != active:
         app.book = ReviewSession(active, architecture=architecture_name(app.extractor.port))
+        app.project = ReviewProject(app.book)
     app.book.record(report, request=request, revision_id=_revision_id(revision))
 
 
@@ -59,6 +67,10 @@ def remember(app, selected):
     if app.book and not app.book.readonly and selected:
         site, arg = selected
         position = site.func_ea, site.call_ea, arg.index if arg else None
+        # Project drill-down can inspect a call outside the filtered table.
+        # Preserve the parent selection when operating in that detail view.
+        if app.current is not app.report and not any(s is site for s in app.current.call_sites):
+            return
         app.book.select(app.current, filters=app.filters, position=position)
 
 
@@ -79,6 +91,8 @@ def _restore(app):
     app.report, app.request, app.filters = frame.report, frame.request, frame.filters.copy()
     app.names = {}
     app.restore_position = frame.position
+    if frame.request and app.extractor:
+        app.extractor.analysis_mode = frame.request[2].get("analysis", "balanced")
     app.show(frame.selection)
     if app.book and app.book.readonly:
         p.ui.info("Read-only snapshot. Database identity or revision differs. Navigation and reanalysis are disabled.")
@@ -91,14 +105,19 @@ def _read(app):
         app.extractor = p.ParamExtractor()
     ex = app.extractor
     revision = ex._sync_database()
-    path = p.ui.ask_file(False, "*.json", "Open a local review session (.json)")
+    path = p.ui.ask_file(False, "*.json", "Open a local review session or project (.json)")
     if not path or app.extractor is not ex:
         return
     app._require_current(revision)
-    book = ReviewSession.open(path, database_id=identity(app), revision_id=_revision_id(revision))
+    data = load_document(path)
+    access = dict(database_id=identity(app), revision_id=_revision_id(revision))
+    project = (ReviewProject.from_dict(data, **access) if data.get("type") == "ReviewProject"
+               else ReviewProject(ReviewSession.from_dict(data, **access)))
     app._require_current(revision)
-    app.revision, app.book = revision, book
+    app.revision, app.book, app.project = revision, project.session, project
     _restore(app)
+    if app.book is project.session and data.get("type") == "ReviewProject":
+        project_view.show(app)
 
 
 def _note_rows(book):
@@ -162,7 +181,9 @@ def handle(app, key, selected, source):
         app._require_current(revision)
         return True
 
-    if key == "capture_build":
+    if key in ("project", "save_project", "next_pending", "tools"):
+        project_view.command(app, key, selected, current)
+    elif key == "capture_build":
         builds.capture(app, current)
     elif key == "compare_build":
         builds.compare(app, current)
@@ -182,6 +203,8 @@ def handle(app, key, selected, source):
             p._check_destination(Path(path))
             book.save(path)
             p.ui.msg("IDAnalysister · Saved local review history.\n")
+            if app.project and app.project.overview()["attachments"]:
+                p.ui.msg("IDAnalysister · Use Save review project to include collected evidence attachments.\n")
     elif key == "share":
         preview = redacted_preview(app.current, session=book)
         rows = [models.Detail(None, "Columns", " · ".join(preview.columns))]
@@ -236,26 +259,15 @@ def handle(app, key, selected, source):
             count = models.number(data["count"]) if data["count"] else None
             width = None if data["width"] == "Auto" else models.number(data["width"])
             book.set_preset(SignaturePreset(site.func_ea, data["abi"], count, data["types"], width))
+            if project_view.PRESETS in app.tables:
+                app.tables[project_view.PRESETS].Close()
             p.ui.info("Target signature saved for the next batch.")
     elif key == "paths":
         site, _ = selected
+        project_view.apply_policy(app)
         paths = app.extractor.extract_paths(site.call_ea, site.func_ea, **_options(app, site))
         if current():
+            project_view.attach(app, paths, site)
             app._table(p._PATHS, list(models.joint_paths(paths)), revision, snapshot=paths)
-    elif key == "memory":
-        site, arg = selected
-        if arg is None:
-            raise ValueError("Select a pointer argument.")
-        data = dialogs.memory_range()
-        if not data or not current():
-            return
-        if bool(data["size"]) == bool(data["length"]):
-            raise ValueError("Specify exactly one byte count or length argument.")
-        if data["size"]:
-            request = MemoryRequest.argument(arg.index, models.number(data["size"]))
-        else:
-            request = MemoryRequest.argument(arg.index, length_from_arg=models.number(data["length"]),
-                                             element_size=models.number(data["element"]))
-        report = app.extractor.trace_memory(site.call_ea, request, func_ea=site.func_ea, **_options(app, site))
-        if current():
-            app._table(p._MEMORY, list(models.memory_history(report)), revision, snapshot=report)
+    elif key in ("memory", "changes", "joint"):
+        project_view.inspect(app, key, selected, current)

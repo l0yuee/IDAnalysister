@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import math
+from os import fstat
 from pathlib import Path
+from stat import S_ISREG
 
 from idanalysister.api.analysis import _key
 from idanalysister.api.assessment import EvidenceLevel
@@ -41,12 +43,17 @@ def _finite(value):
 def load_document(path: str | Path) -> dict:
     """Bound input before parsing. Accept UTF-8 JSON with or without BOM."""
     path = Path(path)
-    if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+    if not path.is_file():
         raise ValueError("expected a regular JSON file of at most 128 MiB")
     with path.open("rb") as stream:
-        raw = stream.read(MAX_FILE_BYTES + 1)
-    if len(raw) > MAX_FILE_BYTES:
-        raise ValueError("JSON file exceeds the size limit")
+        info = fstat(stream.fileno())
+        if not S_ISREG(info.st_mode) or not 0 <= info.st_size <= MAX_FILE_BYTES:
+            raise ValueError("expected a regular JSON file of at most 128 MiB")
+        # BufferedReader may allocate the entire requested size before reading.
+        # Bound this to the actual document, even for many tiny checkpoint parts.
+        raw = stream.read(info.st_size + 1)
+    if len(raw) != info.st_size:
+        raise ValueError("JSON document changed while reading")
     try:
         return _dict(json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_object, parse_constant=_finite,
                                 parse_float=_finite))

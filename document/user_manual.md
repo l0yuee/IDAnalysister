@@ -2,6 +2,8 @@
 
 # idanalysister — User Manual
 
+For 3.0 start with [project review](project-v3.md), [joint evidence](engine-v3.md), the [IDA workflow](workflow-v3.md) and [batch commands](automation-v3.md). The sections below retain the independent query workflows.
+
 This manual is organized around **what you're trying to do**, not the
 package's internal structure — jump to the section that matches your
 situation. A concise per-module reference follows for when you need to go

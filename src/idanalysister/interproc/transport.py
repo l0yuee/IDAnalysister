@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, SlotKind, split_size
-from idanalysister.core.architecture import architecture_name
+from idanalysister.core.architecture import architecture_name, stack_return_size
 from idanalysister.core.argument_slots import _register
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.ida_types import ArgPart
@@ -59,13 +59,13 @@ def _shape(port: IdaPort, slot: ArgSlot) -> _Shape:
             offset = slot.stack_push_position * word
         if type(offset) is not int or offset < 0:
             return ()
-        if slot.entry_stack_offset is not None and slot.entry_stack_offset != offset + word:
+        if slot.entry_stack_offset is not None and slot.entry_stack_offset != offset + stack_return_size(port):
             return ()
         parts = (ArgPart(0, slot.size, stack_offset=offset),)
     result = []
     for part in parts:
         if part.stack_offset is not None:
-            start = word + part.stack_offset
+            start = stack_return_size(port) + part.stack_offset
             if start + part.size > 1 << (word * 8):
                 return ()
             result.append((part.offset, -1, 8 * start, 8 * (start + part.size)))
@@ -80,7 +80,9 @@ def _shape(port: IdaPort, slot: ArgSlot) -> _Shape:
 
 def valid_specials(port: IdaPort, slots: list[ArgSlot], ranges: list[EntrySlot | None]) -> set[int]:
     """Unverified or aliased storage must never become a forwarding fact."""
-    if not any(special(s) for s in slots) or architecture_name(port) == "aarch64":
+    if not any(special(s) for s in slots):
+        return set()
+    if architecture_name(port) == "aarch64" and any(s.kind is SlotKind.COMPOSITE for s in slots):
         return set()
     indices = set()
     spans = []

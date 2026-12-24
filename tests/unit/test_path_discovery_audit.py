@@ -15,13 +15,19 @@ from .test_return_transport import function, transfer
 
 @pytest.mark.parametrize("word", [0xF8625820, 0xF862D820])
 def test_arm_extended_index_cannot_become_a_full_x_register(request, word):
+    from idanalysister.core.aarch64_model import index_value
+
     # With X1=0x8000 and X2=0x100000001 both W2 extensions select
     # 0x8008. A plain X2 << 3 would select 0x800008008, another slot.
     adapter = request.getfixturevalue("sdk")
     x0, x1 = _operand(1, adapter.mapping["x0"]), _operand(3, adapter.mapping["x1"])
-    assert adapter.decode("LDR", word, x0, x1) is None
+    decoded = adapter.decode("LDR", word, x0, x1).operand(1)
+    assert decoded.index_reg == adapter.mapping["x2"] and decoded.scale == 8
+    assert decoded.extension == ("uxtw" if word == 0xF8625820 else "sxtw")
+    assert 0x8000 + decoded.scale * index_value(decoded, 0x100000001) == 0x8008
     ordinary = decode_operand(x1, 1, adapter.mapping, 0xF8627820)
     assert ordinary.index_reg == adapter.mapping["x2"] and ordinary.scale == 8
+    assert 0x8000 + ordinary.scale * index_value(ordinary, 0x100000001) == 0x800008008
 
 
 @pytest.mark.parametrize("form", ["push", "stosd", "rep_stos", "bts", "btr", "btc", "maskmovdqu"])

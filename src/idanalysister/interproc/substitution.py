@@ -266,6 +266,24 @@ class _Substitution:
         return ReturnTrace(original, value, tuple(self.steps))
 
 
+def bound_return(
+    session: ExpressionSession, owner: int, call_ea: int, target: int,
+    bindings: tuple[ValueLattice, ...], widths: tuple[int, ...],
+) -> ReturnTrace:
+    """Evaluate a direct, pure invocation with the current replay's own bindings.
+
+    Reuse signature, edge, side-effect and depth checks. Building this tiny
+    call frame avoids consulting a merged summary of unrelated caller paths.
+    """
+    args = tuple(ValueRelation(arg, size) for arg, size in zip(bindings, widths, strict=True))
+    call = CallRelation(call_ea, target, args)
+    original = Symbolic(f"ret({call_ea:#x})")
+    caller = FunctionSummary(owner, (), (call,), ValueRelation(original, 0))
+    engine = _Substitution(session)
+    value = engine._call(_Frame(caller), call)
+    return ReturnTrace(original, value, tuple(engine.steps))
+
+
 def explain(extractor: ParamExtractor, call_ea: int, policy: ReturnPolicy) -> ReturnTrace:
     original = Symbolic(f"ret({call_ea:#x})")
     revision = extractor._sync_database()

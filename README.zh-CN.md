@@ -8,6 +8,27 @@
 [`document/user_manual.md`](document/user_manual.md)（英文）/
 [`document/user_manual.zh-CN.md`](document/user_manual.zh-CN.md)（中文）。
 
+## 3.0.0 · 复核整个项目
+
+现在可以沿同一条路径核对调用目标、实参、标量返回值和对象字节，把依据与判断一起保存，在没有 IDA 的环境里重新打开，并排查看独立意见。插件、Python 接口和本地命令行共用项目格式。
+
+| 入口 | 可以完成的工作 |
+|---|---|
+| [项目复核示例](document/project-v3.zh-CN.md) | 保存证据，交换同一快照的判断，比对构建，生成本地 HTML 复核页。 |
+| [分析引擎](document/engine-v3.zh-CN.md) | 核对联合路径、字段变化和有界循环，声明 AAPCS64 整数及浮点混合传参。 |
+| [IDA 工作流](document/workflow-v3.zh-CN.md) | 预览名称，归并未决原因，试用签名，恢复未完成的构建配对。 |
+| [命令与检查点](document/automation-v3.zh-CN.md) | 校验任务，在本地副本上批量分析，分块续跑，核查复用原因。 |
+
+安装后，在源码目录执行以下命令，选择一个尚不存在的输出目录。示例使用自建数据。完整档案与 HTML 含未脱敏证据。
+
+```sh
+python examples/project_offline.py review-v3
+python -m idanalysister validate review-v3/case.json
+python -m idanalysister overview review-v3/case.json
+```
+
+打开 `review-v3/review.zh-CN.html`。样例中只有 `(0x3000, 4)` 和 `(0x4000, 8)` 两组参数。两组都找到了，分支输入仍然未知。详见[评测方法](benchmarks/README.zh-CN.md)和[迁移说明](document/migration.zh-CN.md)。当前 API 为 `(3, 0)`，继续读取旧调用报告、第二版会话和配置。原有检查点需重算。
+
 ## 2.0.1 修复
 
 现有调用方式仍受支持。请参阅[与 2.0.0 的差异](document/migration.zh-CN.md#从-200-升级到-201)及 [2.0.1 审计与回归案例](document/audit-2.0.1.zh-CN.md)。更新后请重新生成批次检查点。
@@ -31,7 +52,7 @@
 | 1.7 | [跨构建比较与批次续跑](document/builds.zh-CN.md)，核实候选配对后再转入备注。 |
 | 2.0 | [分析 AAPCS64 整数参数](document/aarch64.zh-CN.md)，[迁移第一版数据](document/migration.zh-CN.md)。 |
 
-以上里程碑合并交付。当前 API 版本为 `(2, 0)`，保留第一版调用报告读取能力。复核会话和可移植配置各自采用第 2 版格式。
+以上里程碑在 2.0.0 中合并交付，当时 API 为 `(2, 0)`，调用报告为第 1 版，复核会话和可移植配置均为第 2 版。
 
 [2.0 实测与复现方法](benchmarks/README.zh-CN.md)中，原编译矩阵各位置候选均准确的调用从 46/72 提高至默认模式的 62/72，启用辅助函数签名和返回值替换后为 71/72。使用另一份源码的留出组为 68/72。这些数字只覆盖自建样例。
 

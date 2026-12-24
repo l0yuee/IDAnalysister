@@ -28,6 +28,7 @@ from idanalysister.core.ida_types import ArgLocation, ArgPart, FunctionPrototype
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.values import Unknown
 from idanalysister.core.x86_model import X86Instruction, X86Operand
+from idanalysister.errors import WrongThreadError
 from idanalysister.interproc.models import FunctionSpec
 from idanalysister.locators.base import is_builtin_locator
 from idanalysister.postproc.base import PostProcessorChain
@@ -119,7 +120,7 @@ def environment(ex: ParamExtractor, trace: bool, engine: str) -> str | None:
     if not all(is_builtin_locator(item) for item in locators):
         return None
     return signature((
-        __version__, "memory-origins-v1", architecture_name(ex.port), ex.port.pointer_size(), ex.port.default_convention(),
+        __version__, "v3-evidence-v1", architecture_name(ex.port), ex.port.pointer_size(), ex.port.default_convention(),
         ex.max_steps, ex.max_blocks, ex.max_arguments, ex.max_evidence, ex.max_candidates,
         ex.analysis_mode.value, trace, engine, ex._hexrays is not None, ex.return_policy,
         tuple(type(item).__name__ for item in locators), ex.registry.generation,
@@ -129,6 +130,8 @@ def environment(ex: ParamExtractor, trace: bool, engine: str) -> str | None:
 def plan_signature(ex: ParamExtractor, target: int, plan: _CallPlan) -> str | None:
     try:
         prototype = ex.port.get_prototype(target)
+    except WrongThreadError:
+        raise
     except Exception:
         return None
     return signature((target, plan.trace_origin, plan.num_args, plan.convention, plan.slots, plan.arg_types, prototype))

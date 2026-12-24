@@ -46,10 +46,12 @@ def _ask(title, note, fields, defaults):
 def settings(mode, defaults):
     fields = []
     if mode == "batch":
-        fields.append(("addresses", "Target addresses (hex, comma separated)", None))
-        fields.append(("progress", "Local checkpoint", ("Off", "Save", "Resume", "Resume and save as")))
+        fields.append(("addresses", "Targets (names or hex, comma separated)", None))
+        fields.append(("preview", "Target list", ("Run", "Preview only")))
+        fields.append(("progress", "Local checkpoint",
+                       ("Off", "Save", "Resume", "Resume and save as", "Periodic updates")))
     elif mode == "call":
-        fields.append(("target", "Target (hex, required for indirect calls)", None))
+        fields.append(("target", "Target (name or hex for indirect calls)", None))
     elif mode in ("track", "origin"):
         fields.append(("index", "Parameter index (zero based)", None))
     fields.extend(
@@ -69,11 +71,13 @@ def settings(mode, defaults):
         note += "\nConvention and count apply to the target at the cursor."
         note += "\nList outer call instruction addresses in order, nearest caller first."
     elif mode not in ("track", "summary"):
+        fields.append(("analysis", "Analysis policy", ("balanced", "strict", "exploratory")))
         note += "\nTypes by index, e.g. 0:buffer@1, 1:u32, 2:f64, 3:utf8, 4:named=Item."
         fields.append(("engine", "Engine mode", ("raw", "fallback", "compare")))
         fields.append(("returns", "Resolve scalar returns", ("Off", "On")))
         fields.append(("types", "Argument types", None))
         if mode == "batch":
+            note += "\nUse 0xFace for an address and name:Face for a hex-like name."
             note += "\nSave writes a private checkpoint when done or cancelled. Resume reads a local file."
     return _ask("Analysis settings", note, fields, defaults)
 
@@ -165,11 +169,75 @@ def annotation(previous):
     ], defaults)
 
 
-def memory_range():
-    return _ask("Inspect memory", "Read the selected pointer before the call. Choose bytes or a length argument.", [
+def memory_range(mode="memory"):
+    fields = [
         ("size", "Byte count", None), ("length", "Length argument index", None),
         ("element", "Element width in bytes", None),
-    ], {"size": "16", "element": "1"})
+        ("object", "Object type", ("Bytes", "u8", "u16", "u32", "u64", "Named")),
+        ("typename", "Named object (optional)", None),
+        ("contracts", "Saved memory summaries", ("Ignore", "Use declared effects")),
+    ]
+    if mode == "changes":
+        fields.append(("before", "Earlier instruction (hex)", None))
+    if mode != "joint":
+        fields.append(("timing", "Read selected call", ("Before", "After")))
+    return _ask("Inspect memory", "Choose fixed bytes or a length argument.", fields, {"size": "16", "element": "1"})
+
+
+def tools(options):
+    return _ask("Analysis and review tools", "Choose a task for this snapshot.", [
+        ("action", "Operation", tuple(options)),
+    ], {})
+
+
+def reviews():
+    return _ask("Review tasks", "Match the exact tag on one decision. Leave it blank to include all tags.", [
+        ("status", "Decision", ("Outstanding", "pending", "needs_review", "confirmed", "rejected", "all")),
+        ("tag", "Tag", None),
+    ], {})
+
+
+def periodic():
+    return _ask("Periodic checkpoint", "Select a trusted local index. Keep its adjacent .parts folder.\n"
+                "A matching index can resume and will be updated in place.", [
+        ("every", "Save every N calls", None),
+        ("chunk", "Calls per part", None),
+        ("strategy", "Reuse policy", ("reuse", "auto", "recompute")),
+    ], {"every": "256", "chunk": "128"})
+
+
+def trial(defaults):
+    return _ask("Try helper signature", "Compare two runs on this call. No preset or IDB edits.", [
+        ("helper", "Helper name or address", None),
+        ("abi", "Calling convention", ("Auto", *BUILTIN_TEMPLATES)),
+        ("count", "Argument count", None),
+        ("width", "Return size in bytes", ("Auto", "0", "1", "2", "4", "8")),
+    ], defaults)
+
+
+def memory_summary(defaults):
+    return _ask("Preview memory summary", "Only declare verified direct targets and all relevant effects.\n"
+                "For custom effects enter a JSON array, e.g. a write with kind, argument and size.", [
+        ("target", "Callee name or address", None),
+        ("abi", "Calling convention", ("Auto", *BUILTIN_TEMPLATES)),
+        ("summary", "Effect", ("memcpy", "memmove", "memset", "Custom effects", "Remove preset")),
+        ("effects", "Effects JSON", None),
+        ("count", "Custom argument count", None),
+        ("returns_arg", "Returns argument (optional)", None),
+        ("cleanup", "Stack cleanup bytes (optional)", None),
+    ], defaults)
+
+
+def pair(defaults, action):
+    labels = [("old_target", "Earlier target (hex)"), ("old_call", "Earlier call (hex)"),
+              ("new_target", "Current target (hex)"), ("new_call", "Current call (hex)")]
+    skip = {"add": "old_call", "remove": "new_call"}.get(action)
+    return _ask("Record a verified correspondence", "Use addresses from the two reports. All fields are hexadecimal.",
+                [(k, v, None) for k, v in labels if k != skip], defaults)
+
+
+def label(title):
+    return _ask(title, "Use a short local alias without personal details.", [("label", "Alias", None)], {})
 
 
 def signature(defaults):

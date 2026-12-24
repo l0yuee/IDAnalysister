@@ -127,7 +127,16 @@ def test_plugin_entry_and_native_form_compilation(database, monkeypatch):
     assert dialogs.memory_range() is None
     assert dialogs.changes() is None
     assert dialogs.build_settings({}) is None
-    assert len(opened) == 13
+    assert dialogs.periodic() is None
+    assert dialogs.reviews() is None
+    assert dialogs.tools({"Show notes": "notes"}) is None
+    assert dialogs.trial({}) is None
+    assert dialogs.memory_summary({}) is None
+    assert dialogs.pair({}, "manual") is None
+    assert dialogs.label("Reviewer alias") is None
+    assert dialogs.memory_range("changes") is None
+    assert dialogs.memory_range("joint") is None
+    assert len(opened) == 22
 
 
 def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
@@ -142,7 +151,7 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
     # without displaying dialogs or registering any persistent actions.
     monkeypatch.setattr(ida_kernwin.Form, "Execute", lambda form: 1)
     defaults = {"abi": "cdecl", "count": "2", "types": "0:int", "addresses": hex(target), "engine": "compare"}
-    defaults.update(progress="Save", returns="On")
+    defaults.update(progress="Save", returns="On", analysis="strict", preview="Preview only")
     assert dialogs.settings("batch", defaults) == defaults
     abi = {"abi": "cdecl", "count": "2"}
     origin = {**abi, "depth": "4", "chain": hex(caller)}
@@ -161,6 +170,7 @@ def test_real_chooser_rows_commands_and_form_defaults(database, monkeypatch):
         "conflicts", "unknowns", "clear", "statistics", "again", "export", "single", "export_one",
         "memory", "decision", "notes", "preset", "paths", "compare_previous", "changed", "back", "history",
         "save_session", "share", "capture_build", "compare_build",
+        "project", "save_project", "next_pending", "tools", "joint", "changes",
     }
     assert table.OnGetSize() == 2
     cells = table.OnGetLine(0)

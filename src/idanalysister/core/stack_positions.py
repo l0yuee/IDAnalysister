@@ -484,6 +484,17 @@ class StackPositions:
         implicit = set(instr.implicit_reg_writes)
         if implicit:
             updates = dict.fromkeys(implicit)
+            writeback = getattr(instr, "writeback", None)
+            if writeback is not None:
+                base = next((op.reg for op in instr.operands if op.is_memory), None)
+                if base == self.sp_reg:
+                    before, after = self._delta(instr.ea), self._delta_after(instr)
+                    if before is not None and after is not None:
+                        sp = _StackPointer(sp.space, sp.correction + writeback - (after - before))
+                elif base in state.registers:
+                    old = state.registers[base]
+                    if old and not old.is_anywhere:
+                        updates[base] = StackAddress(old.space, old.offset + writeback, old.exact)
             if implicit == {self.sp_reg, self.fp_reg}:
                 sp, updates[self.fp_reg] = self._step_frame_instruction(instr, state, recording)
                 moved = True

@@ -11,12 +11,14 @@ from dataclasses import replace
 from typing import Callable
 
 from idanalysister.adapters.ida_operand_decode import sign_extend, unsigned_of_width
-from idanalysister.core.aarch64_model import AArch64Instruction
+from idanalysister.core.aarch64_model import AArch64Instruction, IndexedOperand
 from idanalysister.core.ida_types import RegisterView
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 
 _BASES = tuple(f"x{index}" for index in range(31)) + ("xzr", "sp")
-_VOLATILE = tuple(f"x{i}" for i in range(19)) + ("x30",)
+_VOLATILE = tuple(f"x{i}" for i in range(19)) + ("x30",) + tuple(
+    f"d{i}" for i in range(32) if not 8 <= i < 16
+)
 _CALLS = frozenset({"bl", "blr", "call", "blraa", "blrab", "blraaz", "blrabz"})
 _BRANCHES = _CALLS | frozenset({
     "b", "br", "cbz", "cbnz", "tbz", "tbnz", "ret", "retaa", "retab", "braa", "brab", "braaz", "brabz",
@@ -51,6 +53,12 @@ def registers(lookup: Callable[[str], int | None] | None = None) -> dict[str, in
     for alias, name in (("fp", "x29"), ("lr", "x30"), ("xsp", "sp"), ("wsp", "sp")):
         if name in result:
             result[alias] = result[name]
+    for index in range(32):
+        for prefix in ("d", "s", "q", "v"):
+            name = f"{prefix}{index}"
+            number = lookup(name) if lookup else 640 + index
+            if type(number) is int and number >= 0:
+                result[name] = number
     return result
 
 
@@ -58,12 +66,22 @@ def register_size(mapping: dict[str, int], name: str) -> int | None:
     name = name.lower()
     if name not in mapping:
         return None
-    return 4 if name.startswith("w") else 8
+    if name[1:].isdigit() and name[0] in "vq":
+        return 16
+    return 4 if name.startswith("w") or (name.startswith("s") and name[1:].isdigit()) else 8
 
 
 def register_view(mapping: dict[str, int], reg: int, size: int) -> RegisterView | None:
     if reg not in mapping.values() or size not in (0, 1, 2, 4, 8):
         return None
+    for key, number in mapping.items():
+        if reg == number and key[0] in "sdqv" and key[1:].isdigit():
+            parent = mapping.get("d" + key[1:])
+            if parent is None or size not in (0, 4, 8):
+                return None
+            # Only the low 64 bits are modeled. A scalar S write clears
+            # the rest. Wider vector operations must invalidate this lane.
+            return RegisterView(parent, 0, (size or 8) * 8, 64, write_defines_parent=True)
     # Narrow views allow byte and halfword stores. A real W destination
     # defines its whole parent, including the zeroed high half.
     return RegisterView(reg, 0, (size or 8) * 8, 64, write_defines_parent=size in (0, 4, 8))
@@ -200,7 +218,9 @@ def normalize(
             mnem = "opaque_" + mnem
         else:
             mnem, operands, writes, reads, delta = shape
-    elif mnem in _ALU or mnem in _WIDE or mnem in _ADDRESSES or mnem == "mov":
+    elif mnem in _ALU or mnem in _WIDE or mnem in _ADDRESSES or mnem in ("mov", "fmov"):
+        if mnem == "fmov":
+            mnem = "mov"
         writes = tuple(op.number == 0 for op in operands)
         reads = tuple(op.number != 0 or mnem == "movk" for op in operands)
         operands = [op if op.number == 0 else _replace_zero(op, zero) for op in operands]
@@ -257,14 +277,13 @@ def decode_operand(op, number: int, mapping: dict[str, int], encoded: int | None
     if op.type == ida_ua.o_phrase:
         # Register-offset memory cannot be flattened into [base]. Only name
         # the encoded index when this really is a load/store register offset.
-        # Only option 011 (Xm, LSL) is represented by this operand model.
-        # UXTW, SXTW and SXTX must not silently become a full X-register read.
-        if encoded is None or encoded & 0x3F20EC00 != 0x38206800:
+        if encoded is None or encoded & 0x3B204C00 != 0x38204800:
             raise ValueError("unrecognized AArch64 memory phrase")
         index = (encoded >> 16) & 31
         index_reg = mapping["xzr" if index == 31 else f"x{index}"]
-        return Operand(
+        return IndexedOperand(
             OperandKind.MEM_PHRASE, number, reg=op.reg, index_reg=index_reg,
+            extension={2: "uxtw", 3: "lsl", 6: "sxtw", 7: "sxtx"}[(encoded >> 13) & 7],
             scale=1 << ((encoded >> 30) & 3) if encoded & (1 << 12) else 1, dtype_size=size,
         )
     return Operand(OperandKind.SPECIAL, number, dtype_size=size)
@@ -286,6 +305,10 @@ def _memory_opcode(
     store = mnemonic.startswith("st")
     register_width = operands[0].dtype_size
     family = encoded & 0x3F000000
+    if family in (0x3C000000, 0x3D000000) and size in (2, 3) and register_width == 1 << size:
+        # Scalar S/D transfers share the integer addressing modes. Q and
+        # sub-lane shapes cannot pass these opcode and width checks.
+        family -= 4 << 24
     if mnemonic in _PAIRS:
         if encoded & 0x3E000000 != 0x28000000 or store == bool(encoded & (1 << 22)):
             return None
@@ -356,6 +379,22 @@ def convert_instruction(insn, mapping: dict[str, int]) -> AArch64Instruction:
     if mnemonic == "b" and (encoded is None or encoded & 0xFC000000 != 0x14000000):
         # IDA can use the same canonical name for B and B.<condition>.
         mnemonic = "b.cond"
+    if mnemonic == "fmov" and len(operands) == 2:
+        if encoded is None:
+            mnemonic = "opaque_fmov"
+        elif encoded & 0xFFA01FE0 == 0x1E201000:
+            # Reserved and half precision encodings are excluded by the mask.
+            width = 8 if encoded & (1 << 22) else 4
+            fraction = 52 if width == 8 else 23
+            imm = (encoded >> 13) & 255
+            exponent = (1024 if width == 8 else 128) - (4 if imm & 64 else 0) + ((imm >> 4) & 3)
+            bits = ((imm >> 7) << (8 * width - 1)) | (exponent << fraction) | ((imm & 15) << (fraction - 4))
+            operands[1] = _immediate(1, bits, width)
+        elif (operands[1].kind is not OperandKind.REG or encoded & 0xFFFFFC00 not in
+              (0x1E204000, 0x1E604000, 0x1E260000, 0x1E270000, 0x9E660000, 0x9E670000)):
+            # High vector lanes, half precision and conversions are not
+            # interchangeable with the low scalar S/D register view.
+            mnemonic = "opaque_fmov"
     if mnemonic in _WIDE and encoded is not None and len(operands) >= 2:
         # The shift field may be hidden on the printed immediate.
         if encoded & 0x1F800000 == 0x12800000:

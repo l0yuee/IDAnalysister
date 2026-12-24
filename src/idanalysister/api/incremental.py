@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from os import PathLike
 from typing import TYPE_CHECKING
@@ -143,6 +144,7 @@ class IncrementalJob(BatchJob):
         self._old_scopes = {}
         self._reused = 0
         self._pending_reuse = False
+        self._reasons: Counter[str] = Counter()
         self._previous: Checkpoint | None = None
         self.reuse_status = "fresh"
         if checkpoint is not None:
@@ -191,12 +193,47 @@ class IncrementalJob(BatchJob):
     def analyzed_sites(self) -> int:
         return self._completed_sites - self._reused
 
+    @property
+    def reuse_reasons(self) -> dict[str, int]:
+        """One reason per completed site, never counting abandoned work."""
+        return dict(self._reasons)
+
     def _advance(self, request: BatchTarget) -> None:
         self._pending_reuse = False
         before = self._completed_sites
         super()._advance(request)
-        if self._pending_reuse and self._completed_sites > before:
-            self._reused += 1
+        if self._completed_sites > before:
+            self._reasons[self._reason] += 1
+            if self._pending_reuse:
+                self._reused += 1
+
+    def _lookup(self, key: SiteKey) -> CallSiteResult | None:
+        return self._cache.pop(key, None)
+
+    def _decision(self, key: SiteKey, old: CallSiteResult | None) -> str:
+        previous = self._previous
+        ea, ref = key
+        if previous is None:
+            return self.reuse_status
+        if old is None:
+            return "not_saved"
+        if self._plans[ea] is None or previous.plans.get(ea) != self._plans[ea]:
+            return "plan_changed"
+        if self._calls[key] is None or previous.calls.get(key) != self._calls[key]:
+            return "instruction_changed"
+        if previous.dependencies.get(key) != self._explicit.get(key):
+            return "dependencies_changed"
+        if self._old_scopes.get(ea) != self._query_scope:
+            return "scope_changed"
+        if old.caller_ea is None or old.caller_ea != self._extractor._caller(ref):
+            return "caller_changed"
+        if not unchanged_site(old, self._plan.num_args, old.caller_ea, self._engine_mode):
+            return "retry_failure"
+        if self._changes.ordered and _uses_local_types(self._plan.arg_types):
+            return "type_dependency"
+        if self._changes.affects(old, self._explicit.get(key)):
+            return "affected_or_incomplete"
+        return "reused"
 
     def _resolve_site(self, ref: int, ea: int, call: Instruction | None) -> CallSiteResult:
         key = ea, ref
@@ -204,17 +241,9 @@ class IncrementalJob(BatchJob):
         if ea not in self._plans:
             self._plans[ea] = plan_signature(ex, ea, self._plan)
         self._calls[key] = signature(call) if call is not None else None
-        previous, old = self._previous, self._cache.pop(key, None)
-        if (
-            previous is not None and old is not None
-            and self._plans[ea] is not None and previous.plans.get(ea) == self._plans[ea]
-            and self._calls[key] is not None and previous.calls.get(key) == self._calls[key]
-            and self._explicit.get(key) == previous.dependencies.get(key)
-            and self._old_scopes.get(ea) == self._query_scope
-            and unchanged_site(old, self._plan.num_args, ex._caller(ref), self._engine_mode)
-            and not (self._changes.ordered and _uses_local_types(self._plan.arg_types))
-            and not self._changes.affects(old, self._explicit.get(key))
-        ):
+        old = self._lookup(key)
+        self._reason = self._decision(key, old)
+        if self._reason == "reused":
             self._pending_reuse = True
             return old
         return super()._resolve_site(ref, ea, call)
@@ -227,14 +256,17 @@ class IncrementalJob(BatchJob):
                 return False
         return not self.done
 
-    def checkpoint(self) -> dict:
-        """Snapshot the completed prefix between steps, including a partial target."""
+    def _check_snapshot(self) -> None:
         if self._stepping:
             raise RuntimeError("cannot checkpoint an in-flight site")
         if (self._revision != self._extractor._sync_database() or self._settings_changed()
                 or self._types_revision is not None
                 and self._types_revision != self._extractor._guard.local_types_revision):
             raise RuntimeError("cannot checkpoint a stale batch")
+
+    def checkpoint(self) -> dict:
+        """Snapshot the completed prefix between steps, including a partial target."""
+        self._check_snapshot()
         reports = tuple(self._reports)
         if self._plan is not None:
             reports += (

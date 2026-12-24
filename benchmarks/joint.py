@@ -12,6 +12,10 @@ _HOLDOUT = {
 
 
 def oracle(suite):
+    if suite == "warehouse":
+        return {"shipping": ((21, 6, 480), (21, 12, 240)), "invoice": ((25, 32, 175), (25, 64, 175))}
+    if suite == "layout":
+        return {"grid": ((11, 64, 12), (11, 256, 3)), "packing": ((17, 2, 37), (17, 4, 37))}
     return _HOLDOUT if suite == "holdout" else _BASE
 
 

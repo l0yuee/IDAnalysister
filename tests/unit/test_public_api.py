@@ -1,4 +1,4 @@
-"""Frozen 2.0 interfaces alongside the unchanged 1.0 compatibility fixtures."""
+"""Freeze 3.0 and check the 1.0 and 2.0 public compatibility fixtures independently."""
 
 import csv
 import inspect
@@ -79,13 +79,19 @@ def test_public_names_signatures_defaults_and_enums():
 
 
 def test_public_api_v2_contract():
-    assert public_api() == json.loads((CONTRACTS / "api-v2.json").read_bytes())
+    actual = public_api()
+    for name, signature in json.loads((CONTRACTS / "api-v2.json").read_bytes()).items():
+        assert actual.get(name) == signature, name
+
+
+def test_public_api_v3_contract():
+    assert public_api() == json.loads((CONTRACTS / "api-v3.json").read_bytes())
 
 
 def test_release_metadata_and_offline_import():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
     assert api.__version__ == project["version"]
-    assert re.fullmatch(r"2\.\d+\.\d+", api.__version__)
+    assert re.fullmatch(r"3\.\d+\.\d+", api.__version__)
     assert api.API_VERSION == tuple(map(int, api.__version__.split(".")[:2]))
     assert api.REPORT_SCHEMA_VERSION == 1
     code = (

@@ -2,8 +2,8 @@
 
 Only a contradiction eliminates a route. A consistent set of necessary
 conditions does not establish feasibility. Register identities survive
-copies and masks, and a write creates a new identity. Memory reads use
-independent symbols even when their printed operands look identical.
+copies and masks, and a write creates a new identity. Stack reads share
+an identity only while their base and every overlapping byte are stable.
 """
 
 from __future__ import annotations
@@ -137,6 +137,52 @@ class _Conditions:
         self.flag_ea: int | None = None
         self.flag_id = 0
         self.flags: dict[str, _Predicate] = {}
+        self.sp = port.stack_pointer_reg()
+        self.fp = port.frame_pointer_reg()
+        self.frame = False
+        self.cells: dict[tuple[int, int, int], _Word] = {}
+
+    def _stack_key(self, op: Operand) -> tuple[int, int, int] | None:
+        if (self.arm or op.kind not in (OperandKind.MEM_DISPL, OperandKind.MEM_PHRASE)
+                or op.reg is None or op.has_index or op.segment_reg is not None or op.segment_name
+                or not _width(op) or type(op.disp) is not int
+                or not (op.reg == self.sp or self.frame and op.reg == self.fp)):
+            return None
+        return op.reg, op.disp, _width(op)
+
+    def _memory_writes(self, instr: Instruction) -> None:
+        if self.arm:
+            return
+        if (instr.is_call or instr.enters_kernel or instr.is_repeated or instr.may_write_other_memory
+                or instr.mnem.startswith(("push", "pop", "enter", "leave", "int", "sys"))):
+            self.cells.clear()
+        changed = set(instr.implicit_reg_writes)
+        for op in instr.operands:
+            if not instr.is_written(op.number):
+                continue
+            if op.kind is OperandKind.REG:
+                view = self.port.register_view(op.reg, _width(op))
+                if view is None:
+                    self.cells.clear()
+                    self.frame = False
+                else:
+                    changed.add(view.parent)
+            elif op.is_memory:
+                key = self._stack_key(op)
+                if key is None:
+                    self.cells.clear()
+                else:
+                    base, start, width = key
+                    self.cells = {k: v for k, v in self.cells.items() if k[0] == base and (
+                        k[1] + k[2] <= start or start + width <= k[1])}
+        if self.sp in changed or self.fp in changed:
+            self.cells.clear()
+        if self.fp in changed:
+            dst, src = instr.operand(0), instr.operand(1)
+            self.frame = bool(dst and dst.reg == self.fp and dst.dtype_size == self.port.pointer_size()
+                              and src and src.reg == self.sp and not src.has_index and (
+                                  instr.mnem == "mov" and src.kind is OperandKind.REG
+                                  or instr.mnem == "lea" and src.is_memory))
 
     def fixed_register(self, reg: int, size: int) -> int | None:
         """Only an equality covering every queried bit can supply an entry value."""
@@ -163,10 +209,18 @@ class _Conditions:
             if view and view.bit_size == width * 8 and not view.bit_offset and view.parent_bit_size <= 64:
                 word = self.registers.get(view.parent, _Word(f"r{view.parent}.{self.generation}", _mask(8)))
                 return word.masked(_mask(width))
-        # Use a fresh identity for each read, including unknown aliases.
+        key = self._stack_key(op)
+        if key is not None:
+            if key not in self.cells:
+                if len(self.cells) >= 256:
+                    self.cells.clear()
+                self.cells[key] = _Word(f"stack.{op.number}.{self.sequence}", _mask(width))
+            return self.cells[key]
+        # Use a fresh identity for every other memory read.
         return _Word(f"operand{op.number}.{self.sequence}", _mask(width or 8))
 
     def _write(self, instr: Instruction, result: _Word | None) -> None:
+        self._memory_writes(instr)
         if instr.is_call:
             # An unknown callee may alter inputs to a later comparison.
             self.registers.clear()
@@ -311,6 +365,10 @@ class _Conditions:
                         and 0 <= index.imm_value < source.dtype_size * 8
                     ):
                         predicate = _Predicate(value.masked(1 << index.imm_value), 0)
+        elif not self.arm and kind == "masked_bit" and instr.mnem == "and":
+            dst, src = instr.operands
+            word = self._read(dst).masked(immediate_bits(src, dst.dtype_size))
+            predicate, producer, positive = _Predicate(word, 0), instr.ea, False
         elif not self.arm and code is not None:
             canonical, positive = code
             predicate, producer = self._flag(canonical), self.flag_ea

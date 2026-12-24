@@ -1,5 +1,15 @@
 # idanalysister — Architecture
 
+## Project boundaries in 3.0
+
+`joint.inspect_call` uses one route and the choices that selected its target throughout replay. A path identifier is local to that query. The return trace, object observation and argument slots share a bounded context. Publication distinguishes structural coverage, condition verification and evidence completeness. The existing independent query APIs remain available.
+
+`documents` validates stored results as data. It never dispatches extension factories. `project.ReviewProject` binds each record to a session snapshot and checks target, site and argument identity. An archive contains one active history, optional read-only comparison histories, collected evidence and a separate inbox of peer decisions. An unrecognized build cannot grant permission to jump or rerun. File checksums detect accidental change and provide no authentication.
+
+The command line and native plugin call the same target preview and report queries. `api.automation` periodically publishes immutable progress parts using an atomic manifest. Call sites need a matching plan and dependency checks before reuse. When a part is missing, that part can be recomputed. Offline display never opens the original program.
+
+See [projects](project-v3.md), [engine](engine-v3.md), [workflow](workflow-v3.md) and [automation](automation-v3.md) for public contracts and limits. Historical sections below describe their underlying components.
+
 ## 1. Goal and constraints
 
 `idanalysister` extracts call-site arguments, tracks their use inside a

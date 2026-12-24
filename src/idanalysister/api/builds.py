@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Mapping
@@ -11,6 +12,7 @@ from os import PathLike
 from idanalysister.api.analysis import _by_address
 from idanalysister.api.checkpoints import SiteKey
 from idanalysister.api.fingerprints import SiteFingerprint, fingerprint_calls
+from idanalysister.api.reading import MAX_FILE_BYTES, _dict, _ea, _list, _number, load_document
 from idanalysister.api.relocation import BuildIdentity, Relocation
 from idanalysister.api.reporting import _atomic_output
 from idanalysister.api.results import BatchReport, CallSiteResult, ExtractionReport
@@ -73,6 +75,7 @@ class _Decision:
     after: SiteKey
     prior: BuildMatch | None = None
     was_rejected: bool = False
+    was_deferred: bool = False
 
 
 class BuildComparison:
@@ -99,12 +102,16 @@ class BuildComparison:
         self._reverse: dict[SiteKey, SiteKey] = {}
         self._suggested: dict[tuple[SiteKey, SiteKey], BuildMatch] = {}
         self._rejected: set[tuple[SiteKey, SiteKey]] = set()
+        self._deferred: set[tuple[SiteKey, SiteKey]] = set()
         self._removed: dict[SiteKey, int] = {}
         self._added: dict[SiteKey, int] = {}
         self._history: list[_Decision] = []
         self._truncated: set[SiteKey] = set()
         old = _features(before_fingerprints, self._before)
         new = _features(after_fingerprints, self._after)
+        self._reports = (before, after)
+        self._hints = (old, new)
+        self._limit = max_candidates
         if before_build.same_image(after_build):
             for key in self._before:
                 projected = before_build.project_site(key, after_build)
@@ -157,12 +164,50 @@ class BuildComparison:
 
     @property
     def candidates(self) -> tuple[BuildMatch, ...]:
+        """Active suggestions. Postponed rows remain separately reviewable."""
+        return tuple(m for m in self._pending() if (m.before, m.after) not in self._deferred)
+
+    def _pending(self):
         return tuple(
             match for pair, match in self._suggested.items()
             if pair not in self._rejected and match.before not in self._accepted
             and match.after not in self._reverse and match.before not in self._removed
             and match.after not in self._added
         )
+
+    @property
+    def deferred(self) -> tuple[BuildMatch, ...]:
+        return tuple(m for m in self._pending() if (m.before, m.after) in self._deferred)
+
+    def defer(self, before: SiteKey, after: SiteKey) -> None:
+        """Postpone a suggestion without promoting a different one to an automatic match."""
+        pair = _site(before, self._before), _site(after, self._after)
+        if (pair not in self._suggested or pair in self._deferred or pair in self._rejected
+                or before in self._accepted or after in self._reverse
+                or before in self._removed or after in self._added):
+            raise ValueError("no active suggestion to defer")
+        self._history.append(_Decision("defer", before, after))
+        self._deferred.add(pair)
+
+    def explain(self, before: SiteKey, after: SiteKey) -> dict[str, tuple[str, ...]]:
+        """Distinguish agreement, disagreement and no evidence for any two observed calls."""
+        old = self._hints[0].get(_site(before, self._before), SiteFingerprint())._pieces()
+        new = self._hints[1].get(_site(after, self._after), SiteFingerprint())._pieces()
+        groups = dict(support=[], oppose=[], missing=[])
+        for feature in ("target", "caller", "context", "structure"):
+            if feature not in old or feature not in new:
+                groups["missing"].append(feature)
+            elif old[feature] == new[feature]:
+                groups["support"].append(feature)
+            else:
+                groups["oppose"].append(feature)
+        return {k: tuple(v) for k, v in groups.items()}
+
+    @property
+    def context_changed(self) -> tuple[tuple[SiteKey, SiteKey], ...]:
+        """Changed local instruction shape or caller structure, not proof of a semantic change."""
+        return tuple((m.before, m.after) for m in self.matches if
+                     {"context", "structure"}.intersection(self.explain(m.before, m.after)["oppose"]))
 
     @property
     def rejected(self) -> tuple[tuple[SiteKey, SiteKey], ...]:
@@ -175,7 +220,7 @@ class BuildComparison:
 
     @property
     def ambiguous_before(self) -> tuple[SiteKey, ...]:
-        candidates = self.candidates
+        candidates = self._pending()
         left, right = Counter(m.before for m in candidates), Counter(m.after for m in candidates)
         return tuple(sorted(
             {m.before for m in candidates if left[m.before] > 1 or right[m.after] > 1}
@@ -191,8 +236,10 @@ class BuildComparison:
         pair = before, after
         proposed = self._suggested.get(pair)
         reasons = proposed.reasons if proposed else ()
-        self._history.append(_Decision("confirm", before, after, was_rejected=pair in self._rejected))
+        self._history.append(_Decision("confirm", before, after, was_rejected=pair in self._rejected,
+                                       was_deferred=pair in self._deferred))
         self._rejected.discard(pair)
+        self._deferred.discard(pair)
         self._assign(BuildMatch(before, after, "confirmed", reasons + ("analyst",)))
 
     def reject(self, before: SiteKey, after: SiteKey) -> None:
@@ -205,7 +252,8 @@ class BuildComparison:
                 or after in self._reverse and self._reverse[after] != before
                 or (prior and prior.after != after) or (not prior and pair not in self._suggested)):
             raise ValueError("no current association to reject")
-        self._history.append(_Decision("reject", before, after, prior))
+        self._history.append(_Decision("reject", before, after, prior, was_deferred=pair in self._deferred))
+        self._deferred.discard(pair)
         if prior:
             del self._accepted[before]
             del self._reverse[after]
@@ -241,7 +289,11 @@ class BuildComparison:
             return False
         decision = self._history.pop()
         before, after = decision.before, decision.after
-        if decision.action == "remove":
+        if decision.was_deferred:
+            self._deferred.add((before, after))
+        if decision.action == "defer":
+            self._deferred.remove((before, after))
+        elif decision.action == "remove":
             del self._removed[before]
         elif decision.action == "add":
             del self._added[after]
@@ -342,6 +394,54 @@ class BuildComparison:
                 missing += 1
         return dict(correct=correct, wrong=wrong, unmatched=missing, expected_absent=expected_absent)
 
+    def _input_digest(self) -> str:
+        digest = hashlib.sha256()
+        for report, image, hints in zip(self._reports, (self.before_build, self.after_build), self._hints):
+            document = [image.to_dict(), report.to_dict(),
+                        [[_address(k), hints[k].to_dict()] for k in sorted(hints)], self._limit]
+            digest.update(json.dumps(document, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                                     separators=(",", ":")).encode("utf-8"))
+        return digest.hexdigest()
+
+    def progress(self) -> dict:
+        """The private decision log is bound to these reports, fingerprints and candidate limit."""
+        return dict(type="BuildDecisions", schema_version=1, inputs=self._input_digest(),
+                    actions=[[d.action, _address(d.before), _address(d.after)] for d in self._history])
+
+    def save_progress(self, path: str | PathLike[str]) -> None:
+        payload = json.dumps(self.progress(), separators=(",", ":")) + "\n"
+        if len(payload.encode("utf-8")) > MAX_FILE_BYTES:
+            raise ValueError("decision log too large")
+        with _atomic_output(path) as stream:
+            stream.write(payload)
+
+    def restore_progress(self, data: dict | str | PathLike[str]) -> None:
+        """Validate the entire log on a new comparison; a malformed entry cannot partially change this one."""
+        doc = _dict(data if type(data) is dict else load_document(data), "BuildDecisions")
+        if _number(doc.get("schema_version")) != 1 or doc.get("inputs") != self._input_digest():
+            raise ValueError("decision log does not match the compared snapshots")
+        result = BuildComparison(*self._reports, before_build=self.before_build, after_build=self.after_build,
+                                 before_fingerprints=self._hints[0], after_fingerprints=self._hints[1],
+                                 max_candidates=self._limit)
+        for row in _list(doc.get("actions")):
+            action, old, new = _list(row, 3)
+            before, after = tuple(map(_ea, _list(old, 2))), tuple(map(_ea, _list(new, 2)))
+            if len(before) != 2 or len(after) != 2:
+                raise ValueError("invalid decision addresses")
+            if action == "confirm":
+                result.confirm(before, after)
+            elif action == "reject":
+                result.reject(before, after)
+            elif action == "defer":
+                result.defer(before, after)
+            elif action == "add" and before[1] == 0:
+                result.mark_added(after, before_target=before[0])
+            elif action == "remove" and after[1] == 0:
+                result.mark_removed(before, after_target=after[0])
+            else:
+                raise ValueError("unknown build decision")
+        self.__dict__.update(result.__dict__)
+
     def to_dict(self) -> dict:
         removed, old, missing_old = self._absence(True)
         added, new, missing_new = self._absence(False)
@@ -350,6 +450,8 @@ class BuildComparison:
             "before_build": self.before_build.to_dict(), "after_build": self.after_build.to_dict(),
             "matches": [match.to_dict() for match in self.matches],
             "candidates": [match.to_dict() for match in self.candidates],
+            "deferred": [match.to_dict() for match in self.deferred],
+            "context_changed": [[_address(a), _address(b)] for a, b in self.context_changed],
             "rejected": [[_address(a), _address(b)] for a, b in self.rejected],
             "manual_additions": [dict(site=_address(k), before_target=hex(v)) for k, v in sorted(self._added.items())],
             "manual_removals": [dict(site=_address(k), after_target=hex(v)) for k, v in sorted(self._removed.items())],

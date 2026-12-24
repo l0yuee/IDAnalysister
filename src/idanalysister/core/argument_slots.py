@@ -11,6 +11,7 @@ import struct
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, SlotKind, split_size
+from idanalysister.core.architecture import stack_return_size
 from idanalysister.core.bitslice import computed, int_of, opaque
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.ida_types import ArgPart
@@ -146,6 +147,9 @@ def resolve_special_slot(
     elif not slot.floating:
         return _invalid("expected a split or floating argument")
     elif slot.kind is SlotKind.REGISTER:
+        if (stack_return_size(port) == 0
+                and slot.reg not in {port.register_by_name(f"{bank}{i}") for i in range(8) for bank in ("s", "d")}):
+            return _invalid("unsupported AAPCS64 floating register")
         if _register(port, ArgPart(0, size, reg=slot.reg)) is None:
             return _invalid("unavailable floating register or unsupported width")
         value = resolver.resolve_register(slot.reg, call_ea, size)
@@ -158,7 +162,7 @@ def resolve_special_slot(
     elif slot.kind is SlotKind.STACK_OFFSET:
         if type(slot.stack_offset) is not int or slot.stack_offset < 0:
             return _invalid("invalid floating stack slot")
-        offset = slot.stack_offset + (word if is_tail_call else 0)
+        offset = slot.stack_offset + (stack_return_size(port) if is_tail_call else 0)
         if offset + size > 1 << (word * 8):
             return _invalid("floating stack slot out of range")
         value = resolver.resolve_argument_slot(offset, call_ea, size, allow_padding=False)

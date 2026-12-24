@@ -25,6 +25,20 @@ BITS = (32, 64)
 PROFILES = ("debug", "frame", "release")
 _SOURCE = Path(__file__).with_name("callers.c")
 _HOLDOUT = Path(__file__).with_name("holdout.c")
+_LAYOUT = Path(__file__).with_name("layout.c")
+_WAREHOUSE = Path(__file__).with_name("warehouse.c")
+_WAREHOUSE_TRUTH = {
+    "shipping": ((21,), (6, 12), (240, 480)),
+    "invoice": ((25,), (32, 64), (175,)),
+    "cartons": ((18,), (117,), (50,)),
+    "revision": ((126,), (85,), (3,)),
+}
+_LAYOUT_TRUTH = {
+    "grid": ((11,), (64, 256), (3, 12)),
+    "packing": ((17,), (2, 4), (37,)),
+    "rounded": ((47,), (48,), (7,)),
+    "sentinel": ((16,), (65534,), (0xfffffff9,)),
+}
 _HOLDOUT_TRUTH = {
     "dimensions": ((7,), (360, 640), (360, 640)),
     "select_format": ((9,), (8, 12), (24,)),
@@ -204,10 +218,22 @@ def _read_object(path: Path, bits: int, idapro, suite="compiled") -> tuple[dict,
                     specs[ea] = FunctionSpec(helper, count, 4)
                 with ParamExtractor(return_policy=ReturnPolicy(specs)) as refined:
                     return score_calls(refined, targets[0], convention, names, _TRUTH), "measured"
-            truth = _HOLDOUT_TRUTH if suite == "holdout" else _TRUTH
+            truth = _fixture(suite)[1]
             return score_calls(ex, targets[0], convention, names, truth), "measured"
     finally:
         idapro.close_database(False)
+
+
+def _fixture(suite):
+    if suite == "warehouse":
+        return _WAREHOUSE, _WAREHOUSE_TRUTH
+    if suite == "layout":
+        return _LAYOUT, _LAYOUT_TRUTH
+    if suite == "holdout":
+        return _HOLDOUT, _HOLDOUT_TRUTH
+    if suite in ("compiled", "returns"):
+        return _SOURCE, _TRUTH
+    raise ValueError("unknown compiled fixture")
 
 
 def _measure(build: Build, compiler: str | None, suite="compiled") -> tuple[dict, str]:
@@ -220,7 +246,7 @@ def _measure(build: Build, compiler: str | None, suite="compiled") -> tuple[dict
     # No paths from a baseline are used as commands, filenames or IDBs.
     # All compiler outputs and database sidecars live in this fresh directory.
     with TemporaryDirectory(prefix="idanalysister-accuracy-") as tmp:
-        shutil.copyfile(_HOLDOUT if suite == "holdout" else _SOURCE, Path(tmp) / "callers.c")
+        shutil.copyfile(_fixture(suite)[0], Path(tmp) / "callers.c")
         try:
             run = subprocess.run(
                 [compiler, *build.flags()],
@@ -285,11 +311,9 @@ def matrix(compiler="all", bits="all", profile="all", *, baseline=None, suite="c
 
     choices = product(select(compiler, COMPILERS), select(bits, BITS), select(profile, PROFILES))
     builds = [Build(*triple) for triple in choices]
-    if suite not in ("compiled", "holdout", "returns"):
-        raise ValueError("unknown compiled fixture")
+    fixture, answers = _fixture(suite)
     if baseline is not None and baseline.get("suite", "compiled") != suite:
         raise ValueError("incompatible fixture selection")
-    fixture, answers = (_HOLDOUT, _HOLDOUT_TRUTH) if suite == "holdout" else (_SOURCE, _TRUTH)
     source = hashlib.sha256(fixture.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     previous = _check_baseline(baseline, builds, source) if baseline is not None else {}
     truth = {f"{name}/{i}": values for name, args in answers.items() for i, values in enumerate(args)}

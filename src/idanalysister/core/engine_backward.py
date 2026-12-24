@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Callable
 
+from idanalysister.core.aarch64_model import AArch64Instruction, adjusted_base, index_value
 from idanalysister.core.architecture import architecture_name
 from idanalysister.core.bitslice import computed, dependent_on, int_of, origins_of, slice_value
 from idanalysister.core.cfg_model import CfgModel, build_cfg
@@ -45,7 +46,7 @@ from idanalysister.core.values import (
     ValueLattice,
     unknown,
 )
-from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
+from idanalysister.core.x86_model import LeafLimit, constant_leaf_writes, only_pushes_its_address, runs_part_of_own_function
 from idanalysister.locators.base import LocatorOutcome, LocatorRegistry, ResolutionContext
 from idanalysister.locators.scalar_locators import is_byte_set
 from idanalysister.errors import WrongThreadError
@@ -603,7 +604,8 @@ class BackwardResolver:
         instr = None if last is None else self.cache.get(last)
         if instr is None or not instr.is_call or only_pushes_its_address(instr):
             return None
-        if identity != self.port.return_value_reg() and all(identity != reg for reg, _ in instr.call_results):
+        if (identity != self.port.return_value_reg() and identity not in self.port.call_clobbered_registers()
+                and all(identity != reg for reg, _ in instr.call_results)):
             return None
         return self._stop(
             UnknownReason.INDIRECT_CONTROL_FLOW, instr.ea,
@@ -633,7 +635,18 @@ class BackwardResolver:
             if identity == self.port.return_value_reg():
                 returned = self._interpret_definition(instr, 0, func_ea)
                 return query.combine(slice_value(returned, query.low, width) if width else returned)
+            try:
+                writes = constant_leaf_writes(self.port, self.cache, instr, step=self._budget.step)
+            except LeafLimit:
+                return self._stop(UnknownReason.BUDGET_EXCEEDED, instr.ea, "constant leaf scan")
+            if writes is not None and identity in writes and identity != self.port.stack_pointer_reg():
+                return unknown(UnknownReason.NO_DEFINITION_FOUND,
+                               detail=f"the leaf called at {instr.ea:#x} writes the register")
             if identity in self.port.call_clobbered_registers():
+                if writes is not None and identity not in writes:
+                    if self._trace:
+                        self._trace.record("preserved_register", instr.ea, "constant leaf", address=instr.operand(0).addr)
+                    return None
                 return unknown(
                     UnknownReason.NO_DEFINITION_FOUND,
                     detail=f"caller-saved register is destroyed by the call at {instr.ea:#x}",
@@ -660,10 +673,11 @@ class BackwardResolver:
                 value = self._interpret_definition(instr, op.number, func_ea, lane)
                 value = slice_value(value, 0, write.bit_size)
                 return query.combine(slice_value(value, query.low - low, width))
-            # Scalar MOV and SETcc preserve all other lanes. Keep the
+            # Narrow integer writes preserve all other lanes. Keep the
             # newest definition of each bit until every bit is accounted for.
             if (
-                (instr.mnem == "mov" or is_byte_set(instr)) and op.number == 0 and not instr.is_repeated
+                (instr.mnem in ("mov", "and", "or", "xor") or is_byte_set(instr))
+                and op.number == 0 and not instr.is_repeated
                 and identity not in instr.implicit_reg_writes
                 and 0 <= query.low <= low < high <= query.high <= 64
                 and write.bit_size in (8, 16) and write.parent_bit_size <= 64
@@ -691,6 +705,20 @@ class BackwardResolver:
                 detail=f"{instr.mnem} at {instr.ea:#x} writes only bits [{low}, {high}) of the tracked register",
             )
         if identity in instr.implicit_reg_writes:
+            if (isinstance(instr, AArch64Instruction) and instr.writeback is not None
+                    and any(op.is_memory and op.reg == identity for op in instr.operands)):
+                key = (instr.ea, -1, None)
+                if key in self._in_progress or len(self._in_progress) >= _MAX_DEFINITION_DEPTH:
+                    return self._stop(UnknownReason.BUDGET_EXCEEDED, instr.ea, "writeback limit")
+                self._in_progress.add(key)
+                try:
+                    if self._trace:
+                        self._trace.record("definition", instr.ea, "base register writeback", width=8)
+                    old = self._resolve_register_impl(identity, instr.ea, 8)
+                    value = adjusted_base(old, instr.writeback)
+                    return query.combine(slice_value(value, query.low, width) if width else value)
+                finally:
+                    self._in_progress.discard(key)
             return unknown(
                 UnknownReason.UNSUPPORTED_INSTRUCTION,
                 detail=f"{instr.mnem} at {instr.ea:#x} changes the register as a side effect",
@@ -917,6 +945,13 @@ class BackwardResolver:
             op = replace(op, disp=op.disp + op.dtype_size)
         # A runtime index or a `rep` count: the write lands on *some* cells
         # starting from here.
+        if (isinstance(instr, AArch64Instruction) and op.index_reg is not None
+                and op.scale in (1, 2, 4, 8) and not op.address_size):
+            source = self._resolve_register_impl(op.index_reg, instr.ea, 8)
+            index = index_value(op, int_of(source))
+            if index is None or origins_of(source):
+                return self._possible_alias(instr)
+            op = replace(op, disp=op.disp + index * op.scale, index_reg=None)
         unbounded = op.has_index or instr.is_repeated
         width = op.dtype_size or self.port.pointer_size()
         if op.has_index and op.index_reg == query.base:
@@ -1237,6 +1272,7 @@ class BackwardResolver:
             op = instr.operand(dest_operand)
             self._trace.record(
                 "definition", instr.ea, f"{getattr(instr, 'native_mnem', instr.mnem)} operand {dest_operand}",
+                address=op.addr if instr.is_call and op and op.kind in (OperandKind.NEAR, OperandKind.FAR) else None,
                 width=op.dtype_size if op and op.dtype_size else None,
             )
         if key in self._interpreted:

@@ -6,6 +6,32 @@ Use Python 3.13+ from the checkout root. The commands import this checkout's
 `src` and the benchmark modules live outside the wheel. The default suites run
 offline with `FakeIdaPort`.
 
+## Version 3.0.0
+
+We measured the following self-built C cases on Windows x64, Python 3.13.9 and IDA 9.4. Each row covers four source cases across 18 combinations of GCC, Clang, MSVC, x86, x64 and optimization profile. The first two rows analyze identical sources with different settings. The 90 runs cover 72 distinct source/build pairs. Keep the denominators separate.
+
+| Recorded suite | Correct single answer | Exact alternative sets | All positions exact | Branch calls with exact tuples |
+|---|---:|---:|---:|---:|
+| [Default](baselines/v3/compiled.json) | 188/198 | 18/18 | 62/72 | 18/18 |
+| [Helper declarations and return substitution](baselines/v3/returns.json) | 198/198 | 18/18 | 72/72 | 18/18 |
+| [Earlier holdout](baselines/v3/holdout.json) | 162/162 | 54/54 | 72/72 | 36/36 |
+| [Repeated condition](baselines/v3/layout.json) | 162/162 | 54/54 | 72/72 | 36/36 |
+| [New validation source](baselines/v3/warehouse.json) | 160/162 | 54/54 | 70/72 | 36/36 |
+
+All five rows had zero incorrect concrete answers, unexpected integer candidates and unexpected tuples. The raw defaults retain ten symbolic inputs. With explicit helper declarations, `pass_call` on GCC x64 with frame pointers recovers the other arguments across a constant leaf. The MSVC `select_format` cases now recover both candidates. During development, `grid` in [layout.c](layout.c) exposed twelve extra tuples from repeated tests on the same stack input. This source is now a regression fixture. The separate [warehouse.c](warehouse.c) validation still has two unknown second arguments in `cartons` on MSVC debug builds, one per bitness. These outcomes remain in the denominator.
+
+Each row has 36, 36, 72, 72 or 72 unverified paths respectively. Exact agreement with the expected tuples does not imply proven runtime feasibility. The sources are small. No general accuracy claim follows from this matrix.
+
+```sh
+python -m benchmarks.accuracy --suite layout --baseline benchmarks/baselines/v3/layout.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite warehouse --baseline benchmarks/baselines/v3/warehouse.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.build_review
+python -m benchmarks.automation
+python -m pytest -q tests/unit/test_v3_measurements.py
+```
+
+For the other three rows change both suite name and file stem. Use the matching toolchain versions in the JSON files. Unit tests independently recount each saved observation without IDA. The compiled matching experiment uses two Clang 19.1.7 x86 objects from [build_review.c](build_review.c). The matcher offered 25 candidate pairs, including all four true pairs and 21 wrong ones, with zero automatic pairings. A reviewer simulated from independent caller identities confirmed four matches, marked one addition and one removal and verified undo. Similar code can make the candidate list expensive to review. See [checkpoint costs](../document/automation-v3.md) and the [unmeasured human study](../document/review_study.md).
+
 ## Version 2.0.0 results
 
 ### Integer arguments and correlated branches

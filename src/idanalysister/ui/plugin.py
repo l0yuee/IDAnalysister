@@ -17,7 +17,9 @@ import ida_name
 import ida_nalt
 
 from idanalysister import ExtractionReport, ParamExtractor, QueryScope, ReturnPolicy
-from idanalysister.ui import builds, dialogs, models, workbench
+from idanalysister.api.batch import BatchJob
+from idanalysister.api.targets import preview_targets
+from idanalysister.ui import builds, dialogs, models, project_view, workbench
 
 _ACTIONS = {
     "call": "Analyze this call…",
@@ -29,7 +31,7 @@ _ACTIONS = {
     "origin": "Trace argument origin…",
     "return": "Trace return value…",
     "last": "Show last results",
-    "open_session": "Open review session…",
+    "open_session": "Open review session or project…",
     "export": "Export call results…",
 }
 _RESULTS = "IDAnalysister · Arguments"
@@ -49,7 +51,8 @@ _SHARE = "IDAnalysister · Redacted preview"
 _DISCOVERY = "IDAnalysister · Calls from function"
 _BUILDS = "IDAnalysister · Build comparison"
 _JSON_TABLES = {_TRACKING: "tracking", _SUMMARY: "summary", _ORIGIN: "origin", _RETURN: "return",
-                _PATHS: "paths", _MEMORY: "memory", _DISCOVERY: "discovery", _BUILDS: "build comparison"}
+                _PATHS: "paths", _MEMORY: "memory", _DISCOVERY: "discovery", _BUILDS: "build comparison",
+                project_view.JOINT: "joint call", project_view.CHANGES: "memory comparison"}
 
 
 def _warning(exc):
@@ -111,6 +114,8 @@ class _Table(ui.Choose):
         self.owner = owner
         self._session = owner.session
         self.rows = rows
+        self.extra_commands = {self.AddCommand(caption): key
+                               for caption, key in project_view.ACTIONS.get(title, {}).items()}
         if title in _JSON_TABLES:
             self.json_command = self.AddCommand(f"Export {_JSON_TABLES[title]} JSON…")
         if title == _SHARE:
@@ -118,7 +123,8 @@ class _Table(ui.Choose):
         if title == _BUILDS:
             self.decisions = {self.AddCommand(caption): key for caption, key in builds.COMMANDS.items()}
         if title == _EMPTY:
-            commands = {"history", "back", "save_session", "share", "compare_previous", "notes"}
+            commands = {"history", "back", "save_session", "share", "compare_previous", "notes",
+                        "project", "save_project", "tools"}
             self.history_commands = {self.AddCommand(caption): key for caption, key in workbench.COMMANDS.items()
                                      if key in commands}
 
@@ -139,6 +145,9 @@ class _Table(ui.Choose):
             return (ui.Choose.NOTHING_CHANGED,)
         if self.owner.tables.get(self.title) is self and 0 <= n < len(self.rows):
             try:
+                if self.title in project_view.NAVIGABLE:
+                    self.owner.dispatch("project_action", 0, (self, "open", self.rows[n]))
+                    return (ui.Choose.NOTHING_CHANGED,)
                 if self.title in _CALL_TABLES and self.snapshot is not self.owner.current:
                     raise ValueError("Results changed. Reopen the current results.")
                 ea = self.address(n)
@@ -156,6 +165,9 @@ class _Table(ui.Choose):
         return [ui.Choose.ALL_CHANGED] + self.adjust_last_item(n)
 
     def OnCommand(self, n, cmd_id):
+        if self.owner.tables.get(self.title) is self and 0 <= n < len(self.rows) and cmd_id in self.extra_commands:
+            self.owner.dispatch("project_action", 0, (self, self.extra_commands[cmd_id], self.rows[n]))
+            return
         if (self.title == _EMPTY and self.owner.tables.get(self.title) is self
                 and 0 <= n < len(self.rows) and cmd_id in self.history_commands):
             self.owner.dispatch(self.history_commands[cmd_id], 0, source=self)
@@ -208,12 +220,16 @@ class _Results(_Table):
         if title != _OVERVIEW:
             commands["Evidence and alternatives"] = "evidence"
             commands["Inspect pointer memory…"] = "memory"
+            commands["Compare pointer memory…"] = "changes"
+            commands["Inspect joint call…"] = "joint"
             commands["Branch evidence"] = "branches"
             commands["Trace argument origin…"] = "row_origin"
         commands["Preview call comment"] = "preview"
         if title == _REVIEW:
             commands["Review decision…"] = "decision"
             commands["Show review notes"] = "notes"
+            commands["Next pending review"] = "next_pending"
+            commands["Analysis and review tools…"] = "tools"
         if title in (_RESULTS, _OVERVIEW):
             commands.update(workbench.COMMANDS)
             commands["Filter calls…"] = "filter"
@@ -311,7 +327,13 @@ class _BatchTimer:
                 ui.unregister_timer(self.timer)
             self.timer = None
             if not self.job.done:
-                self.job.cancel()
+                # User cancellation in tick() already saves a periodic checkpoint.
+                # Teardown can occur during a database close or after an I/O error.
+                # Abort the batch without asking the periodic writer to read the IDB.
+                if isinstance(self.job, BatchJob):
+                    BatchJob.cancel(self.job)
+                else:
+                    self.job.cancel()
         finally:
             if self.waiting:
                 self.waiting = False
@@ -369,6 +391,8 @@ class _BatchTimer:
                         return -1
                     if hasattr(self.job, "reused_sites"):
                         ui.msg(f"IDAnalysister · Reused {self.job.reused_sites} calls ({self.job.reuse_status}).\n")
+                        if reasons := getattr(self.job, "reuse_reasons", None):
+                            ui.msg("IDAnalysister · " + " · ".join(f"{k} {v}" for k, v in reasons.items()) + "\n")
                     self.owner.present(report, self.request, self.revision)
         except Exception as exc:
             if self.owner.task is self:
@@ -393,7 +417,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         self.actions = {}
         self.session = object()
         self.tables = {}
-        self.book = self.restore_position = self.revision = None
+        self.book = self.project = self.restore_position = self.revision = None
         self.unsaved_identity = uuid4().hex
         self.task = self.extractor = self.report = self.current = self.request = None
         self.busy = False
@@ -421,7 +445,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
         extractor, self.extractor = self.extractor, None
         tables, self.tables = self.tables, {}
         self.report = self.current = self.request = None
-        self.book = self.restore_position = self.revision = None
+        self.book = self.project = self.restore_position = self.revision = None
         self.unsaved_identity = uuid4().hex
         self.filters = {}
         self.names = {}
@@ -457,7 +481,11 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
                 if self.book and self.book.readonly and key not in workbench.READ_ONLY:
                     raise ValueError("Read-only history. This operation requires the original database.")
                 workbench.remember(self, selected)
-            if key == "open_session" or key in workbench.COMMANDS.values() or key in ("save_preview", "memory"):
+            if key == "project_action":
+                project_view.action(self, *selected)
+            elif key == "open_session" or key in workbench.COMMANDS.values() or key in (
+                "save_preview", "memory", "joint", "changes",
+            ):
                 workbench.handle(self, key, selected, source)
             elif key == "build_action":
                 builds.action(self, selected)
@@ -558,6 +586,10 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
                 specs = workbench.signatures(self, revision)
                 report = extractor.discover_calls(owner, analyze=bool(specs), signatures=specs)
                 self._require_current(revision)
+                if (self.book and not self.book.readonly and self.revision == revision
+                        and any(s.caller_ea == owner for s in self.book.current.sites.values())):
+                    project_view.attach(self, report, settings={"analyze": bool(specs),
+                                        "signatures": [preset.to_dict() for preset in self.book.presets]})
                 self._table(_DISCOVERY, list(models.discovered(report)), revision, snapshot=report)
                 return
         elif mode in ("origin", "return"):
@@ -571,6 +603,19 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             return
         if revision != extractor._sync_database():
             raise ValueError("Database changed while choosing options. Retry on the updated database.")
+        if mode == "batch":
+            preview = preview_targets(extractor, data["addresses"])
+            if data.get("preview") == "Preview only" or not preview.valid:
+                rows = [models.Detail(c.address, c.status, f"{c.token} · {', '.join(c.matches)}")
+                        for c in preview.choices]
+                self._table(project_view.TARGETS, rows, revision)
+                if not preview.valid:
+                    preview.require()
+                return
+            targets = preview.require()
+            for c in preview.choices:
+                if c.status == "duplicate":
+                    ui.msg(f"IDAnalysister · Skipping duplicate target {c.address:#x}.\n")
         options = dialogs.arguments(data)
         request = mode, ea, data
         if mode == "track":
@@ -600,17 +645,21 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             self._require_current(revision)
             self._table(title, list(models.origins(result)), revision, snapshot=result)
             return
-        options["arg_types"] = models.types(data["types"], options["num_args"])
+        options["arg_types"] = models.types(data["types"], options["num_args"]) or None
         options["engine_mode"] = data["engine"]
+        extractor.analysis_mode = data.get("analysis", "balanced")
         extractor.return_policy = (ReturnPolicy(workbench.signatures(self, revision))
                                    if data["returns"] == "On" else None)
         if mode == "call":
-            target = models.parse_address(data["target"]) if data["target"] else None
+            target = None
+            if data["target"]:
+                target = project_view.single_target(extractor, data["target"])
             report = extractor.extract_call_report(ea, target, trace=True, **options)
             self._require_current(revision)
             self.present(report, request, revision)
         else:
-            targets = (owner,) if mode == "function" else models.targets(data["addresses"])
+            if mode == "function":
+                targets = (owner,)
             if (mode == "batch" and self.book and self.book.presets and not self.book.readonly
                     and revision == self.revision):
                 engine = options.pop("engine_mode")
@@ -620,6 +669,25 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             destination = None
             if progress == "Off":
                 job = extractor.start_batch(targets, trace=True, **options)
+            elif progress == "Periodic updates":
+                from idanalysister.api.automation import CheckpointPolicy, resume_job
+
+                settings = dialogs.periodic()
+                if not settings or self.extractor is not extractor:
+                    return
+                path = ui.ask_file(True, "*.json", "Create or update a trusted checkpoint index (.json)")
+                if not path or self.extractor is not extractor:
+                    return
+                if source is not None and self.tables.get(source.title) is not source:
+                    return
+                self._require_current(revision)
+                if Path(path).suffix.lower() != ".json":
+                    raise ValueError("Choose a .json file.")
+                _check_destination(Path(path))
+                policy = CheckpointPolicy(path, every=models.number(settings["every"]),
+                                          chunk_size=models.number(settings["chunk"]), strategy=settings["strategy"])
+                job = resume_job(extractor, targets, trace=True, database_id=workbench.identity(self),
+                                 profile_id="ui-v3", policy=policy, **options)
             else:
                 checkpoint = None
                 if progress.startswith("Resume"):
@@ -658,7 +726,7 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
     def show(self, report, *, focus=_RESULTS):
         session = self.session
         if report is not self.current:
-            for title in (_INSPECT, _DETAILS, _PATHS, _MEMORY, _SHARE, _BUILDS, _EMPTY):
+            for title in (_INSPECT, _DETAILS, _PATHS, _MEMORY, _SHARE, _BUILDS, _EMPTY, *project_view.TRANSIENT):
                 if title in self.tables:
                     self.tables[title].Close()
                 if self.session is not session:
@@ -690,6 +758,8 @@ class AnalysisPlugin(ida_idaapi.plugin_t):
             ui.info(text)
 
     def refresh_review(self):
+        if project_view.PROJECT in self.tables:
+            project_view.show(self)
         if _OVERVIEW in self.tables:
             self._view(_OVERVIEW, models.OverviewRows(self.current, self.book), activate=False)
         if _REVIEW in self.tables:

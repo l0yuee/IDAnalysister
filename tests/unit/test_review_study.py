@@ -150,6 +150,21 @@ def test_invalid_trial_leaves_file_intact(tmp_path, trial):
     assert path.read_bytes() == original
 
 
+def test_project_study_requires_matching_release_names(tmp_path, capsys):
+    path = tmp_path / "v3.json"
+    study.main(["init", str(path), "--key", "C", "--reviewers", "1", "--project"])
+    assert not _summary(path, capsys)["paired"]
+    with pytest.raises(SystemExit):
+        _record(path, 1, 1, "1.0", 5, 10, 0, "confirm")
+    _record(path, 1, 1, "2.0.1", 5, 20, 2, "confirm")
+    _record(path, 1, 1, "3.0.0", 2, 13, 1, "reject")
+    stats = _summary(path, capsys)
+    assert stats["results"]["3.0.0"]["wrong"] == 1
+    assert stats["measurements"]["elapsed_ms"]["median_paired_change"] == -7
+    study.main(["summary", str(path)])
+    assert "3.0.0 minus 2.0.1" in capsys.readouterr().out
+
+
 def test_existing_study_and_previous_decisions_cannot_be_overwritten(tmp_path):
     path = tmp_path / "study.json"
     _init(path)

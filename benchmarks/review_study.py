@@ -1,4 +1,4 @@
-"""Record and summarize paired 1.0 and 2.0 review trials offline. No IDA connection."""
+"""Record and summarize paired review trials offline. No IDA connection."""
 
 from __future__ import annotations
 
@@ -10,9 +10,14 @@ from tempfile import NamedTemporaryFile
 from time import perf_counter_ns
 
 VERSIONS = ("1.0", "2.0")
+PROJECT_VERSIONS = ("2.0.1", "3.0.0")
 VERDICTS = {"confirm": "C", "reject": "R", "uncertain": "U", "missed": None}
 _MAX_BYTES = 4 * 1024 * 1024
 _FIELDS = {"reviewer", "task", "version", "first_ms", "total_ms", "repeats", "decision"}
+
+
+def _versions(study):
+    return PROJECT_VERSIONS if study["schema_version"] == 2 else VERSIONS
 
 
 def _count(value, low, high):
@@ -24,12 +29,12 @@ def _count(value, low, high):
 def _slot(study, seen, reviewer, task, version):
     _count(reviewer, 1, study["reviewers"])
     _count(task, 1, len(study["key"]))
-    if version not in VERSIONS:
+    if version not in _versions(study):
         raise ValueError("unknown version")
     pair = reviewer, task
     if version in seen.get(pair, {}):
         raise ValueError("this reviewer, task and version have already been recorded")
-    first = VERSIONS[(reviewer + task) % 2]
+    first = _versions(study)[(reviewer + task) % 2]
     if pair not in seen and version != first:
         raise ValueError(f"record version {first} first for this pair")
     return pair
@@ -40,7 +45,7 @@ def _checked(study):
         "type", "schema_version", "reviewers", "key", "limit_ms", "observations",
     }:
         raise ValueError("unexpected study fields")
-    if study["type"] != "ReviewStudy" or type(study["schema_version"]) is not int or study["schema_version"] != 1:
+    if study["type"] != "ReviewStudy" or type(study["schema_version"]) is not int or study["schema_version"] not in (1, 2):
         raise ValueError("unsupported study format")
     reviewers = _count(study["reviewers"], 1, 64)
     key = study["key"]
@@ -65,10 +70,10 @@ def _checked(study):
     return seen
 
 
-def _measure(values):
+def _measure(values, versions):
     """Summarize the same pairs in both columns, never impute an unobserved time."""
     result = {"pairs": len(values)}
-    for version, column in zip(VERSIONS, (0, 1), strict=True):
+    for version, column in zip(versions, (0, 1), strict=True):
         numbers = [pair[column] for pair in values]
         result[version] = dict(median=median(numbers) if numbers else None, total=sum(numbers) if numbers else None)
     changes = [new - old for old, new in values]
@@ -82,7 +87,8 @@ def summarize(study: dict) -> dict:
     planned = study["reviewers"] * len(study["key"])
     paired = [pair for pair in seen.values() if len(pair) == 2]
     results = {}
-    for version in VERSIONS:
+    versions = _versions(study)
+    for version in versions:
         rows = [pair[version] for pair in paired]
         missed = sum(r["decision"] == "missed" for r in rows)
         wrong = sum(
@@ -104,11 +110,11 @@ def summarize(study: dict) -> dict:
         ("elapsed_ms", "total_ms"), ("repeats", "repeats"),
     ):
         measurements[name] = _measure([
-            (pair["1.0"][field], pair["2.0"][field]) for pair in paired
+            (pair[versions[0]][field], pair[versions[1]][field]) for pair in paired
             if all(r[field] is not None and (name != "completion_ms" or r["decision"] != "missed")
                    for r in pair.values())
-        ])
-    return dict(type="ReviewStudySummary", schema_version=1, reviewers=study["reviewers"],
+        ], versions)
+    return dict(type="ReviewStudySummary", schema_version=study["schema_version"], reviewers=study["reviewers"],
                 tasks=len(study["key"]), limit_ms=study["limit_ms"], planned_pairs=planned, paired=len(paired),
                 unpaired=len(seen) - len(paired), unstarted=planned - len(seen), results=results,
                 measurements=measurements)
@@ -123,12 +129,13 @@ def _text(result):
     for version, counts in result["results"].items():
         yield (f"{version}    First {counts['first_in_pair']}    Evidence located {counts['evidence_located']}    "
                f"Submitted {counts['submitted']}    Wrong {counts['wrong']}    Missed {counts['missed']}")
-    yield f"{'Measure':22} {'Pairs':>6} {'Median 1.0':>12} {'Median 2.0':>12} {'Median paired change':>22}"
+    a_name, b_name = _versions(result)
+    yield f"{'Measure':22} {'Pairs':>6} {'Median ' + a_name:>12} {'Median ' + b_name:>12} {'Median paired change':>22}"
     for name, metric in result["measurements"].items():
-        values = [metric[v]["median"] for v in VERSIONS] + [metric["median_paired_change"]]
+        values = [metric[v]["median"] for v in _versions(result)] + [metric["median_paired_change"]]
         a, b, delta = ["n/a" if x is None else str(x) for x in values]
         yield f"{name:22} {metric['pairs']:>6} {a:>12} {b:>12} {delta:>22}"
-    yield "Change is 2.0 minus 1.0. Check missing observations and errors alongside time."
+    yield f"Change is {b_name} minus {a_name}. Check missing observations and errors alongside time."
 
 
 def _timer(limit):
@@ -191,6 +198,7 @@ def main(argv=None):
     actions = cli.add_subparsers(dest="action", required=True)
     init = actions.add_parser("init", help="create an empty study, with one C/R/U answer per task")
     init.add_argument("--reviewers", type=int, required=True)
+    init.add_argument("--project", action="store_true", help="compare 2.0.1 and 3.0.0")
     init.add_argument("--key", required=True)
     init.add_argument("--limit-ms", type=int, default=300_000)
     record = actions.add_parser("record", help="enter one externally timed observation")
@@ -202,7 +210,7 @@ def main(argv=None):
     for action in (record, timer):
         action.add_argument("--reviewer", type=int, required=True)
         action.add_argument("--task", type=int, required=True)
-        action.add_argument("--version", choices=VERSIONS, required=True)
+        action.add_argument("--version", choices=VERSIONS + PROJECT_VERSIONS, required=True)
     summary = actions.add_parser("summary", help="compare paired trials only")
     summary.add_argument("--json", action="store_true")
     for action in (init, record, timer, summary):
@@ -212,9 +220,10 @@ def main(argv=None):
         cli.error("choose a study file ending in .json")
     try:
         if args.action == "init":
-            _write(args.study, dict(type="ReviewStudy", schema_version=1, reviewers=args.reviewers,
+            _write(args.study, dict(type="ReviewStudy", schema_version=2 if args.project else 1, reviewers=args.reviewers,
                                     key=args.key, limit_ms=args.limit_ms, observations=[]))
-            print("Empty study created. Even reviewer + task starts with 1.0. Odd starts with 2.0.")
+            a, b = PROJECT_VERSIONS if args.project else VERSIONS
+            print(f"Empty study created. Even reviewer + task starts with {a}. Odd starts with {b}.")
             return 0
         original = _read(args.study)
         study = json.loads(original.decode("utf-8-sig"), object_pairs_hook=_unique)

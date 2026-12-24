@@ -71,7 +71,10 @@ def test_family_role_and_alias_mapping(arm, port64):
     assert arm.register_view(x0, 16) is None
     assert arm.register_size_by_name("w1") == 4 and arm.register_size_by_name("x1") == 8
     assert arm.default_convention() == "aapcs64"
-    assert arm.call_clobbered_registers() == {arm.register_by_name(f"x{i}") for i in (*range(19), 30)}
+    assert arm.call_clobbered_registers() == (
+        {arm.register_by_name(f"x{i}") for i in (*range(19), 30)}
+        | {arm.register_by_name(f"d{i}") for i in range(32) if not 8 <= i < 16}
+    )
 
 
 @pytest.mark.parametrize(("arch", "size"), [("aarch64", 4), ("arm", 8), ("x86", 8), ("x86_64", 4)])
@@ -242,7 +245,7 @@ def test_pair_load_uses_distinct_words_and_sign_extends_both(arm):
 
 
 @pytest.mark.parametrize("mode", ["pre", "post"])
-def test_writeback_adjusts_only_the_before_address_and_clobbers_base(arm, mode):
+def test_writeback_uses_preinstruction_address_and_updates_base(arm, mode):
     x2 = arm.register_by_name("x2")
     call = code(arm, [move(arm, START, "x2", 0x4000), insn(START + 4, "nop", 4, [])])
     arm.set_memory(0x4000, (23).to_bytes(8, "little") + (52).to_bytes(8, "little"))
@@ -254,7 +257,7 @@ def test_writeback_adjusts_only_the_before_address_and_clobbers_base(arm, mode):
         args = ex.extract_call(call, TARGET, AAPCS64, 3).arguments
         expected = 23 if mode == "post" else 52
         assert args[0].raw_value.value == Concrete(expected)
-        assert not args[2].raw_value.is_known
+        assert args[2].raw_value.value == 0x4008
 
 
 def test_a_register_index_cannot_turn_into_a_constant_offset(arm):

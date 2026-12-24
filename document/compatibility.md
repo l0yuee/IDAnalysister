@@ -1,6 +1,10 @@
-# IDAnalysister 2.0 compatibility
+# IDAnalysister 3.0 compatibility
 
 [简体中文](compatibility.zh-CN.md) · [User manual](user_manual.md)
+
+The [3.0 interface contract](../tests/contracts/api-v3.json) covers the Python API and extensions. Tests still compare each 1.x and 2.x public name against the earlier signatures. The [local project](project-v3.md) is a new container with its own version. A v3 archive requires a v3 reader. Legacy call reports keep their own version number. The matrix below describes the original 2.0 verification. See [3.0 measurements](../benchmarks/README.md) for this release.
+
+The 3.0 checks used Windows x64, Python 3.13 with headless IDA 9.4 for native integration, and Python 3.13 and 3.14 for offline tests. They did not cover IDA 9.3, Linux, macOS or a manual walkthrough of the desktop menus. Workload counts come from fixed examples. No team review times were measured.
 
 ## Check a session
 

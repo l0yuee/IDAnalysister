@@ -15,9 +15,10 @@ from idanalysister.core.engine_forward import STEPS_PER_BACKWARD_STEP
 from idanalysister.core.ida_types import BasicBlockInfo
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.values import Concrete, ValueKind, unknown
-from idanalysister.errors import ConventionError
+from idanalysister.errors import ConventionError, WrongThreadError
 from idanalysister.logging_ import get_logger
 from idanalysister.memory.contracts import Bindings, bind, direct_target, execute_call
+from idanalysister.memory.counted import Infeasible, guard, repeat
 from idanalysister.memory.decode import decode
 from idanalysister.memory.model import MemoryRequest, MemorySummary
 from idanalysister.memory.replay import Replay
@@ -94,7 +95,12 @@ def _routes(
             raise Stop("route does not start at function entry", UnknownReason.NO_DEFINITION_FOUND)
         if len(work) + len(block.pred_starts) > 20000:
             raise Stop("memory graph work limit")
-        work.extend((cfg.block_at(start), False) for start in reversed(block.pred_starts))
+        # Only a single-block loop outside the observation point can be
+        # summarized. Its count and all writes are checked in _run.
+        parents = tuple(p for p in block.pred_starts if p != block.start_ea)
+        if not parents or (block is end and len(parents) != len(block.pred_starts)):
+            raise Stop("loop reaches memory query", UnknownReason.LOOP_NON_CONVERGENT)
+        work.extend((cfg.block_at(start), False) for start in reversed(parents))
 
 
 def _run(
@@ -104,7 +110,13 @@ def _run(
     if linear:
         state.store.assumptions.add("linear_without_flowchart")
     for index, block in enumerate(route):
+        if block.start_ea in block.pred_starts:
+            if index + 1 >= len(route):
+                raise Stop("observation inside loop", UnknownReason.LOOP_NON_CONVERGENT)
+            repeat(state, block, route[index + 1].start_ea)
+            continue
         end = target.ea if block is route[-1] else block.end_ea
+        previous = None
         for insn in state.ex.cache.iter_range(block.start_ea, end):
             state.store.budget.tick()
             if insn is None or insn.next_ea > end:
@@ -116,7 +128,9 @@ def _run(
                     if linear or insn.next_ea != block.end_ea or index + 1 >= len(route):
                         raise Stop("unverified transfer within block", UnknownReason.INDIRECT_CONTROL_FLOW)
                     _check_edge(insn, block, route[index + 1].start_ea)
+                    guard(state, previous, insn, route[index + 1].start_ea)
                 state.execute(insn)
+            previous = insn
 
 
 def _check_edge(insn: Instruction, block: BasicBlockInfo, following: int) -> None:
@@ -139,6 +153,7 @@ def _observe(
     state: Replay, route: tuple[BasicBlockInfo, ...], target: Instruction,
     request: MemoryRequest, summary: MemorySummary | None, convention: CallingConvention | None,
     num_args: int | None, func_ea: int | None, after_call: bool,
+    *, pinned: Bindings | None = None,
 ) -> MemoryPath:
     store = state.store
     blocks = tuple(block.start_ea for block in route)
@@ -159,7 +174,7 @@ def _observe(
                 num_args = summary.num_args
         if direct_target(target) is None:
             store.assumptions.add("explicit_indirect_target")
-        bindings = bind(state, func_ea, required, convention, num_args, tail=not target.is_call)
+        bindings = pinned or bind(state, func_ea, required, convention, num_args, tail=not target.is_call)
         context = CallContext(target.ea, func_ea, -1 if request.arg_index is None else request.arg_index, bindings.args)
     size = bindings.extent(store, request)
     base = request.location
@@ -180,6 +195,9 @@ def _observe(
         return MemoryPath(blocks, location, size, failure, failure, (), tuple(store.events), tuple(sorted(store.assumptions)))
     if not store.within_object(base, location, size) or not store.within_object(location, location, size):
         raise Stop("requested range exceeds declared stack object", UnknownReason.UNSUPPORTED_OPERAND_SHAPE)
+    for space, low, high in state.loop_ranges:
+        if space != location.space or low < location.offset or high > location.offset + size:
+            raise Stop("loop write outside requested object", UnknownReason.LOOP_NON_CONVERGENT)
     cells = store.read(location, size)
     data = bytes_of(cells)
     raw = Concrete(data, ValueKind.BYTES) if data is not None else missing(cells)
@@ -199,6 +217,21 @@ def _observe(
         blocks, location, size, raw, value, spans(cells, withheld=withheld),
         tuple(store.events), tuple(sorted(store.assumptions)),
     )
+
+
+def _contracts(summaries: Mapping[int, MemorySummary] | None) -> dict[int, MemorySummary]:
+    from idanalysister.api.facade import _check_ea
+
+    contracts = {}
+    if summaries is not None:
+        if not isinstance(summaries, Mapping) or len(summaries) > MAX_ELEMENTS:
+            raise ValueError("expected at most 4096 function summaries")
+        for address, summary in summaries.items():
+            _check_ea("summary target", address)
+            if type(summary) is not MemorySummary:
+                raise TypeError("expected a MemorySummary")
+            contracts[address] = summary
+    return contracts
 
 
 def trace(
@@ -223,15 +256,7 @@ def trace(
     bounded(max_steps, "max_steps", 0, 100000)
     bounded(max_paths, "max_paths", 0, 4096)
     bounded(max_bytes, "max_bytes", 0, MAX_BYTES)
-    contracts = {}
-    if summaries is not None:
-        if not isinstance(summaries, Mapping) or len(summaries) > MAX_ELEMENTS:
-            raise ValueError("expected at most 4096 function summaries")
-        for address, summary in summaries.items():
-            _check_ea("summary target", address)
-            if type(summary) is not MemorySummary:
-                raise TypeError("expected a MemorySummary")
-            contracts[address] = summary
+    contracts = _contracts(summaries)
 
     revision = ex._sync_database()
     paths, failures = [], []
@@ -268,13 +293,16 @@ def trace(
         budget = Budget(max_steps, max_bytes, min(max_paths * ex.max_evidence, 100000))
         for route in _routes(cfg, target_ea, budget, max_paths):
             state = Replay(ex, owner, budget)
-            _run(state, route, target, contracts, cfg.is_empty())
+            try:
+                _run(state, route, target, contracts, cfg.is_empty())
+            except Infeasible:
+                continue
             paths.append(_observe(
                 state, route, target, request, contracts.get(func_ea), convention, num_args, func_ea, after_call,
             ))
     except Stop as stopped:
         failures.append(stopped.failure)
-    except (ValueError, ConventionError):
+    except (ValueError, ConventionError, WrongThreadError):
         raise
     except Exception:
         _logger.exception("Memory replay failed at %#x", target_ea)

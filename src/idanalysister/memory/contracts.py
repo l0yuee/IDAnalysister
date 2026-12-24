@@ -11,7 +11,7 @@ from idanalysister.core.bitslice import int_of
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
-from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
+from idanalysister.core.x86_model import constant_leaf_writes, only_pushes_its_address, runs_part_of_own_function
 from idanalysister.errors import ConventionError
 from idanalysister.interproc.session import _caller_range
 from idanalysister.memory.model import MemoryEffect, MemoryLocation, MemoryRequest, MemorySummary
@@ -173,6 +173,7 @@ def _forget_frame(state: Replay, insn: Instruction, abi: str) -> None:
 
 def execute_call(
     state: Replay, insn: Instruction, summary: MemorySummary | None, bindings: Bindings | None = None,
+    *, pure_result: Concrete | None = None, result_width: int = 0,
 ) -> None:
     """An undeclared call can clobber any memory. Keep register and stack rules separate."""
     # Apply the same frame checks to earlier calls and the transfer queried
@@ -194,9 +195,11 @@ def execute_call(
     if summary is None:
         store.invalidate(insn.ea, "unknown_call", "no usable effect contract")
     else:
-        store.assumptions.add("declared_call_summary")
+        if pure_result is None:
+            store.assumptions.add("declared_call_summary")
         _forget_frame(state, insn, bindings.abi)
-        store.record(insn.ea, "call_summary", "contract", None, 0, summary=summary.name)
+        store.record(insn.ea, "pure_return" if pure_result else "call_summary", "contract", None, 0,
+                     summary=summary.name)
         for effect in summary.effects:
             _apply(store, insn.ea, summary.name, bindings, effect)
         if summary.returns_arg is not None:
@@ -209,6 +212,9 @@ def execute_call(
                 delta = bindings.stack_bytes
     new_top = state.stack(delta) if delta is not None else None
     clobbered = state.port.call_clobbered_registers() | frozenset(insn.implicit_reg_writes)
+    writes = constant_leaf_writes(state.port, state.ex.cache, insn, step=store.budget.tick)
+    if writes:
+        clobbered |= writes
     if architecture_name(state.port) == "x86_64" and (bindings is None or bindings.abi != "ms_x64"):
         # A System V or unresolved callee can also clobber RSI and RDI in an MS database.
         extra = (state.port.register_by_name(name) for name in ("rsi", "rdi"))
@@ -217,7 +223,9 @@ def execute_call(
         state.regs.invalidate_register(reg)
     state.set_stack(new_top)
     result = state.port.return_value_reg()
-    if result is not None:
+    if result is not None and pure_result is not None:
+        state.regs.set_integer_return(result, pure_result, result_width)
+    elif result is not None:
         state.regs.set_register(result, returned if returned is not None else unknown(UnknownReason.INDIRECT_CONTROL_FLOW))
     for reg, value in insn.call_results:
         state.regs.set_register(reg, Concrete(value, ValueKind.POINTER))

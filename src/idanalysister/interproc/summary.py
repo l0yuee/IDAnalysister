@@ -336,10 +336,21 @@ class _FunctionWalk(ForwardSymbolicEngine):
                 self.failure = unknown(UnknownReason.BUDGET_EXCEEDED, "call arguments limit")
                 return self.failure
         top = self._stack_top(instr, self.ea)
-        arguments = tuple(
-            transport(self, instr, slot) if special(slot) else self._argument(state, slot, top, tail)
-            for slot in called.slots
-        )
+        def argument(slot):
+            if not special(slot):
+                return self._argument(state, slot, top, tail)
+            if self.arm and slot.floating:
+                # An AAPCS64 wrapper can reload an incoming floating stack
+                # slot and spill it back before a tail transfer. Preserve
+                # only an exact, untransformed scalar of the same width.
+                entry = self._argument(state, slot, top, tail)
+                i = entry.arg_index
+                if (entry.is_forwarded and 0 <= i < len(self.layout.slots)
+                        and self.layout.slots[i].floating and self.layout.slots[i].size == slot.size):
+                    return entry
+            return transport(self, instr, slot)
+
+        arguments = tuple(argument(slot) for slot in called.slots)
         self.calls[instr.ea] = CallRelation(instr.ea, target, arguments, tail, called.failure)
         if not called.return_supported or self.retreg is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "callee has no supported scalar return")

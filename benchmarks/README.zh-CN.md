@@ -4,6 +4,32 @@
 
 在源码仓库根目录用 Python 3.13 或更高版本执行。命令直接导入当前仓库的 `src`，评测模块不随 wheel 分发。默认评测使用 `FakeIdaPort`，可以离线运行。
 
+## 3.0.0 实测结果
+
+本次使用 Windows x64、Python 3.13.9 和 IDA 9.4。每组自建 C 样例包含 4 个源码场景，分别使用 GCC、Clang、MSVC，覆盖 x86、x64 及三种编译配置。前两组共用源码，配置不同。合计 90 次测量，涉及 72 种不同的源码与构建组合。各组应单独解读。
+
+| 记录 | 唯一答案正确 | 多答案完整 | 各位置候选均正确 | 分支调用组合完全正确 |
+|---|---:|---:|---:|---:|
+| [默认](baselines/v3/compiled.json) | 188/198 | 18/18 | 62/72 | 18/18 |
+| [辅助函数签名与返回值替换](baselines/v3/returns.json) | 198/198 | 18/18 | 72/72 | 18/18 |
+| [原留出组](baselines/v3/holdout.json) | 162/162 | 54/54 | 72/72 | 36/36 |
+| [重复条件](baselines/v3/layout.json) | 162/162 | 54/54 | 72/72 | 36/36 |
+| [新验证组](baselines/v3/warehouse.json) | 160/162 | 54/54 | 70/72 | 36/36 |
+
+五组均未出现错误确定值、额外整数候选和错误组合。默认模式保留 10 个符号输入。启用明确的辅助函数签名后，GCC x64 保留帧指针的 `pass_call` 能跨过常量叶函数恢复其他实参。MSVC 的 `select_format` 能恢复两种候选。开发中，[layout.c](layout.c) 的 `grid` 暴露了重复检查同一栈输入时产生 12 条多余组合的问题，该组已转作回归样例。另用 [warehouse.c](warehouse.c) 独立验证，MSVC 两种位数下 `cartons` 的第二个参数在调试构建中仍未知，计入分母。
+
+五组分别有 36、36、72、72、72 条未验证路径。组合与源码答案相符不能证明运行时可达。这些小样本不足以推算任意程序的准确率。
+
+```sh
+python -m benchmarks.accuracy --suite layout --baseline benchmarks/baselines/v3/layout.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.accuracy --suite warehouse --baseline benchmarks/baselines/v3/warehouse.json --fail-on-regression --fail-on-false-concrete --fail-on-extra-candidate
+python -m benchmarks.build_review
+python -m benchmarks.automation
+python -m pytest -q tests/unit/test_v3_measurements.py
+```
+
+复测前三组时同时更换套件名和基线文件名。工具链版本应与 JSON 记录相同。无需 IDA 即可通过单测核对每份固定记录。跨构建实验用 Clang 19.1.7 将 [build_review.c](build_review.c) 编译为两个 x86 对象。25 个配对候选中包含全部 4 个正确对应关系和 21 个错误候选，自动配对 0 个。用源码中的调用者身份模拟复核后，确认 4 对匹配、1 处新增和 1 处删除，并验证撤销。高度相似的代码仍会带来较多筛查工作。另见[续跑成本](../document/automation-v3.zh-CN.md)及[尚未取得真人数据的配对实验](../document/review_study.zh-CN.md)。
+
 ## 2.0.0 实测结果
 
 ### 整数实参与同路径组合

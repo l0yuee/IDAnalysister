@@ -1,6 +1,6 @@
 # Review call arguments in IDA
 
-[简体中文](ui.zh-CN.md) · [User manual](user_manual.md)
+[简体中文](ui.zh-CN.md) · [User manual](user_manual.md) · [v3.0 project workflow](workflow-v3.md)
 
 The optional plugin uses IDA's native forms, choosers and timers. It requests traces in the default balanced mode. The plugin does not patch code, rename symbols or apply comments. Local files require an explicit save, checkpoint or export choice. IDA and its decompiler can still generate analysis metadata.
 
@@ -8,7 +8,7 @@ The optional plugin uses IDA's native forms, choosers and timers. It requests tr
 
 Install the package into the Python environment used by IDA. Copy [the plugin entry point](../plugins/idanalysister_plugin.py) to the `plugins` subdirectory of your IDA user directory and restart IDA. See [installation and first use](user_manual.md#315-native-ida-plugin) for details.
 
-In the disassembly, right-click and choose **IDAnalysister**. **Analyze this call…** uses the instruction at the cursor. For an indirect call, supply its assumed destination. **Find callers of this function…** lists known callers of the enclosing function. **Analyze multiple targets…** accepts comma-separated function entries. Enter addresses in hexadecimal, counts in decimal and argument indices starting at zero.
+In the disassembly, right-click and choose **IDAnalysister**. **Analyze this call…** uses the instruction at the cursor. For an indirect call, supply its assumed destination. **Find callers of this function…** lists known callers of the enclosing function. **Analyze multiple targets…** accepts comma-separated names and hexadecimal addresses. Use **Preview only** to check spelling, ambiguity and duplicates. Choose the analysis policy independently of the engine. Enter addresses in hexadecimal, counts in decimal and argument indices starting at zero.
 
 For example, given an x86 cdecl target whose first argument points to bytes and second argument holds the byte count, select **cdecl**, enter **2** and use `0:buffer@1, 1:u32` under **Argument types**. Choose **compare** to see discrepancies with Hex-Rays. Without a licensed decompiler the instruction answer remains available. See [types](types.md) and [argument locations](abi.md) for the layout rules. An interpretation reads static database bytes that may differ from runtime contents.
 
@@ -39,7 +39,7 @@ A conflict has the evidence level `MULTIPLE`. The review list marks it `CONFLICT
 
 1. Choose **Review decision…** to record a decision, note and tags. Use the overview for an entire call or an argument row for one position. **Show review notes** shows current status alongside the notes. A change of evidence, settings or build can return a previous decision to **NEEDS_REVIEW**. **Filter calls…** accepts raw coverage, exact assumption codes, a limit substring and a stop address.
 2. In Arguments or Call overview, **Save target signature…** stores the ABI, count, types and optional return width. Batch analysis uses these overrides before its defaults. Enable **Resolve scalar returns** for bounded direct calls using supplied signatures or existing prototypes. Inspect substitutions in Evidence. This option starts off.
-3. Choose **Save review session…** before closing the database. In the disassembly, use **Open review session…**. The plugin derives a stable local identity from the database path, available input digest, image base and architecture. It stores a separate revision digest per report. Unidentifiable databases receive a temporary identity. A different database opens read-only. A different revision also disables navigation, reanalysis and ordinary export from that snapshot. On the same database, start a new query from the disassembly to create a current snapshot and recheck retained notes.
+3. Choose **Save review session…** before closing the database. In the disassembly, use **Open review session or project…**. Use **Save review project…** to retain attachments, independent opinions and archived builds. The plugin derives a stable local identity from the database path, available input digest, image base and architecture. It stores a separate revision digest per report. Unidentifiable databases receive a temporary identity. A different database opens read-only. A different revision also disables navigation, reanalysis and ordinary export from that snapshot. On the same database, start a new query from the disassembly to create a current snapshot and recheck retained notes.
 4. Choose **Preview redacted export** and inspect the remaining columns. In the new chooser use **Save redacted preview…** for those exact rows as JSON, CSV or HTML. Ordinary reports, progress files and sessions contain unredacted evidence. See [evidence and decisions](review.md).
 
 The **Empty report** window keeps history, notes, comparison, saving and redacted preview accessible when no calls were returned. In the review queue a **Call** row applies to the whole call. Rows labeled with an argument index record independent decisions. Addresses found only in a previous snapshot remain text. Path and memory queries use the displayed report's convention and count. Editing a preset affects later queries.
@@ -47,7 +47,7 @@ The **Empty report** window keeps history, notes, comparison, saving and redacte
 ## Paths, memory and targets
 
 - **Show argument combinations** lists raw argument tuples, branch decisions, excluded and unresolved outcomes on [shared paths](paths.md). Combining independent candidate lists can create spurious pairs.
-- On a pointer argument choose **Inspect pointer memory…**. Specify a fixed byte count, or clear that field and enter a length argument index and element size in bytes. The chooser shows writes, spans and uncertainty from [memory replay](memory.md). Declare complex call effects through the Python API.
+- On a pointer argument choose **Inspect pointer memory…**. Specify a fixed byte count, or clear that field and enter a length argument index and element size in bytes. The chooser shows writes, spans and uncertainty from [memory replay](memory.md). Declare call effects in Python or choose **Preview memory summary** in **Analysis and review tools…**.
 - In disassembly use **Discover calls from this function** for outgoing direct and indirect transfers. Inspect slots, thunks, definitions and unresolved routes. With signature presets available the plugin also attempts argument analysis. [Discovery](discovery.md) is separate from incoming references to a known callee.
 
 ## Build comparisons and checkpoints

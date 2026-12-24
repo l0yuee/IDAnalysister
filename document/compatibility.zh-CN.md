@@ -1,6 +1,10 @@
-# IDAnalysister 2.0 兼容性
+# IDAnalysister 3.0 兼容性
 
 [English](compatibility.md) · [用户手册](user_manual.zh-CN.md)
+
+[3.0 公开接口清单](../tests/contracts/api-v3.json)覆盖 Python 接口和扩展。测试继续对照 1.x 和 2.x 的公开名称和签名。[本地项目](project-v3.zh-CN.md)采用独立版本，需要 v3 读取器。旧调用报告版本保持不变。下方矩阵记录 2.0 的原验证范围，本版参见[3.0 评测](../benchmarks/README.zh-CN.md)。
+
+3.0 在 Windows x64 上用 Python 3.13 和 IDA 9.4 无界面环境验证原生集成，并用 Python 3.13 和 3.14 检查离线功能。这轮没有实测 IDA 9.3、Linux、macOS 或逐项手动操作桌面菜单。工作量统计来自固定样例，未测量多人复核时间。
 
 ## 检查当前会话
 

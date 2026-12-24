@@ -205,6 +205,11 @@ class ParamExtractor(MemoryQueries, PathQueries, IncrementalQueries, DiscoveryQu
         """Session policy for call-site arguments. Tracking queries are independent."""
         return self._analysis_mode
 
+    @analysis_mode.setter
+    def analysis_mode(self, mode: AnalysisMode | str) -> None:
+        """Select the evidence policy for the next query, retaining the database watcher."""
+        self._analysis_mode = AnalysisMode(mode)
+
     @property
     def extensions(self) -> ExtensionRegistry | None:
         """The extension snapshot used for locators and configuration."""

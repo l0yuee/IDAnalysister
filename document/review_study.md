@@ -1,6 +1,12 @@
-# Measuring review work in 1.0 and 2.0
+# Measuring review work across releases
 
 [简体中文](review_study.zh-CN.md) · [Engine benchmarks](../benchmarks/README.md)
+
+## Compare 2.0.1 and 3.0.0
+
+Pass `--project` to `init` to use version labels `2.0.1` and `3.0.0`. Use the same labels with `time` or `record`. Keep this study separate from older files. Even reviewer-plus-task pairs start with 2.0.1. Odd pairs start with 3.0.0. The proposed first trial uses four reviewers and twelve independent tasks. Record errors and skipped tasks alongside time. No human measurements are included with this release.
+
+## Original 1.0 and 2.0 protocol
 
 **Human results are pending.** This checkout contains an offline recorder, a paired protocol and synthetic scoring tests. No human timings, accuracy estimates or speedup claims have been published here. Engine latency alone cannot tell us how long an analyst takes to verify a claim.
 

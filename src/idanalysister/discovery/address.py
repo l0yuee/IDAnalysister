@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NoReturn
 
+from idanalysister.core.aarch64_model import index_value
 from idanalysister.core.architecture import architecture_name
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -209,7 +210,11 @@ class AddressReader:
             ):
                 return Address(base, base, count, before)
             raise
-        if count is not None and (op.scale != self.word or index >= count):
+        if getattr(op, "extension", None) is not None:
+            index = index_value(op, index)
+            if index is None:
+                self.fail(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "unsupported index extension")
+        if count is not None and (op.scale != self.word or index < 0 or index >= count):
             self.fail(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "index outside declared pointer table", base)
         result = base + index * op.scale
         if not self._valid(result):

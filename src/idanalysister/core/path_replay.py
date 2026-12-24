@@ -206,7 +206,7 @@ class PathResolver(BackwardResolver):
         return (self.route.blocks[i - 1],) if i else ()
 
     def _choose(self, kind: str, ea: int, options: tuple[int, ...]) -> int | None:
-        if kind not in ("conditional_move", "conditional_carry", "conditional_set") or options != (0, 1):
+        if kind not in ("conditional_move", "conditional_carry", "conditional_set", "masked_bit") or options != (0, 1):
             self.unsupported = f"unsupported conditional operation at {ea:#x}"
             return None
         key = (self.position, ea, kind)

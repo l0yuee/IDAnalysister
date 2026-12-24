@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from idanalysister.core.aarch64_model import AArch64Instruction
+from idanalysister.core.aarch64_model import AArch64Instruction, index_value
 from idanalysister.core.bitslice import int_of, sign_extend_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -71,6 +71,15 @@ class _Registers(AbstractState):
         self.known.pop(view.parent if view else reg, None)
         super().invalidate_register(reg, reason)
 
+    def set_integer_return(self, reg: int, value: Concrete, width: int) -> None:
+        """A return type guarantees low bits only, even for EAX/W0 on 64-bit targets."""
+        self.invalidate_register(reg)
+        parent = self._view(reg, 0)
+        if (parent and parent.bit_offset == 0 and 0 < width * 8 <= parent.parent_bit_size
+                and type(value.value) is int):
+            mask = (1 << (width * 8)) - 1
+            self.known[parent.parent] = mask, value.value & mask
+
 
 class Replay:
     """The entry stack pointer is the single symbolic address origin.
@@ -85,6 +94,7 @@ class Replay:
         self.owner = owner
         self.port = extractor.port
         self.store = Store(self.port, budget, owner)
+        self.loop_ranges: list[tuple[str, int, int]] = []
         self.regs = _Registers(self.port.register_view)
         self.sp = self.port.stack_pointer_reg()
         self.word = self.store.word
@@ -113,6 +123,8 @@ class Replay:
         displacement = op.disp
         if op.has_index:
             index = int_of(self.regs.get_register(op.index_reg))
+            if getattr(op, "extension", None) is not None:
+                index = index_value(op, index)
             if type(index) is not int or op.scale not in (1, 2, 4, 8):
                 return None
             displacement += index * op.scale

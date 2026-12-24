@@ -1,6 +1,23 @@
-# Moving from 1.x to 2.0
+# Moving from 1.x or 2.x to 3.0
 
 [简体中文](migration.zh-CN.md) · [Compatibility](compatibility.md) · [Review workflow](review.md)
+
+## Upgrade a 2.0.1 review
+
+Install the new wheel in the IDAPython interpreter, check `python -m idanalysister --version` in the intended interpreter and restart the plugin. Back up the original sessions and settings. The package API is `(3, 0)`. The report, session and configuration versions remain 1, 2 and 2 respectively. Newly captured note edits and presets have optional history fields. Older readers may drop these additions on save.
+
+```sh
+python -m idanalysister validate session.json
+python -m idanalysister project session.json -o project.json
+python -m idanalysister overview project.json
+python -m idanalysister html project.json -o review.html
+```
+
+Use new destinations. Check the snapshot and note counts, argument values, assumptions and scope before adopting the copy. The project keeps the source identity. A bare report has no live revision and opens with the offline identity unless explicitly supplied. No missing history or path correlations can be recovered by migration. Select the original files with the original package to roll back. Older progress files are not project inputs. Keep them separate and start a new batch with a new index after upgrading.
+
+`load_evidence` validates diagnostic query files independently. Never import a redacted summary as a complete report. See the [project guide](project-v3.md) for access checks, selective exchange and limits.
+
+## Earlier formats
 
 ## Choose the right reader
 
