@@ -15,6 +15,7 @@ from idanalysister.core.merge import join
 from idanalysister.core.path_conditions import BranchDecision, Choices, check_conditions
 from idanalysister.core.path_replay import PathResolver, Route, RouteSearch, WorkLimit
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueLattice, unknown
+from idanalysister.errors import WrongThreadError
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -265,6 +266,8 @@ class _Query:
                     self._explore(route)
         except WorkLimit:
             pass
+        except WrongThreadError:
+            raise
         except Exception:
             _logger.exception("Could not analyze all paths to %#x", self.call.ea)
             self.unresolved.append(PathEvidence(self.count + 1, (), reason="path analysis interrupted"))
@@ -280,8 +283,8 @@ class PathQueries:
     def extract_paths(
         self: ParamExtractor,
         call_ea: int,
-        func_ea: int | None = None,
-        convention: CallingConvention | None = None,
+        func_ea: int | str | None = None,
+        convention: CallingConvention | str | None = None,
         num_args: int | None = None,
         *,
         max_paths: int = 64,
@@ -300,9 +303,11 @@ class PathQueries:
         ):
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError(f"{name} must be an integer between 1 and {maximum}")
+        from idanalysister.api.facade import _named
+
         stamp = self._sync_database(), self.registry.generation
-        call, target, explicit = self._validated_transfer(call_ea, func_ea)
-        plan = self._prepare_call(target, convention, num_args, None, True, "raw")
+        call, target, explicit = self._validated_transfer(call_ea, self._address(func_ea))
+        plan = self._prepare_call(target, _named(convention), num_args, None, True, "raw")
         report = _Query(self, call, target, explicit, plan, max_paths, max_combinations, max_loop_visits).run()
         if stamp != (self._sync_database(), self.registry.generation):
             changed = PathEvidence(1, (), reason="ANALYSIS_CHANGED: database or locators changed during path analysis")

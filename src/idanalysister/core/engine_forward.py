@@ -42,7 +42,7 @@ import heapq
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from idanalysister.core.bitslice import int_of
+from idanalysister.core.bitslice import origins_of
 from idanalysister.core.cfg_model import CfgModel, build_cfg
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.frame_model import FRAME, STACK, FrameModel
@@ -203,7 +203,10 @@ class ForwardSymbolicEngine:
             _position, start = heapq.heappop(pending)
             queued.discard(start)
             block = by_start[start]
-            incoming = [out_states[p.start_ea] for p in cfg.predecessors(block) if p.start_ea in out_states]
+            incoming = [
+                self._on_edge(p, block, out_states[p.start_ea])
+                for p in cfg.predecessors(block) if p.start_ea in out_states
+            ]
             if start == entry_block.start_ea:
                 # Also when it is the head of a loop: being called is one
                 # more way in.
@@ -215,7 +218,7 @@ class ForwardSymbolicEngine:
             if previous is not None:
                 if changes[start] > self.loop_widen_after:
                     computed_in = self._widen(previous, computed_in)
-                if previous == computed_in:
+                if self._same_state(previous, computed_in):
                     continue
             changes[start] += 1
             if changes[start] > self.max_block_visits:
@@ -245,6 +248,22 @@ class ForwardSymbolicEngine:
                     heapq.heappush(pending, (order[successor.start_ea], successor.start_ea))
         return target_state
 
+    def _on_edge(self, source: BasicBlockInfo, target: BasicBlockInfo, state: AbstractState) -> AbstractState:
+        """An exception edge does not carry the normal return value."""
+        if source.end_ea == target.start_ea:
+            return state
+        last = self.port.prev_head(source.end_ea, source.start_ea)
+        call = None if last is None else self.cache.get(last)
+        if call is None or not call.is_call or only_pushes_its_address(call):
+            return state
+        exceptional = state.copy()
+        result = self.port.return_value_reg()
+        if result is not None:
+            exceptional.invalidate_register(result, UnknownReason.INDIRECT_CONTROL_FLOW)
+        for reg, _ in call.call_results:
+            exceptional.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+        return exceptional
+
     @staticmethod
     def _blocks_before(cfg: CfgModel, target: BasicBlockInfo) -> set[int]:
         """Start addresses of `target` and the blocks that can reach it."""
@@ -256,6 +275,15 @@ class ForwardSymbolicEngine:
                     seen.add(predecessor.start_ea)
                     pending.append(predecessor)
         return seen
+
+    @staticmethod
+    def _same_state(old: AbstractState, new: AbstractState) -> bool:
+        """Public value equality ignores provenance. Alias decisions cannot."""
+        return old == new and all(
+            origins_of(value) == origins_of(other[key])
+            for values, other in ((old.stack, new.stack), (old.registers, new.registers))
+            for key, value in values.items()
+        )
 
     @staticmethod
     def _join_states(states: list[AbstractState]) -> AbstractState:
@@ -280,7 +308,7 @@ class ForwardSymbolicEngine:
                 if into is result.registers:
                     into[key] = widen_register(value, current, widened)
                 else:
-                    into[key] = value if value == current else widened
+                    into[key] = join_all((value, current)) if value == current else widened
         return result
 
     def _simulate_block(
@@ -357,6 +385,13 @@ class ForwardSymbolicEngine:
         else:
             if locator is not None:
                 moved = self._moved_value(locator, instr, state, func_ea)
+            elif instr.mnem == "pop" and len(instr.operands) == 1 and not instr.is_repeated:
+                dst = instr.operands[0]
+                if (dst.kind is OperandKind.REG and dst.reg != self.port.stack_pointer_reg()
+                        and dst.dtype_size in (2, self.port.pointer_size())):
+                    top = self._stack_top(instr, func_ea)
+                    if top is not None and self._frame_for(func_ea).complete:
+                        moved = state.load_stack(*top, dst.dtype_size)
             for op in instr.operands:
                 if op.kind is OperandKind.REG and instr.is_written(op.number):
                     if moved is not None and instr.is_pure_definition_of(op.number):
@@ -439,7 +474,7 @@ class ForwardSymbolicEngine:
         resolver treats a call specially rather than pushing it into a
         locator."""
         if only_pushes_its_address(instr):
-            self._forget_overlapping(self._below_top(instr, func_ea), state, func_ea)
+            self._apply_stack_growth(instr, Concrete(instr.next_ea, ValueKind.POINTER), state, func_ea)
             return state
         if runs_part_of_own_function(instr):
             for reg in list(state.registers):
@@ -451,16 +486,20 @@ class ForwardSymbolicEngine:
         for reg in instr.implicit_reg_writes:
             if reg != self.port.stack_pointer_reg():
                 state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
+        return_reg = self.port.return_value_reg()
+        if return_reg is not None and not runs_part_of_own_function(instr):
+            state.set_register(return_reg, Symbolic(f"ret({instr.ea:#x})"))
+        # A recognized PC thunk may itself write EAX/RAX.
         for reg, value in instr.call_results:
             state.set_register(reg, Concrete(value, ValueKind.POINTER))
-        return_reg = self.port.return_value_reg()
-        if return_reg is not None:
-            state.set_register(return_reg, Symbolic(f"ret({instr.ea:#x})"))
+        frame = self._frame_for(func_ea)
+        if frame.fp_reg in instr.implicit_reg_writes or any(reg == frame.fp_reg for reg, _ in instr.call_results):
+            self._forget_space(FRAME, state)
         # The callee runs on the stack below this point, and may write to
         # any local it was given the address of.
         self._forget_overlapping(self._below_top(instr, func_ea), state, func_ea)
         self._forget_exposed_cells(instr, state, func_ea)
-        self._forget_space(self._frame_for(func_ea).positions.space_started_by(instr.ea), state)
+        self._forget_space(frame.positions.space_started_by(instr.ea), state)
         return state
 
     def _below_top(self, instr: Instruction, func_ea: int) -> StackRange | None:
@@ -532,7 +571,7 @@ class ForwardSymbolicEngine:
         # not be allowed to wipe the caller's stack model. The exception is
         # a local whose own address was taken before, unless the pointer is
         # known to be something else.
-        if op.reg is not None and int_of(state.get_register(op.reg)) is None:
+        if op.reg is not None and not frame.points_elsewhere(state.get_register(op.reg)):
             self._forget_exposed_cells(instr, state, func_ea, _FAR if op.has_index else max(0, -op.disp))
 
     def _store_at(
@@ -562,7 +601,8 @@ class ForwardSymbolicEngine:
     ) -> None:
         """Stack writes of `push`, and of `pushf`/`pusha`/`enter`, whose
         contents are not modeled."""
-        if not instr.is_push and self.port.stack_pointer_reg() not in instr.implicit_reg_writes:
+        is_push = instr.is_push or only_pushes_its_address(instr)
+        if not is_push and self.port.stack_pointer_reg() not in instr.implicit_reg_writes:
             return
         top = self._stack_top(instr, func_ea)
         if top is None:
@@ -571,7 +611,7 @@ class ForwardSymbolicEngine:
         before = self.port.get_sp_delta(func_ea, instr.ea)
         after = self.port.get_sp_delta(func_ea, instr.next_ea)
         grown = None if before is None or after is None else before - after
-        if instr.is_push:
+        if is_push:
             width = instr.push_width(self.port.pointer_size())
             if grown is not None and 0 < grown <= width:
                 width = grown

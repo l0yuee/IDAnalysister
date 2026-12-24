@@ -35,6 +35,7 @@ _FIXTURES = {
     "callsites64": ("elf64", "elf_x86_64"),
     "effects32": ("elf32", "elf_i386"),
     "effects64": ("elf64", "elf_x86_64"),
+    "revision32": ("elf32", "elf_i386"),
     "shellcode32": ("bin", None),
 }
 

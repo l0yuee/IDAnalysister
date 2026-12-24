@@ -119,7 +119,7 @@ def environment(ex: ParamExtractor, trace: bool, engine: str) -> str | None:
     if not all(is_builtin_locator(item) for item in locators):
         return None
     return signature((
-        __version__, architecture_name(ex.port), ex.port.pointer_size(), ex.port.default_convention(),
+        __version__, "memory-origins-v1", architecture_name(ex.port), ex.port.pointer_size(), ex.port.default_convention(),
         ex.max_steps, ex.max_blocks, ex.max_arguments, ex.max_evidence, ex.max_candidates,
         ex.analysis_mode.value, trace, engine, ex._hexrays is not None, ex.return_policy,
         tuple(type(item).__name__ for item in locators), ex.registry.generation,

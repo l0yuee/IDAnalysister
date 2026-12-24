@@ -11,6 +11,7 @@ from idanalysister import (
     FASTCALL,
     MS_X64,
     Concrete,
+    ConventionError,
     FunctionSpec,
     FunctionSummary,
     OriginResult,
@@ -223,9 +224,13 @@ def test_invalid_targets_and_signatures(graph):
     for address in (False, -1, (1 << 64) - 1):
         with pytest.raises(ValueError):
             graph.summarize_function(address)
-    for params in (dict(signatures=[]), dict(signatures={LEAF: {}}), dict(convention="fastcall")):
+    for params in (dict(signatures=[]), dict(signatures={LEAF: {}}), dict(convention=object()),
+                   dict(signatures={LEAF: FunctionSpec(convention="fastcall")})):
         with pytest.raises(TypeError):
             graph.summarize_function(LEAF, **params)
+    with pytest.raises(ConventionError, match="fastcal"):
+        graph.summarize_function(LEAF, convention="fastcal")
+    assert graph.summarize_function(LEAF, convention="fastcall") == graph.summarize_function(LEAF, convention=FASTCALL)
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,7 @@ from idanalysister.api.comparison import EngineComparison
 from idanalysister.api.results import ArgumentResult, BatchFailure, BatchReport, CallSiteResult, ExtractionReport
 from idanalysister.api.returns import ReturnStep, ReturnTrace
 from idanalysister.api.review import QueryScope
+from idanalysister.core.bitslice import with_origins
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import ArgumentTrace, Candidate, EvidenceStep
 from idanalysister.core.values import Concrete, MemoryRef, MutatedRegion, Symbolic, Unknown, ValueKind
@@ -123,6 +124,16 @@ def _bytes(payload):
     return value
 
 
+def _concrete(payload, kind, data):
+    value = Concrete(payload, kind)
+    if "memory_origins" not in data:
+        return value
+    sources = tuple(_data_address(item) for item in _list(data["memory_origins"]))
+    if not sources or len(set(sources)) != len(sources):
+        raise ValueError("expected distinct memory origins")
+    return with_origins(value, sources)
+
+
 def _aggregate(data, kinds=None, depth=0):
     if depth > MAX_DEPTH:
         raise ValueError("aggregate too deep")
@@ -151,17 +162,17 @@ def _aggregate(data, kinds=None, depth=0):
         if keyed:
             scalar = ValueKind[_text(declared["kind"])]
             if "fields" in declared:
-                if set(declared) != {"key", "kind", "fields"}:
+                if declared.keys() - {"key", "kind", "fields", "memory_origins"}:
                     raise ValueError("invalid nested field declaration")
                 payload = _aggregate(payload, _list(declared["fields"], MAX_ELEMENTS), depth + 1)
             else:
-                if declared.keys() - {"key", "kind", "integer_hex"}:
+                if declared.keys() - {"key", "kind", "integer_hex", "memory_origins"}:
                     raise ValueError("invalid scalar field declaration")
                 if _flag(declared.get("integer_hex", False)):
                     payload = _hex(payload, 128)
                 elif type(payload) is dict:
                     payload = _bytes(payload)
-            result.append((name, Concrete(payload, scalar)))
+            result.append((name, _concrete(payload, scalar, declared)))
             continue
         if type(payload) is dict and "items" in payload:
             field = Concrete(_aggregate(payload, declared, depth + 1), ValueKind.AGGREGATE)
@@ -182,6 +193,8 @@ def _value(data, depth=0):
     if depth > 64:
         raise ValueError("memory nesting limit")
     tag = _dict(data)["type"]
+    if tag != "Concrete" and "memory_origins" in data:
+        raise ValueError("unexpected memory origins")
     if tag == "MemoryRef":
         return MemoryRef(_data_address(data["addr"]), _value(data["value"], depth + 1))
     if tag == "Unknown":
@@ -218,7 +231,7 @@ def _value(data, depth=0):
         raise ValueError("invalid concrete payload")
     if type(payload) is float and not math.isfinite(payload):
         raise ValueError("non-finite scalar")
-    return Concrete(payload, kind)
+    return _concrete(payload, kind, data)
 
 
 def _trace(data):

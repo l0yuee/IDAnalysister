@@ -78,6 +78,8 @@ Each step prepares one target or visits one reference. A chunk can finish early.
 
 ### Invalidation rules
 
+For selective recovery, include addresses of changed helper functions. Editing a PC thunk or stack probe can change how the caller's instruction is decoded even if its bytes are identical. The job checks incoming references to the edited functions and recomputes affected callers. When more than 4,096 function owners change, the job recomputes the batch. Omit `changed_addresses` if the complete set of edits or cross-references is uncertain.
+
 Keep analysis settings fixed while a batch runs. Both ordinary and incremental jobs cancel when they detect a change to the return policy, budgets, analysis mode or a supported processor declaration. The partial report keeps the original query scope and completed sites. Start a new job to apply the edits. Custom extensions can contain opaque state. Avoid changing it while a job is active.
 
 - Each resume enumerates current references, recreates the plan and checks the call instruction, owner, target prototype, argument layout, processor settings and query scope. Failed targets are retried. A matching ID alone cannot authorize reuse.

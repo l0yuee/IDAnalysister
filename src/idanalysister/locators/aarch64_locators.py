@@ -67,7 +67,11 @@ def _arithmetic(instr: Instruction, read: Callable[[Operand], ValueLattice]) -> 
     a, b = int_of(left), int_of(right)
     op = instr.mnem
     if op == "and" and (a == 0 or b == 0):
-        return Concrete(0)
+        # A zero register or immediate makes the result independent of
+        # the other side. A zero read from memory need not stay zero.
+        if any(isinstance(v, Concrete) and v.value == 0 and v.from_memory is None for v in (left, right)):
+            return Concrete(0)
+        return computed(0, ValueKind.INT, left, right)
     if op in ("add", "sub"):
         if isinstance(left, ArgumentValue) and type(b) is int:
             return adjust_argument(left, b if op == "add" else -b, size)

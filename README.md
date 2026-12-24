@@ -14,7 +14,7 @@ for a task-by-task usage guide (中文版用户手册:
 
 ## Fixed in 2.0.1
 
-No interface has changed, but some results have. See [what differs from 2.0.0](document/migration.md#from-200-to-201).
+Existing calls remain supported. See [what differs from 2.0.0](document/migration.md#from-200-to-201) and the [2.0.1 audit and regression cases](document/audit-2.0.1.md). Recreate saved batch progress after updating.
 
 - **Fewer outdated values.** System calls, AVX stores, `__finally` blocks, code shared between functions and copies of a pointer were cases where an older value could be reported as certain. Values computed from a variable's content in the file now say so.
 - **More call sites.** Calls through a jump stub count as calls of the function behind it.

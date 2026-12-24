@@ -47,14 +47,62 @@ def origin_of(value: ValueLattice) -> int | None:
     return value.from_memory if isinstance(value, Concrete) else None
 
 
-def computed(value, kind: ValueKind = ValueKind.INT, *sources: ValueLattice) -> Concrete:
-    """The result of computing with `sources`, marked as coming from memory
-    if one of them does."""
-    result = Concrete(value, kind)
-    origin = next((origin for origin in map(origin_of, sources) if origin is not None), None)
-    if origin is not None:
-        object.__setattr__(result, "from_memory", origin)
+def origins_of(value: ValueLattice) -> tuple[int, ...]:
+    """All influencing addresses in first-use order, including address zero."""
+    if isinstance(value, Concrete):
+        if value.from_memory is None:
+            return ()
+        return (value.from_memory, *value.memory_origins)
+    if not isinstance(value, MemoryRef):
+        return ()
+    addresses = {}
+    seen = set()
+    while isinstance(value, MemoryRef):
+        if id(value) in seen:
+            raise ValueError("cyclic memory reference")
+        seen.add(id(value))
+        addresses[value.addr] = None
+        value = value.value
+    addresses.update(dict.fromkeys(origins_of(value)))
+    return tuple(addresses)
+
+
+def _attach(result: Concrete, origins: tuple[int, ...]) -> Concrete:
+    # Only called on a freshly created result. A frozen input may also be
+    # present in another branch, a checkpoint or a query cache.
+    if origins:
+        object.__setattr__(result, "from_memory", origins[0])
+        if len(origins) > 1:
+            object.__setattr__(result, "memory_origins", origins[1:])
     return result
+
+
+def with_origins(value: Concrete, origins: tuple[int, ...]) -> Concrete:
+    """Copy a concrete payload with the given memory origins."""
+    return _attach(Concrete(value.value, value.kind), tuple(dict.fromkeys(origins)))
+
+
+def computed(value, kind: ValueKind = ValueKind.INT, *sources: ValueLattice) -> Concrete:
+    """A read-only operand cannot cancel another operand's writable origin."""
+    result = Concrete(value, kind)
+    if not sources or all(origin_of(source) is None for source in sources):
+        return result
+    if len(sources) == 1:
+        return _attach(result, origins_of(sources[0]))
+    origins = dict.fromkeys(addr for source in sources for addr in origins_of(source))
+    return _attach(result, tuple(origins))
+
+
+def dependent_on(value: ValueLattice, source: ValueLattice) -> ValueLattice:
+    """Keep the reads used to select an address alongside its loaded bits."""
+    if origin_of(source) is None:
+        return value
+    if isinstance(value, Concrete):
+        return computed(value.value, value.kind, value, source)
+    if isinstance(value, MemoryRef) and isinstance(value.value, Concrete):
+        inner = value.value
+        return MemoryRef(value.addr, computed(inner.value, inner.kind, inner, source))
+    return value
 
 
 def opaque(value: ValueLattice, detail: str = "") -> Unknown:

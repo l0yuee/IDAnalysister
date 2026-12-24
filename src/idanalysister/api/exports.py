@@ -319,7 +319,11 @@ def _summary(report: _Report) -> str:
 
 def _value_html(value: dict) -> str:
     kind, text, _ = _display(value)
-    return f"<code>{_html(text) or '&quot;&quot;'}</code><small>{kind}</small>"
+    while value["type"] == "MemoryRef":
+        value = value["value"]
+    sources = value.get("memory_origins", ())
+    note = f"<small>Memory sources · {_html(', '.join(sources))}</small>" if sources else ""
+    return f"<code>{_html(text) or '&quot;&quot;'}</code><small>{kind}</small>{note}"
 
 
 def _trace_html(index: int, trace: dict) -> str:

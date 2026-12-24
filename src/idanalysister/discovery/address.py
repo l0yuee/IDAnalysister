@@ -176,6 +176,8 @@ class AddressReader:
         return Address(value, slot)
 
     def _effective(self, op: Operand, before: int, depth: int, *, array: bool) -> Address:
+        if op.address_size:
+            self.fail(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "reduced pointer address width")
         if op.segment_name or op.segment_reg is not None:
             self.fail(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "segment-relative pointer")
         if op.kind is OperandKind.MEM_DIRECT and op.reg is None:

@@ -18,6 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from idanalysister.core.bitslice import int_of, origins_of
 from idanalysister.core.cfg_model import CfgModel
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
@@ -51,7 +52,8 @@ class _TakenAddress:
     """`lea reg, [local]` or an equivalent: from here on, someone may write
     to `range`."""
 
-    ea: int
+    #: A hidden handler can already run at a call on the very first instruction.
+    ea: int | None
     block_start: int
     range: StackRange
     #: It points below the return address, so not at the caller's arguments.
@@ -111,6 +113,12 @@ class FrameModel:
         `frame_pointer_may_point_into_stack`."""
         return self.positions.may_overlap(a, b)
 
+    def points_elsewhere(self, value: ValueLattice) -> bool:
+        """A pointer derived from any writable input could have changed to point into this frame."""
+        return int_of(value) is not None and all(
+            self.port.is_read_only(origin, self.port.pointer_size()) for origin in origins_of(value)
+        )
+
     def may_be_written_through_pointer(self, space: str, low: int, high: int, ea: int, below: int = 0) -> bool:
         """Whether code at `ea` may hold a pointer to the local at
         `[low, high)`: its address was taken somewhere that reaches `ea`.
@@ -121,7 +129,7 @@ class FrameModel:
         wanted = StackRange(space, low, high)
         anywhere = space == FRAME and self.frame_pointer_may_point_into_stack(ea)
         for taken in self._taken:
-            if not self._reaches(taken.ea, taken.block_start, ea):
+            if taken.ea is not None and not self._reaches(taken.ea, taken.block_start, ea):
                 continue
             if anywhere:
                 return True
@@ -195,23 +203,36 @@ class FrameModel:
         entry = self.cfg.block_containing(self.func_ea)
         if entry is None:
             return
+
+        def remember(written: StackRange) -> None:
+            self._taken.append(_TakenAddress(None, entry.start_ea, written, is_local=False))
+
         ordinary = self.cfg.blocks_after(entry.start_ea) | {entry.start_ea}
         for block in self.cfg.blocks:
             if block.start_ea in ordinary:
                 continue
             for instr in self.positions.instructions(block):
+                if instr.may_write_other_memory:
+                    # An implicit store can land in either coordinate system.
+                    remember(StackRange(STACK, -_NO_END, _NO_END))
+                    remember(StackRange(FRAME, -_NO_END, _NO_END))
+                    return
                 for op in instr.operands:
                     if not op.is_memory or not instr.is_written(op.number) or op.segment_name:
                         continue
                     location = self.locate(op.reg, op.disp, instr.ea)
-                    if location is None:
+                    if location is None and op.reg != self.sp_reg:
                         continue
-                    space, low = location
-                    if space == FRAME or op.has_index or instr.is_repeated:
-                        written = StackRange(STACK, -_NO_END, _NO_END)
-                    else:
-                        written = StackRange(space, low, low + (op.dtype_size or self.port.pointer_size()))
-                    self._taken.append(_TakenAddress(self.func_ea, entry.start_ea, written, is_local=False))
+                    space, low = location or (STACK, 0)
+                    dynamic = location is None or op.has_index or instr.is_repeated
+                    written = (StackRange(space, -_NO_END, _NO_END) if dynamic
+                               else StackRange(space, low, low + (op.dtype_size or self.port.pointer_size())))
+                    remember(written)
+                    if space == FRAME:
+                        # In fragments with no prologue, ordinary accesses
+                        # live in FRAME. The handler could also change a
+                        # slot reached through SP in the main body.
+                        remember(StackRange(STACK, -_NO_END, _NO_END))
 
     def _record_taken_address(self, instr: Instruction, block_start: int, copies_fp: bool) -> None:
         operand = next((op for op in instr.operands if op.is_memory), None) if instr.takes_address else None

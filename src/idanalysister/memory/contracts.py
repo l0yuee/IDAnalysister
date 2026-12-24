@@ -10,7 +10,8 @@ from idanalysister.core.architecture import architecture_name, stack_return_size
 from idanalysister.core.bitslice import int_of
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.insn_model import Instruction, OperandKind
-from idanalysister.core.values import ValueLattice, unknown
+from idanalysister.core.values import Concrete, ValueKind, ValueLattice, unknown
+from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
 from idanalysister.errors import ConventionError
 from idanalysister.interproc.session import _caller_range
 from idanalysister.memory.model import MemoryEffect, MemoryLocation, MemoryRequest, MemorySummary
@@ -174,6 +175,13 @@ def execute_call(
     state: Replay, insn: Instruction, summary: MemorySummary | None, bindings: Bindings | None = None,
 ) -> None:
     """An undeclared call can clobber any memory. Keep register and stack rules separate."""
+    # Apply the same frame checks to earlier calls and the transfer queried
+    # by after_call. A normal ABI summary cannot describe a shared frame.
+    if runs_part_of_own_function(insn) or insn.moves_stack_pointer:
+        raise Stop("call with an unmodelled effect on this function's frame", UnknownReason.INDIRECT_CONTROL_FLOW)
+    if only_pushes_its_address(insn):
+        state.push_value(insn, Concrete(insn.next_ea, ValueKind.POINTER), state.word)
+        return
     store = state.store
     target = direct_target(insn)
     if summary is not None and bindings is None:
@@ -211,3 +219,5 @@ def execute_call(
     result = state.port.return_value_reg()
     if result is not None:
         state.regs.set_register(result, returned if returned is not None else unknown(UnknownReason.INDIRECT_CONTROL_FLOW))
+    for reg, value in insn.call_results:
+        state.regs.set_register(reg, Concrete(value, ValueKind.POINTER))

@@ -148,8 +148,11 @@ be computed is labelled, not passed off as the whole: the low byte of
 `arg0` is `Symbolic("(arg0 & 0xff)")`. `computed()` there makes every value
 that is computed from another one, and passes on where that came from: a
 `Concrete` derived from the content of a variable has its address in
-`from_memory`. Such a pointer is no proof that a write misses the stack. A
-locator that computes something should use it.
+`from_memory`. Additional source addresses are kept in `memory_origins`.
+Use `origins_of(value)` to enumerate all contributing reads, including those
+used to choose an address. Locators should pass all input values to
+`computed()`. One read-only input cannot rule out a stack alias if another
+source is writable. See the [2.0.1 audit](audit-2.0.1.md).
 
 ### Cache invalidation across IDB edits
 
@@ -533,7 +536,11 @@ convention, which is used if the caller passes `num_args`.
 Calls through a jump stub (an import's, an incremental linker's) are calls
 of the function behind it. `extract_calls` lists the callers of the stubs
 that `IdaPort.stubs_of` reports, and the stub's own jump only if nobody
-calls the stub.
+calls that particular stub. Suppressing jumps per stub preserves independent
+uncalled entries. Tail jumps back to the caller through a stub are loops.
+An ordinary recursive call is still a call. Empty exit blocks in IDA's
+flow chart describe destinations outside the body and do not add incoming
+paths to the caller.
 
 Slots describe the stack as a `call` finds it. A tail call (`jmp target`)
 runs with the return address already on top of the stack, so

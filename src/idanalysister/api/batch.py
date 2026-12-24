@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from idanalysister.api.results import BatchFailure, BatchReport, CallSiteResult, ExtractionReport
 from idanalysister.conventions.templates import RegisterThenStackConvention
-from idanalysister.errors import ConventionError
+from idanalysister.errors import ConventionError, WrongThreadError
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -24,8 +24,8 @@ _logger = get_logger("api.batch")
 class BatchTarget:
     """One self-contained request. Common defaults apply to integer targets only."""
 
-    func_ea: int
-    convention: CallingConvention | None = None
+    func_ea: int | str
+    convention: CallingConvention | str | None = None
     num_args: int | None = None
     arg_types: dict[int, ArgTypeSpec] | None = None
 
@@ -41,16 +41,21 @@ class BatchProgress:
 
 
 def requests(
-    targets: Iterable[int | BatchTarget],
-    convention: CallingConvention | None,
+    extractor: ParamExtractor,
+    targets: Iterable[int | str | BatchTarget],
+    convention: CallingConvention | str | None,
     num_args: int | None,
     arg_types: dict[int, ArgTypeSpec] | None,
 ) -> tuple[BatchTarget, ...]:
-    from idanalysister.api.facade import _check_ea
+    from idanalysister.api.facade import _check_ea, _named
 
     unique = {}
+    if isinstance(targets, str):
+        targets = (targets,)
     for item in targets:
         request = item if isinstance(item, BatchTarget) else BatchTarget(item, convention, num_args, arg_types)
+        if isinstance(request.func_ea, str) or isinstance(request.convention, str):
+            request = replace(request, func_ea=extractor._address(request.func_ea), convention=_named(request.convention))
         _check_ea("func_ea", request.func_ea)
         if request.arg_types is not None:
             request = replace(request, arg_types=dict(request.arg_types))
@@ -204,6 +209,8 @@ class BatchJob:
                 )
                 scope = ex._scope(plan)
                 refs = ex._references_to(ea)
+            except WrongThreadError:
+                raise
             except Exception as exc:
                 if self._strict:
                     raise

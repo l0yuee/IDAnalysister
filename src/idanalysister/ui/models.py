@@ -292,11 +292,15 @@ class Detail:
 
 def evidence(site, arg, *, branches_only=False):
     """Include both the referring instruction and a jumpable referenced address."""
+    from idanalysister.core.bitslice import origins_of
+
     yield Detail(site.call_ea, "Call", f"arg{arg.index} · {arg.source}")
     yield Detail(site.func_ea, "Target", address(site.func_ea))
     yield Detail(None, "Evidence level", arg.evidence_level.name)
     yield Detail(site.call_ea, "Raw", display(arg.raw_value))
     yield Detail(site.call_ea, "Processed", display(arg.processed_value))
+    for ea in dict.fromkeys((*origins_of(arg.raw_value), *origins_of(arg.processed_value))):
+        yield Detail(ea, "Memory source", address(ea))
     review = arg.review
     yield Detail(None, "Raw coverage", f"{review.coverage} · unique {review.unique}")
     yield Detail(None, "Interpretation", review.interpretation)

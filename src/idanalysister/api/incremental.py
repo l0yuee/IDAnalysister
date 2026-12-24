@@ -15,6 +15,7 @@ from idanalysister.api.checkpoints import (
 )
 from idanalysister.api.reporting import _atomic_output
 from idanalysister.api.results import BatchReport, CallSiteResult, ExtractionReport
+from idanalysister.core.bitslice import origins_of
 from idanalysister.core.insn_model import Instruction
 from idanalysister.typespec.data import bounded
 
@@ -69,6 +70,23 @@ class _Changes:
         pos = bisect_left(self.ordered, start)
         return pos < len(self.ordered) and self.ordered[pos] < start + max(1, width)
 
+    def include_callers(self, ex: ParamExtractor) -> bool:
+        """A call's decoded effects can change when only its callee changes.
+
+        Invalidate the caller even for the reverse transition, where a
+        formerly ordinary callee has become a PC thunk or stack probe.
+        """
+        if len(self.owners) > 4096:
+            return False
+        callers = set()
+        for owner in self.owners:
+            for ref in ex.cache.code_refs_to(owner):
+                caller = ex.port.get_func_start(ref)
+                if caller is not None:
+                    callers.add(caller)
+        self.owners.update(callers)
+        return True
+
     def affects(self, site: CallSiteResult, explicit: tuple[int, ...] | None) -> bool:
         if not self.ordered:
             return False
@@ -78,10 +96,14 @@ class _Changes:
         if site.caller_ea is None:
             return True
         for arg in site.arguments:
+            sources = set(origins_of(arg.raw_value))
+            sources.update(origins_of(arg.processed_value))
+            if not sources.isdisjoint(self.exact):
+                return True
             # Callers may explicitly supply all external dependencies on a
             # per-site basis. Missing automatic coverage otherwise means recompute.
             if arg.trace is None:
-                if explicit is None:
+                if explicit is None or not sources.issubset(explicit):
                     return True
                 continue
             if arg.trace.truncated or not arg.trace.is_complete or arg.return_trace is not None:
@@ -156,6 +178,8 @@ class IncrementalJob(BatchJob):
                 or self._stamp[0] < previous.revision[0]):
             return "revision_changed"
         if self._engine_mode != "raw" or self._extractor.return_policy is not None:
+            return "external_dependencies"
+        if not self._changes.include_callers(self._extractor):
             return "external_dependencies"
         return "selective"
 
@@ -235,7 +259,7 @@ class IncrementalJob(BatchJob):
 
 class IncrementalQueries:
     def start_incremental(
-        self, targets: Iterable[int | BatchTarget], convention: CallingConvention | None = None,
+        self, targets: Iterable[int | str | BatchTarget], convention: CallingConvention | str | None = None,
         num_args: int | None = None, arg_types: dict[int, ArgTypeSpec] | None = None, *,
         database_id: str, profile_id: str, trace: bool = False, engine_mode: str | None = None,
         checkpoint: CheckpointSource | None = None, changed_addresses: Iterable[int] | None = None,
@@ -243,7 +267,7 @@ class IncrementalQueries:
     ) -> IncrementalJob:
         """Start or resume a batch using trusted identity tokens and an optional complete edit list."""
         return IncrementalJob(
-            self, requests(targets, convention, num_args, arg_types), database_id=database_id,
+            self, requests(self, targets, convention, num_args, arg_types), database_id=database_id,
             profile_id=profile_id, trace=trace, engine_mode=engine_mode, checkpoint=checkpoint,
             changed_addresses=changed_addresses, dependencies=dependencies,
         )

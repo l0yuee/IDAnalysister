@@ -53,10 +53,10 @@ Scripts run unchanged. These results can differ for the same database:
 
 - Some values are now `Unknown`. The reason is a write 2.0.0 did not see, or a path into the code that IDA's flow chart leaves out.
 - `extract_calls` lists the callers of a jump stub instead of the stub's own jump. The jump is still listed if nobody calls the stub.
-- A `Concrete` can have `from_memory`, the address whose content it was computed from. It shows in `repr`, not in equality or reports.
+- A computed `Concrete` stores the first read address in `from_memory` and the rest in `memory_origins`. Raw JSON now has an optional `memory_origins` list containing **all** those addresses in hexadecimal. Value equality and the default diff keep their original behavior. `diff_evidence` detects source changes. Old reports cannot reconstruct missing sources.
 - Hex-Rays answers are matched by register or stack offset instead of by index.
 - A prototype without arguments, such as `int __fastcall f()`, determines the convention if you pass `num_args`.
-- 32-bit code in a 64-bit database is analyzed as 32-bit code.
+- A 64-bit x86 database is treated as 32-bit only when all relevant code segments are known to be 32-bit. Mixed-mode analysis remains limited.
 - A call from another thread than IDA's main one raises `WrongThreadError` instead of returning an empty report.
 
-Saved batch progress from 2.0.0 is not reused, because it can contain such values. Reports and review histories stay readable.
+Checkpoints from 2.0.0 and from the initial 2.0.1 build predate these dependency checks. Their results are recomputed. Reports and review histories stay readable. Keep full JSON private and review the [audit and regression cases](audit-2.0.1.md) before comparing old and new runs.

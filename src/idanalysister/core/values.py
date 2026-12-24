@@ -66,9 +66,14 @@ class Concrete(ValueLattice):
     #: like a `MemoryRef`. Set by `core.bitslice.computed`; two values are
     #: equal whatever this says.
     from_memory: int | None = field(default=None, init=False, compare=False)
+    #: Other distinct reads in the same expression or incoming paths.
+    #: Keep the original first-address attribute and value equality stable.
+    memory_origins: tuple[int, ...] = field(default=(), init=False, compare=False)
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic
         source = "" if self.from_memory is None else f", from_memory={self.from_memory:#x}"
+        if self.memory_origins:
+            source += f", memory_origins={self.memory_origins!r}"
         return f"Concrete({self.value!r}, {self.kind.name}{source})"
 
 

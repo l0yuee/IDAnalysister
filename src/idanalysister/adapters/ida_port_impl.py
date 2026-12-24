@@ -1,10 +1,8 @@
 """Concrete `IdaPort` backed by IDA's public `ida_*` Python modules.
 
-The separate UI layer deals with IDA windows. Database reads are wrapped so that a failing or
-raising underlying call is logged and degrades to the documented "not
-resolvable" return value (`None` / empty tuple) instead of propagating —
-this is the concrete mechanism behind the framework's "never crash" and
-"public API only" requirements.
+The separate UI layer deals with IDA windows. Failed database reads are
+logged and yield the documented fallback. Incorrect thread use raises
+`WrongThreadError` so that it cannot look like an empty set of results.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from idanalysister.adapters.x86_implicit import (
 )
 from idanalysister.core.ida_types import ArgLocation, ArgPart, BasicBlockInfo, FunctionPrototype, RegisterView
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
-from idanalysister.core.x86_model import X86Instruction, X86Operand
+from idanalysister.core.x86_model import X86Instruction, X86Operand, only_pushes_its_address
 from idanalysister.errors import WrongThreadError
 from idanalysister.logging_ import get_logger
 
@@ -62,15 +60,15 @@ _CC_NAME_BY_CONST: dict[int, str] | None = None
 
 
 def _safe(default: _T | Callable[[], _T] = None) -> Callable:
-    """Decorator: any `ida_*` call wrapped with this never raises past the
-    adapter boundary — it logs and returns `default` (or `default()` if
-    callable) instead."""
+    """Log SDK read failures and use the fallback, except for thread errors."""
 
     def decorator(fn: Callable[..., _T]) -> Callable[..., _T]:
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             try:
                 return fn(*args, **kwargs)
+            except WrongThreadError:
+                raise
             except Exception as exc:
                 _check_thread(exc)
                 _logger.exception("IDA adapter call failed: %s", fn.__qualname__)
@@ -88,10 +86,11 @@ def _empty_tuple() -> tuple:
 def _check_thread(exc: Exception) -> None:
     """Every IDA function fails on any thread but the main one. Treating
     that like one failed lookup would give a report without call sites."""
-    if isinstance(exc, RuntimeError) and "main thread" in str(exc):
-        raise WrongThreadError(
-            "IDA can only be used from its main thread; wrap the call in ida_kernwin.execute_sync(...)"
-        ) from exc
+    if isinstance(exc, RuntimeError) and "main thread" in str(exc).lower():
+        raise WrongThreadError(_THREAD_MESSAGE) from exc
+
+
+_THREAD_MESSAGE = "IDA can only be used from its main thread. Wrap the call in ida_kernwin.execute_sync(...)"
 
 
 #: How far into a function to look for a register argument being read.
@@ -115,6 +114,16 @@ class IdaPortImpl(IdaPort):
         # target of a call -> register it returns its return address in
         self._address_thunks: dict[int, int | None] = {}
         self._arm_registers: dict[str, int] | None = None
+
+    def ensure_main_thread(self) -> None:
+        """Check before a cache hit can bypass the SDK's own thread checks."""
+        try:
+            import ida_pro
+        except ImportError:
+            return
+        check = getattr(ida_pro, "is_main_thread", None)
+        if check is not None and not check():
+            raise WrongThreadError(_THREAD_MESSAGE)
 
     @_safe(default="unknown")
     def architecture(self) -> str:
@@ -160,13 +169,15 @@ class IdaPortImpl(IdaPort):
     # -- instruction decoding -------------------------------------------------
     @_safe(default=None)
     def decode_at(self, ea: int) -> Instruction | None:
+        insn = self._raw_instruction(ea)
+        return None if insn is None else self._convert_instruction(insn)
+
+    @staticmethod
+    def _raw_instruction(ea: int):
         import ida_ua
 
         insn = ida_ua.insn_t()
-        length = ida_ua.decode_insn(insn, ea)
-        if length <= 0:
-            return None
-        return self._convert_instruction(insn)
+        return insn if ida_ua.decode_insn(insn, ea) > 0 else None
 
     @_safe(default=False)
     def is_instruction_head(self, ea: int) -> bool:
@@ -207,6 +218,14 @@ class IdaPortImpl(IdaPort):
                 refs.append(xref.frm)
             elif xref.type in (ida_xref.fl_JN, ida_xref.fl_JF) and self.get_func_start(xref.frm) != ea:
                 refs.append(xref.frm)
+            elif xref.type == getattr(ida_xref, "dr_R", None) and self.import_name(ea) is not None:
+                # A call through a declared import slot can have only a
+                # data reference. Ordinary reads and table indices are not
+                # evidence for a transfer through this particular slot.
+                transfer = self.decode_at(xref.frm)
+                if (transfer is not None and (transfer.is_call or transfer.mnem == "jmp")
+                        and _absolute_slot(transfer) == ea):
+                    refs.append(xref.frm)
         return tuple(sorted(set(refs)))
 
     @_safe(default=_empty_tuple)
@@ -217,7 +236,7 @@ class IdaPortImpl(IdaPort):
         # refers to the function may be that slot.
         sources = {xref.frm for xref in idautils.XrefsTo(ea, 0)}
         slots = [source for source in sources if self.get_func_start(source) is None]
-        for slot in slots[:16]:
+        for slot in slots:
             sources.update(xref.frm for xref in idautils.XrefsTo(slot, 0))
         starts = {self.get_func_start(source) for source in sources} - {None, ea}
         return tuple(sorted(start for start in starts if self._stands_for(start, ea)))
@@ -225,13 +244,35 @@ class IdaPortImpl(IdaPort):
     def _stands_for(self, start: int, ea: int) -> bool:
         """Whether all that the function at `start` does is jump to `ea`.
         IDA marks such functions for imports, not all of the others."""
-        if ea in (self.thunk_target(start) or ()):
-            return True
+        # A thunk annotation describes a destination. An adjustor thunk
+        # may still change an argument before reaching that destination.
         jump = self.decode_at(start)
-        if jump is None or jump.mnem != "jmp" or jump.next_ea != self.get_func_end(start):
+        for _ in range(4):
+            if jump is None or jump.mnem not in ("endbr32", "endbr64", "nop"):
+                break
+            jump = self.decode_at(jump.next_ea)
+        if jump is None or jump.mnem != "jmp":
+            return False
+        end = self.get_func_end(start)
+        if end is None or jump.next_ea > end:
+            return False
+        marked = self.thunk_target(start)
+        if jump.next_ea != end and marked is None:
             return False
         target = jump.operand(0)
-        return target is not None and target.kind is OperandKind.NEAR and target.addr == ea
+        if target is not None and target.kind is OperandKind.NEAR:
+            return target.addr == ea
+        slot = _absolute_slot(jump)
+        if slot is None:
+            return False
+        if slot == ea:
+            return self.import_name(ea) is not None or (marked is not None and marked[1] == ea)
+        # A writable import slot can change independently of the target
+        # address reported in IDA's thunk metadata.
+        if marked is None or marked[0] != ea or self.import_name(slot) is not None:
+            return False
+        width = self.pointer_size()
+        return self.is_read_only(slot, width) and self.read_int(slot, width) == ea
 
     # -- names --------------------------------------------------------------------
     @_safe(default=None)
@@ -247,6 +288,10 @@ class IdaPortImpl(IdaPort):
         # `_TlsGetValue@4`, and `__imp__TlsGetValue@4` for the slot of the
         # import, through which calls may go directly as well.
         matches = [(other, ea) for ea, other in idautils.Names() if undecorated(other) == name]
+        # An import slot and its stub can describe the same function.
+        # Different byte counts or calling conventions cannot be conflated.
+        if len({other.removeprefix("__imp_") for other, _ in matches}) > 1:
+            return None
         return min(matches, key=lambda match: not match[0].startswith("__imp_"))[1] if matches else None
 
     @_safe(default=_empty_tuple)
@@ -380,15 +425,27 @@ class IdaPortImpl(IdaPort):
         return self._with_outside_entries(tuple(blocks), pfn.start_ea)
 
     def _with_outside_entries(self, blocks: tuple[BasicBlockInfo, ...], func_ea: int) -> tuple[BasicBlockInfo, ...]:
-        """Add what the flow chart leaves out: that a block is also reached
-        from another function (the `.cold` part GCC splits off, a tail two
-        functions share), called, or a target of a jump IDA couldn't follow.
-        The place it comes from is listed as a predecessor. Being in no
-        block, it stops every walk that would have to go on there."""
-        lost_jump = any(self._is_unresolved_jump(block) for block in blocks)
+        """Mark unrepresented calls, shared tails and indirect entries.
+
+        A missing predecessor stops a walk that depends on that edge.
+        """
+        import ida_idaapi
+
+        lost_jump = any(self._is_unresolved_jump(block) for block in blocks if block.start_ea < block.end_ea)
+        starts = {block.start_ea for block in blocks}
         completed = []
         for block in blocks:
-            source = None if block.start_ea == func_ea else self._outside_entry(block, func_ea, lost_jump)
+            # IDA represents a tail transfer out of the function by an
+            # empty exit node. Other callers of its destination cannot
+            # supply a path through the function currently being analysed.
+            if block.start_ea == func_ea or block.start_ea >= block.end_ea:
+                completed.append(block)
+                continue
+            source = self._outside_entry(block, func_ea, lost_jump)
+            # A local call or an address-taking instruction can itself
+            # start a block. Do not mistake that reference for a CFG edge.
+            if source in starts:
+                source = ida_idaapi.BADADDR
             if source is not None and source not in block.pred_starts:
                 block = replace(block, pred_starts=tuple(sorted((*block.pred_starts, source))))
             completed.append(block)
@@ -412,7 +469,7 @@ class IdaPortImpl(IdaPort):
             if self.get_func_start(source) != func_ea:
                 return source
             instr = self.decode_at(source)
-            if instr is not None and instr.is_call:
+            if instr is not None and instr.is_call and not only_pushes_its_address(instr):
                 return source
             source = ida_xref.get_next_fcref_to(block.start_ea, source)
         if lost_jump:
@@ -509,8 +566,10 @@ class IdaPortImpl(IdaPort):
 
         details = ida_typeinf.func_type_data_t()
         hidden = 0  # arguments in `details` that the source code doesn't show
+        indirect_result = False
+        aapcs64 = self.architecture() == "aarch64"
         if not tif.get_func_details(details):
-            details, hidden = _details_with_result_pointer(tif)
+            details, hidden = _details_with_result_pointer(tif, aapcs64=aapcs64)
             if details is None:
                 # Where its arguments are is beyond IDA, but how many there
                 # are isn't. Falling back to a template would give each the
@@ -519,20 +578,21 @@ class IdaPortImpl(IdaPort):
                 if not tif.get_func_details(details, ida_typeinf.GTD_NO_ARGLOCS):
                     return None
                 return FunctionPrototype(
-                    calling_convention=_calling_convention_name(details.get_cc()),
+                    calling_convention="aapcs64" if aapcs64 else _calling_convention_name(details.get_cc()),
                     arg_locations=(),
                     is_variadic=_is_variadic(details.get_cc()),
                     arg_count=len(details),
                     guessed=guessed,
                     return_size=0,
                 )
+            indirect_result = True
 
         if guessed and not len(details):
             # A guess that found no arguments found nothing: it is not
             # evidence that the function takes none.
             return None
 
-        cc_name = "aapcs64" if self.architecture() == "aarch64" else _calling_convention_name(details.get_cc())
+        cc_name = "aapcs64" if aapcs64 else _calling_convention_name(details.get_cc())
         locations = []
         for index in range(len(details) - hidden):
             arg = details[index + hidden]
@@ -570,7 +630,7 @@ class IdaPortImpl(IdaPort):
                 else:
                     _logger.debug("Unsupported location for %s arg %d", hex(func_ea), index)
 
-        if hidden:
+        if indirect_result:
             width, is_void = 0, False  # a struct, written through that pointer
         else:
             width, is_void = (None, False) if guessed else self._scalar_return_info(details)
@@ -983,25 +1043,31 @@ class IdaPortImpl(IdaPort):
         if is_no_op(mnem, same, first.dtype_size, self.pointer_size(), own_address):
             written[:] = [False] * len(written)
 
+    @_safe(default=None)
     def _return_address_register(self, target: int) -> int | None:
         """The register in which the function at `target` returns its own
         return address: `mov ebx, [esp]; ret`, which position-independent
         32-bit code calls to learn where it is."""
         if target not in self._address_thunks:
-            self._address_thunks[target] = None
-            load = self.decode_at(target)
-            after = None if load is None or load.mnem != "mov" else self.decode_at(load.next_ea)
-            if after is not None and after.mnem.startswith("ret"):
+            # Looking through decode_at here recursively probes arbitrary
+            # chains of functions that start with another call.
+            entry = self._raw_instruction(target)
+            result = None
+            if entry is not None and (entry.get_canon_mnem() or "").lower() == "mov":
+                load = self._convert_instruction(entry)
                 dst, src = load.operand(0), load.operand(1)
+                sp = self.stack_pointer_reg()
                 if (
-                    dst.kind is OperandKind.REG
-                    and dst.dtype_size == self.pointer_size()
-                    and src.is_memory
-                    and src.reg == self.stack_pointer_reg()
-                    and src.disp == 0
-                    and not src.has_index
+                    dst is not None and dst.kind is OperandKind.REG and dst.reg not in (None, sp)
+                    and src is not None and src.is_memory and sp is not None and src.reg == sp
+                    and src.segment_reg is None and src.segment_name is None
+                    and src.disp == 0 and not src.has_index
+                    and dst.dtype_size == src.dtype_size == self.pointer_size()
                 ):
-                    self._address_thunks[target] = dst.reg
+                    after = self._raw_instruction(load.next_ea)
+                    if after is not None and (after.get_canon_mnem() or "").lower() in ("ret", "retn"):
+                        result = dst.reg
+            self._address_thunks[target] = result
         return self._address_thunks[target]
 
     def _allocates_stack(self, target: int) -> bool:
@@ -1018,14 +1084,17 @@ class IdaPortImpl(IdaPort):
         before setting it, as a `__fastcall` or `__thiscall` function does."""
         if self.pointer_size() != 4:
             return False
-        candidates = {self.register_by_name(name) for name in ("ecx", "edx", "eax")}
+        ecx = self.register_by_name("ecx")
+        candidates = {ecx, self.register_by_name("edx"), self.register_by_name("eax")} - {None}
         ea = func_ea
         for _ in range(_ENTRY_SCAN_INSTRUCTIONS):
             instr = self.decode_at(ea)
             if instr is None or not candidates or self.get_func_start(ea) != func_ea:
                 return False
-            if instr.is_push:
-                # MSVC's `push ecx` makes room for a local.
+            pushed = instr.operand(0) if instr.is_push else None
+            if pushed is not None and pushed.kind is OperandKind.REG and pushed.reg == ecx:
+                # MSVC's `push ecx` makes room for a local. A push through
+                # that register still consumes its incoming pointer.
                 ea = instr.next_ea
                 continue
             cleared = instr.mnem in ("xor", "sub") and len({(op.kind, op.reg) for op in instr.operands}) == 1
@@ -1042,7 +1111,8 @@ class IdaPortImpl(IdaPort):
             for op in instr.operands:
                 if op.kind is OperandKind.REG and instr.is_written(op.number):
                     view = self.register_view(op.reg, op.dtype_size)
-                    candidates.discard(op.reg if view is None else view.parent)
+                    if view is not None and view.write_defines_parent:
+                        candidates.discard(view.parent)
             candidates.difference_update(instr.implicit_reg_writes)
             ea = instr.next_ea
         return False
@@ -1177,6 +1247,14 @@ class IdaPortImpl(IdaPort):
         return (None, None) if name is None else (insn.segpref, name)
 
 
+def _absolute_slot(transfer: Instruction) -> int | None:
+    target = transfer.operand(0)
+    if (target is not None and target.kind is OperandKind.MEM_DIRECT and not target.has_index
+            and target.segment_reg is None and target.segment_name is None):
+        return target.addr
+    return None
+
+
 def _reg_name(reg: int) -> str | None:
     try:
         import ida_idp
@@ -1233,10 +1311,14 @@ def _is_variadic(cc: int) -> bool:
     return (cc & ida_typeinf.CM_CC_MASK) == ida_typeinf.CM_CC_ELLIPSIS
 
 
-def _details_with_result_pointer(tif):
-    """`(func_type_data_t, 1)` for a function that returns a large struct,
-    with the pointer to the place for it as an ordinary first argument;
-    `(None, 0)` if that isn't what keeps IDA from locating the arguments."""
+def _details_with_result_pointer(tif, *, aapcs64: bool):
+    """Recompute argument locations for an indirect aggregate return.
+
+    Return the new details and the number of synthetic leading arguments.
+    AAPCS64 reserves X8 for the result pointer, leaving X0–X7 and the
+    ordinary stack arguments unchanged. The temporary scalar return type
+    is only for the SDK's location calculation.
+    """
     import ida_typeinf
 
     nothing = None, 0
@@ -1248,12 +1330,13 @@ def _details_with_result_pointer(tif):
     pointer = ida_typeinf.tinfo_t()
     if not pointer.create_ptr(plain.rettype):
         return nothing
-    result = ida_typeinf.funcarg_t()
-    result.type = pointer
-    plain.insert(plain.begin(), result)
+    if not aapcs64:
+        result = ida_typeinf.funcarg_t()
+        result.type = pointer
+        plain.insert(plain.begin(), result)
     plain.rettype = pointer
     explicit = ida_typeinf.tinfo_t()
     details = ida_typeinf.func_type_data_t()
     if not explicit.create_func(plain) or not explicit.get_func_details(details):
         return nothing
-    return details, 1
+    return details, 0 if aapcs64 else 1

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from idanalysister.core.bitslice import computed, origins_of, with_origins
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.postproc.base import PostProcessor
@@ -58,7 +59,7 @@ class CStringDeref(PostProcessor):
         text = port.read_cstring(addr, limit)
         if text is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no C string at {addr:#x}")
-        return Concrete(text, ValueKind.STRING)
+        return with_origins(Concrete(text, ValueKind.STRING), (*origins_of(value), addr))
 
 
 class WideStringDeref(PostProcessor):
@@ -77,7 +78,7 @@ class WideStringDeref(PostProcessor):
         text = port.read_wstring(addr, limit)
         if text is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no UTF-16 string at {addr:#x}")
-        return Concrete(text, ValueKind.STRING)
+        return with_origins(Concrete(text, ValueKind.STRING), (*origins_of(value), addr))
 
 
 class HexFormat(PostProcessor):
@@ -87,7 +88,7 @@ class HexFormat(PostProcessor):
         if not isinstance(value, Concrete) or not isinstance(value.value, int):
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not an integer value")
         sign = "-" if value.value < 0 else ""
-        return Concrete(f"{sign}{abs(value.value):#x}", ValueKind.STRING)
+        return computed(f"{sign}{abs(value.value):#x}", ValueKind.STRING, value)
 
 
 class IntCast(PostProcessor):
@@ -100,7 +101,7 @@ class IntCast(PostProcessor):
         addr = _address_of(value)
         if addr is None:
             return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, detail="not an integer-shaped value")
-        return Concrete(addr, ValueKind.INT)
+        return computed(addr, ValueKind.INT, value)
 
 
 class StructFieldDeref(PostProcessor):
@@ -134,7 +135,7 @@ class StructFieldDeref(PostProcessor):
         raw = port.read_int(addr, self.size, self.signed)
         if raw is None:
             return unknown(UnknownReason.MEMORY_READ_FAILED, detail=f"no data at {addr:#x}")
-        return Concrete(raw, ValueKind.INT)
+        return with_origins(Concrete(raw, ValueKind.INT), (*origins_of(value), addr))
 
 
 def record_static_read(

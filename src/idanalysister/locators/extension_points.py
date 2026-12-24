@@ -31,9 +31,9 @@ call `register_example` to add it, exactly as a user would add their own.
 
 from __future__ import annotations
 
-from idanalysister.core.bitslice import int_of, opaque
+from idanalysister.core.bitslice import computed, int_of, opaque
 from idanalysister.core.insn_model import Instruction, OperandKind
-from idanalysister.core.values import Concrete, ValueKind
+from idanalysister.core.values import ValueKind
 from idanalysister.locators.base import Locator, LocatorOutcome, LocatorRegistry, ResolutionContext
 
 #: Mask width in bits used to fold `not` results — best-effort, keyed off
@@ -63,7 +63,7 @@ class NotLocator(Locator):
             return LocatorOutcome.resolved(opaque(prior))
         width_bits = (dst.dtype_size or 4) * _BITS_PER_BYTE
         mask = (1 << width_bits) - 1
-        return LocatorOutcome.resolved(Concrete(~prior_int & mask, ValueKind.INT))
+        return LocatorOutcome.resolved(computed(~prior_int & mask, ValueKind.INT, prior))
 
 
 def register_example(registry: LocatorRegistry) -> None:

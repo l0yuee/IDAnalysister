@@ -10,7 +10,7 @@ import pytest
 from idanalysister import CDECL, ParamExtractor, Symbolic, Unknown
 from idanalysister.core.bitslice import int_of
 
-from .conftest import function_ea, open_fixture, sites_in, symbol_ea
+from .conftest import function_bounds, function_ea, open_fixture, sites_in, symbol_ea
 
 pytestmark = pytest.mark.requires_ida
 
@@ -57,9 +57,28 @@ def test_local_written_by_a_finally_block(effects32):
 
     # (IDA has no exception tables here to tell that it is no function.)
     handler = symbol_ea("finally_block.finally")
-    end = ida_funcs.get_func(handler).end_ea
+    end = function_bounds(handler).end_ea
     assert ida_funcs.del_func(handler) and ida_funcs.set_func_end(function_ea("finally_block"), end)
     assert isinstance(passed_by("finally_block", convention=CDECL, num_args=1)[0], Unknown)
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_cached_queries_still_require_main_thread(effects32, auto):
+    import ida_pro
+    from concurrent.futures import ThreadPoolExecutor
+
+    from idanalysister.errors import WrongThreadError
+
+    if not hasattr(ida_pro, "is_main_thread"):
+        pytest.skip("SDK thread guard unavailable")
+    with ParamExtractor(auto_invalidate=auto) as ex:
+        target = function_ea("sink")
+        before = ex.extract_calls(target, CDECL, 1)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(ex.extract_calls, target, CDECL, 1)
+            with pytest.raises(WrongThreadError, match="execute_sync"):
+                future.result(timeout=5)
+        assert ex.extract_calls(target, CDECL, 1) == before
 
 
 @pytest.mark.parametrize("caller, expected", [("probed_by_callee", 7), ("copied_base", 2), ("address_16_bit", 0x33)])

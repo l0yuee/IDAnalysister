@@ -108,7 +108,7 @@ class Replay:
         return None
 
     def address(self, op: Operand, size: int) -> MemoryLocation | None:
-        if op.segment_name or op.segment_reg is not None:
+        if op.address_size or op.segment_name or op.segment_reg is not None:
             return None
         displacement = op.disp
         if op.has_index:
@@ -141,10 +141,13 @@ class Replay:
         delta = self.displacement(insn)
         if delta is not None and 0 < -delta <= size:
             size = -delta
-        location = self.stack(-size, size)
         value = self.operand(insn, source) if source else _UNSUPPORTED
         if source and source.kind is OperandKind.IMMEDIATE and 0 < source.dtype_size < size:
             value = sign_extend_value(value, source.dtype_size * 8, size * 8)
+        self.push_value(insn, value, size)
+
+    def push_value(self, insn: Instruction, value: ValueLattice, size: int) -> None:
+        location = self.stack(-size, size)
         self.set_stack(location)
         if location is None:
             self.store.invalidate(insn.ea, "possible_alias", "unknown push destination")
@@ -224,7 +227,7 @@ class Replay:
         writes = [op for op in insn.operands if insn.is_written(op.number)]
         memory = [op for op in writes if op.is_memory]
         registers = [op for op in writes if op.kind is OperandKind.REG]
-        if insn.mnem in ("syscall", "sysenter", "int", "svc", "hvc", "smc"):
+        if insn.enters_kernel or insn.mnem in ("syscall", "sysenter", "int", "svc", "hvc", "smc"):
             raise Stop("unknown system call effects", UnknownReason.INDIRECT_CONTROL_FLOW)
         if (insn.is_repeated or insn.may_write_other_memory or insn.mnem == "enter"
                 or insn.mnem.startswith(("pushf", "pusha")) or any(op.kind is OperandKind.SPECIAL for op in writes)):

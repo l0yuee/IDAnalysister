@@ -7,6 +7,7 @@ from math import isfinite
 from struct import pack, unpack
 from typing import TYPE_CHECKING
 
+from idanalysister.core.bitslice import origins_of, with_origins
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.postproc.base import CallContext, ContextProcessor
@@ -99,7 +100,10 @@ class Interpret(ContextProcessor):
     ) -> ValueLattice:
         try:
             raw = _constant(value)
-            return _Decoder(self, port, context, recorder).decode(self.data_type, raw)
+            decoder = _Decoder(self, port, context, recorder)
+            result = decoder.decode(self.data_type, raw)
+            origins = (*origins_of(value), *decoder.origins)
+            return with_origins(result, origins) if origins else result
         except _Failure as exc:
             return exc.value
         except Exception:
@@ -125,6 +129,9 @@ class _Decoder:
         self.declarations = MAX_ELEMENTS * 2
         self.named_nodes = MAX_ELEMENTS * 2
         self.label_chars = MAX_BYTES
+        # Track logical read starts once, even for strings decoded byte by
+        # byte. Replay uses its own locations and never publishes this map.
+        self.origins: dict[int, None] = {}
 
     def _depth(self, depth: int) -> None:
         if depth > self.max_depth:
@@ -214,11 +221,15 @@ class _Decoder:
             if spec.length_from_arg < len(self.context.raw_assumptions):
                 for code in self.context.raw_assumptions[spec.length_from_arg]:
                     self.recorder.assume(code, self.context.call_ea)
-        length = _constant(self.context.argument(spec.length_from_arg))
+        sibling = self.context.argument(spec.length_from_arg)
+        length = _constant(sibling)
         if type(length) is not int or length < 0:
             raise _Failure("expected a non-negative integer length")
         if length > spec.max_length:
             raise _Failure("buffer length exceeds max_length", UnknownReason.BUDGET_EXCEEDED)
+        self.origins.update(dict.fromkeys(origins_of(sibling)))
+        if length:
+            self.origins[address] = None
         return Concrete(self._bytes(address, length, "buffer"), ValueKind.BYTES)
 
     def _string(self, spec: DataType, address: int) -> Concrete:
@@ -250,6 +261,8 @@ class _Decoder:
     def _at(self, spec: DataType, address: int, depth: int) -> Concrete:
         """Read an inline object. Only embedded pointers require loading an address first."""
         spec, depth = self._resolve(spec, depth)
+        if spec.kind not in ("array", "struct", "buffer"):
+            self.origins[address] = None
         if spec.kind == "pointer":
             address = int.from_bytes(self._bytes(address, self.word, spec.kind), "little")
             return self._at(spec.element, address, depth + 1)

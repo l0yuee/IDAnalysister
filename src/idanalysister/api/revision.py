@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from idanalysister.adapters.ida_port import IdaPort
 from idanalysister.adapters.idb_events import TypeEvent
 from idanalysister.core.insn_cache import InstructionCache
+from idanalysister.errors import WrongThreadError
 from idanalysister.logging_ import get_logger
 
 _logger = get_logger("api.revision")
@@ -43,6 +44,7 @@ class RevisionGuard:
         self._closed = False
         self._detach = None
         self._counter = getattr(port, "database_revision", None) if enabled else None
+        self._ensure_main_thread = getattr(port, "ensure_main_thread", None)
         # Hooks must not hold the extractor, guard or cache alive. They
         # only update local flags while IDA is mutating the database.
         self._events = _Events()
@@ -53,6 +55,8 @@ class RevisionGuard:
                 unsubscribe = observe(self._events.notify)
                 if unsubscribe is not None:
                     self._detach = weakref.finalize(self, unsubscribe)
+            except WrongThreadError:
+                raise
             except Exception:
                 _logger.exception("Database notifications unavailable, disabling cross-query cache reuse")
                 self._reliable = False
@@ -73,8 +77,12 @@ class RevisionGuard:
     def sync(self) -> tuple[int | None, int]:
         if self._closed:
             raise RuntimeError("ParamExtractor is closed")
+        if self._ensure_main_thread is not None:
+            self._ensure_main_thread()
         try:
             number = self._counter() if self._counter is not None else 0
+        except WrongThreadError:
+            raise
         except Exception:
             _logger.exception("Could not read database change counter")
             number = None

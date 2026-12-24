@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from idanalysister.api.results import _JsonResult
 from idanalysister.conventions.base import CallingConvention, EntrySlot
-from idanalysister.core.bitslice import adjust_argument, extend_argument, int_of, opaque, slice_value
+from idanalysister.core.bitslice import adjust_argument, computed, extend_argument, int_of, opaque, slice_value
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
     ArgumentValue,
@@ -62,7 +62,7 @@ def _transform(value: ValueLattice, width: int, op: Transform) -> ValueLattice:
             return adjust_argument(value, op.operand, size)
         data = int_of(value)
         if data is not None:
-            return Concrete((data + op.operand) & ((1 << (8 * size)) - 1))
+            return computed((data + op.operand) & ((1 << (8 * size)) - 1), ValueKind.INT, value)
     if op.operation in ("zext", "sext") and size >= width:
         if isinstance(value, ArgumentValue):
             return extend_argument(value, size, signed=op.operation == "sext")
@@ -71,7 +71,7 @@ def _transform(value: ValueLattice, width: int, op: Transform) -> ValueLattice:
             data &= (1 << (8 * width)) - 1
             if op.operation == "sext" and data & (1 << (8 * width - 1)):
                 data -= 1 << (8 * width)
-            return Concrete(data & ((1 << (8 * size)) - 1))
+            return computed(data & ((1 << (8 * size)) - 1), ValueKind.INT, value)
     return unknown(UnknownReason.UNSUPPORTED_OPERAND_SHAPE, "incompatible scalar transformation")
 
 

@@ -87,6 +87,10 @@ class PrototypeConvention(CallingConvention):
         # caller knows of. They go where the function's convention puts the
         # next ones.
         template = self._template(port)
+        if not declared and template is not None:
+            # Use the ABI's normal push/register layout. Keep this wrapper
+            # so callers can still see that the declaration was extended.
+            return template.slots(num_args, port)
         further = None if template is None else template.slots_after(declared, num_args, port)
         return declared + (further or [_nowhere(index) for index in range(len(declared), num_args)])
 

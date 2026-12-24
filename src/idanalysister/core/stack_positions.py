@@ -20,8 +20,9 @@ A space belongs to one execution of the instruction that starts it. The next
 time round a loop it is a different piece of the stack under the same name,
 so nothing may be carried across a space's starting point.
 
-IDA's stack deltas supply the effect of `push`, `pop` and `call`; explicit
-assignments to the stack pointer are evaluated here.
+IDA's stack deltas usually supply the effect of `push`, `pop` and `call`.
+Explicit assignments and missing changes on known stack operations are
+evaluated here.
 """
 
 from __future__ import annotations
@@ -448,20 +449,38 @@ class StackPositions:
         """The state after `instr`; `state` itself if nothing changes.
         While `recording`, the number of the block."""
         updates: dict[int, StackAddress | None] = {}
-        if instr.is_call:
-            if only_pushes_its_address(instr):
-                return state
+        if instr.is_call and not only_pushes_its_address(instr):
             updates = dict.fromkeys(self._destroyed_by_call)
+            updates.update(dict.fromkeys(reg for reg in instr.implicit_reg_writes if reg != self.sp_reg))
             updates.update(dict.fromkeys(reg for reg, _value in instr.call_results))
             if runs_part_of_own_function(instr):
                 updates.update(dict.fromkeys(state.registers, _ANYWHERE))
             sp = state.sp
-            if instr.moves_stack_pointer and self._delta(instr.ea) == self._delta_after(instr):
-                highest = self._stack_pointer_address(state.sp, instr.ea)
-                sp = self._start_space(instr, highest, self._delta_after(instr), recording)
-                state = _State(state.sp, _leaving_space(state.registers, sp.space))
+            if instr.moves_stack_pointer:
+                before, after = self._delta(instr.ea), self._delta_after(instr)
+                if before is None or after is None or before == after:
+                    highest = self._stack_pointer_address(state.sp, instr.ea)
+                    sp = self._start_space(instr, highest, after, recording)
+                    state = _State(state.sp, _leaving_space(state.registers, sp.space))
             return self._updated(state, sp, updates)
         sp, moved = state.sp, False
+        if instr.is_push or only_pushes_its_address(instr):
+            # IDA may leave the delta unchanged even though the operation
+            # pushes a word. This includes CALL to the next instruction.
+            before = self._delta(instr.ea)
+            if before is not None and before == self._delta_after(instr):
+                sp = _StackPointer(sp.space, sp.correction - instr.push_width(self.port.pointer_size()))
+            if instr.is_call:
+                return self._updated(state, sp, updates)
+        elif instr.mnem == "pop" and len(instr.operands) == 1:
+            # The matching POP in a call-next/POP pair may also have a
+            # flat stack delta. A POP into SP itself is handled below.
+            dst = instr.operands[0]
+            before = self._delta(instr.ea)
+            if (dst.kind is OperandKind.REG and dst.reg != self.sp_reg
+                    and dst.dtype_size in (2, self.port.pointer_size())
+                    and before is not None and before == self._delta_after(instr)):
+                sp = _StackPointer(sp.space, sp.correction + dst.dtype_size)
         implicit = set(instr.implicit_reg_writes)
         if implicit:
             updates = dict.fromkeys(implicit)

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Self
 
 from idanalysister.api.comparison import ComparisonStatus
 from idanalysister.api.assessment import EvidenceLevel
+from idanalysister.core.bitslice import origins_of
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.values import (
     Concrete,
@@ -154,12 +155,21 @@ def _payload_key(data: object) -> tuple:
     return freeze(data, 0)
 
 
+def _memory_key(value: Concrete) -> tuple:
+    # Only invoked after _payload_key has bounded and validated the aggregate.
+    origins = tuple(sorted(origins_of(value)))
+    if type(value.value) is AggregateValue:
+        return origins, tuple((k, _memory_key(field)) for k, field in value.value.items)
+    return origins
+
+
 def _key(value: ValueLattice, *, portable: bool = False) -> tuple:
     """Keep memory addresses in diffs. Grouping has already unwrapped reads."""
     addresses, leaf = _unwrap(value)
     if type(leaf) is Concrete:
         data = bytes(leaf.value) if portable and type(leaf.value) is bytearray else leaf.value
-        return addresses, Concrete, leaf.kind, _payload_key(data)
+        key = addresses, Concrete, leaf.kind, _payload_key(data)
+        return (*key, _memory_key(leaf)) if portable else key
     if type(leaf) in (Symbolic, Unknown, MutatedRegion):
         return addresses, leaf
     return addresses, object, id(leaf)

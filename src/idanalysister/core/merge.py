@@ -54,8 +54,8 @@ def join(a: ValueLattice, b: ValueLattice) -> ValueLattice:
             # `kind` is a formatting hint, not part of the value: `mov eax,
             # offset x` and `lea eax, x` agree. Keep the more telling one.
             kept, other = (b, a) if b.kind is ValueKind.POINTER else (a, b)
-            if origin_of(kept) is None and origin_of(other) is not None:
-                return computed(kept.value, kept.kind, other)
+            if origin_of(other) is not None:
+                return computed(kept.value, kept.kind, a, b)
             return kept
         detail = "different concrete values"
         if _number(a.value) and _number(b.value):
@@ -89,6 +89,15 @@ def join_all(values: Iterable[ValueLattice]) -> ValueLattice:
     if not values:
         return unknown(UnknownReason.NO_DEFINITION_FOUND)
     result = values[0]
+    # A fan-in with many identical constants from different reads should
+    # collect all origins once, rather than copying a growing tuple per arm.
+    if type(result) is Concrete and type(result.value) is int and len(values) > 1 and all(
+        type(v) is Concrete and type(v.value) is int and v.value == result.value for v in values
+    ):
+        kind = ValueKind.POINTER if any(v.kind is ValueKind.POINTER for v in values) else result.kind
+        if result.kind is kind and not any(origin_of(v) is not None for v in values):
+            return result
+        return computed(result.value, kind, *values)
     for value in values[1:]:
         result = join(result, value)
     return result
@@ -102,7 +111,7 @@ def join_registers(values: Iterable[ValueLattice]) -> ValueLattice:
     low 32 bits. Both still agree on ECX.
     """
     incoming = list(values)
-    if incoming and all(v == incoming[0] for v in incoming[1:]):
+    if incoming and not isinstance(incoming[0], (Concrete, MemoryRef)) and all(v == incoming[0] for v in incoming[1:]):
         return incoming[0]
     if not incoming or not all(isinstance(v, (ArgumentValue, SplitRegister)) for v in incoming):
         return join_all(incoming)
@@ -128,6 +137,8 @@ def join_registers(values: Iterable[ValueLattice]) -> ValueLattice:
 def widen_register(previous: ValueLattice, current: ValueLattice, widened: Unknown) -> ValueLattice:
     """Forget a changing expression while preserving an invariant byte."""
     if previous == current:
+        if isinstance(previous, (Concrete, MemoryRef)):
+            return join(previous, current)
         return current
     if isinstance(previous, (ArgumentValue, SplitRegister)) and isinstance(current, (ArgumentValue, SplitRegister)):
         common = join_registers((previous, current))

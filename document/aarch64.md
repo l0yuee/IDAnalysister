@@ -44,6 +44,8 @@ Direct `BL` and unconditional `B` are accepted at a call site. Check that a `B` 
 
 ## Supported instruction forms and limits
 
+When a large structure is returned indirectly under AAPCS64, the result address uses X8. Integer arguments still begin at X0. The first eight use X0–X7 and subsequent word-sized arguments begin at stack offsets 0 and 8. The [native regression](../tests/integration/test_revision_aapcs64.py) checks this layout. It does not attempt to decode the returned structure.
+
 - The adapter preserves register widths and recognizes `MOV`, `MOVZ`, `MOVN`, `MOVK`, `ADR`, `ADRP` and IDA's combined `ADRL`. A standalone `MOVK` needs evidence for the preserved bits. Arithmetic wraps to the destination width.
 - Three-operand integer forms include `ADD`, `SUB`, `MUL`, `AND`, `ORR`, `EOR`, `LSL`, `LSR` and `ASR`. The adapter recovers the shift on an immediate addition or subtraction. An unsupported extension or shift on a register operand stops constant folding.
 - Backward lookup handles scalar `LDR` and `STR` families, unscaled and selected sign-extending variants, and distinct halves of `LDP`, `STP`, `LDNP`, `STNP` and `LDPSW`. The native decoder checks the encoding for the actual transfer width. For example, IDA can expose `STRB W5` with canonical name `STR` and a four-byte register, even though it changes only one byte.

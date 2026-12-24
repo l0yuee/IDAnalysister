@@ -126,15 +126,40 @@ class HexraysBackend:
                     return 0
                 args = insn.d.f.args
                 values, places = {}, {}
+                occupied = set()
+                ranges = []
                 for index in range(len(args)):
                     arg = args[index]
                     value = convert(arg)
                     if index < num_args:
                         values[index] = value
-                    if arg.argloc.is_reg1():
-                        places["register", arg.argloc.reg1()] = arg.size, value
-                    elif arg.argloc.is_stkoff():
-                        places["stack", arg.argloc.stkoff()] = arg.size, value
+                    loc = arg.argloc
+                    if loc.is_reg1():
+                        place = ("register", loc.reg1())
+                        partial = bool(loc.regoff())
+                    elif loc.is_stkoff():
+                        place = ("stack", loc.stkoff())
+                        partial = False
+                        ranges.append((place[1], place[1] + arg.size))
+                    else:
+                        continue
+                    # A partial register or two descriptions for one
+                    # physical slot cannot establish its whole value.
+                    if partial or place in occupied:
+                        places.pop(place, None)
+                    else:
+                        places[place] = arg.size, value
+                    occupied.add(place)
+                # Stack arguments can overlap even with distinct offsets.
+                # In offset order the furthest prior end detects containment
+                # as well as overlap chains. Keep adjacent ranges independent.
+                last = end = None
+                for offset, stop in sorted(ranges):
+                    if end is not None and offset < end:
+                        places.pop(("stack", last), None)
+                        places.pop(("stack", offset), None)
+                    if end is None or stop > end:
+                        last, end = offset, stop
                 self.result = CallArguments(values, places)
                 return 1  # stop visiting
 

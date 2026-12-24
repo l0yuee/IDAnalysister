@@ -33,10 +33,16 @@ def only_32_bit_code() -> bool:
     import ida_segment
     import idautils
 
-    segments = [segment_info(ea) for ea in idautils.Segments()]
-    found = {_attribute(s, "bitness") for s in segments
-             if s is not None and _attribute(s, "type") in (ida_segment.SEG_CODE, ida_segment.SEG_NORM)}
-    return bool(found) and max(found) == 1
+    found = False
+    for ea in idautils.Segments():
+        segment = segment_info(ea)
+        if segment is None:
+            return False
+        if _attribute(segment, "type") in (ida_segment.SEG_CODE, ida_segment.SEG_NORM):
+            if _attribute(segment, "bitness") != 1:
+                return False
+            found = True
+    return found
 
 
 def _attribute(info, name: str) -> int:

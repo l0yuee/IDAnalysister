@@ -76,7 +76,7 @@ class _Substitution:
         elif isinstance(right.value, Unknown):
             value = right.value
         elif type(a) is int and type(b) is int:
-            value = operation.apply(a, b)
+            value = operation.apply(a, b, left.value, right.value)
         else:
             value = _unsupported("non-integer formula operand")
         frame.terms[token] = _Term(value, label)

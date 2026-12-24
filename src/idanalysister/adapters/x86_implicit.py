@@ -109,7 +109,7 @@ _KERNEL_ENTRIES = frozenset({"syscall", "sysenter", "int", "vmcall", "vmmcall", 
 
 #: Helpers through which compilers move the stack pointer by a run-time
 #: amount. (`__chkstk` of 64-bit code leaves it alone.)
-_STACK_ALLOCATORS = ("_alloca_probe", "_chkstk", "_alloca")
+_STACK_ALLOCATORS = frozenset({"alloca_probe", "alloca_probe_8", "alloca_probe_16", "chkstk", "alloca"})
 
 #: Operands that are written although IDA does not flag them.
 _UNFLAGGED_WRITES = {"lar": 0, "movdiri": 0, "ins": 0}
@@ -170,7 +170,8 @@ def enters_kernel(mnem: str) -> bool:
 def allocates_stack(function_name: str) -> bool:
     """Whether a 32-bit function of this name returns with the stack
     pointer lowered by the amount it was asked for."""
-    return function_name.lstrip("_").startswith(tuple(name.lstrip("_") for name in _STACK_ALLOCATORS))
+    name, sep, size = function_name.lstrip("_").partition("@")
+    return name in _STACK_ALLOCATORS and (not sep or size.isdigit())
 
 
 def is_no_op(mnem: str, same_register: bool, size: int, pointer_size: int, is_own_address: bool = False) -> bool:

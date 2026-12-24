@@ -110,8 +110,6 @@ def _run(
             if insn is None or insn.next_ea > end:
                 raise Stop("invalid instruction boundary", UnknownReason.ADAPTER_ERROR)
             if insn.is_call:
-                if insn.local_call_target is not None or insn.moves_stack_pointer:
-                    raise Stop("call with an unmodelled effect on this function's frame", UnknownReason.INDIRECT_CONTROL_FLOW)
                 execute_call(state, insn, summaries.get(direct_target(insn)))
             else:
                 if insn.is_control_transfer:
@@ -252,10 +250,10 @@ def trace(
             direct = direct_target(target)
             if direct is None and func_ea is None:
                 raise ValueError("func_ea is required for an indirect target")
-            if direct is not None and func_ea is not None and func_ea != direct:
+            if direct is not None and func_ea is not None and func_ea != direct and direct not in ex._stubs_of(func_ea):
                 raise ValueError("func_ea conflicts with direct target")
             if not target.is_call:
-                callee = direct if direct is not None else func_ea
+                callee = func_ea if func_ea is not None else direct
                 if ex.port.get_func_start(target_ea) == callee or ex.port.get_func_start(callee) not in (None, callee):
                     raise ValueError("a tail jump must target another function's entry")
         if func_ea is None:

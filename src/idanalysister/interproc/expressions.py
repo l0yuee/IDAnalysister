@@ -11,12 +11,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from idanalysister.core.bitslice import int_of
+from idanalysister.core.bitslice import computed, int_of
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.frame_model import STACK
 from idanalysister.core.insn_model import Instruction, Operand, OperandKind
 from idanalysister.core.state import AbstractState
-from idanalysister.core.values import ArgumentValue, Concrete, Unknown, ValueLattice, unknown
+from idanalysister.core.values import ArgumentValue, Concrete, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.interproc.models import FunctionSummary, ValueRelation, relation
 from idanalysister.interproc.session import AnalysisSession, failed_summary
 from idanalysister.interproc.summary import _FunctionWalk
@@ -52,7 +52,7 @@ class Formula:
             right += f" {sign} {abs(self.displacement)}"
         return f"({left} {_SYMBOLS[self.operation]} {right})"
 
-    def apply(self, a: int, b: int) -> Concrete:
+    def apply(self, a: int, b: int, left: ValueLattice, right: ValueLattice) -> Concrete:
         if self.operation == "lea":
             result = a + b * self.scale + self.displacement
         else:
@@ -64,7 +64,7 @@ class Formula:
                 "or": a | b,
                 "imul": a * b,
             }[self.operation]
-        return Concrete(result & ((1 << (8 * self.left.size)) - 1))
+        return computed(result & ((1 << (8 * self.left.size)) - 1), ValueKind.INT, left, right)
 
 
 @dataclass(frozen=True)
@@ -223,6 +223,7 @@ class _ExpressionWalk(_FunctionWalk):
             if (
                 not instr.is_pure_definition_of(0)
                 or src.segment_name
+                or src.address_size
                 or size == 1
                 or src.kind not in (OperandKind.MEM_PHRASE, OperandKind.MEM_DISPL)
                 or src.reg is None
@@ -265,7 +266,7 @@ class _ExpressionWalk(_FunctionWalk):
         op = Formula(name, left, right, scale, disp)
         x, y = int_of(left.value), int_of(right.value)
         if type(x) is int and type(y) is int:
-            return dst, op.apply(x, y)
+            return dst, op.apply(x, y, left.value, right.value)
         # Intern to let the existing fixpoint compare repeated expressions
         # without recursively expanding their potentially shared children.
         token = self.tokens.get(op)

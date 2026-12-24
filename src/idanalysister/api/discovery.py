@@ -68,7 +68,7 @@ class DiscoveryQueries:
 
     def discover_calls(
         self: ParamExtractor,
-        caller_ea: int,
+        caller_ea: int | str,
         *,
         signatures: Mapping[int, FunctionSpec] | None = None,
         analyze: bool = False,
@@ -81,6 +81,7 @@ class DiscoveryQueries:
         """Inspect reachable transfers originating in one caller, with bounded work."""
         from idanalysister.api.facade import _check_ea
 
+        caller_ea = self._address(caller_ea)
         _check_ea("caller_ea", caller_ea)
         _limit("max_sites", max_sites, 1, 65536)
         if type(include_direct) is not bool:

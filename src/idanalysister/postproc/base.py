@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import TraceRecorder, describe
 from idanalysister.core.values import ValueLattice, unknown
+from idanalysister.errors import WrongThreadError
 from idanalysister.logging_ import get_logger
 
 if TYPE_CHECKING:
@@ -92,6 +93,8 @@ class PostProcessorChain:
                     current = step.process(current, port)
                 if not isinstance(current, ValueLattice):
                     raise TypeError(f"expected ValueLattice, got {type(current).__name__}")
+            except WrongThreadError:
+                raise
             except Exception:
                 name = type(step).__name__
                 _logger.exception("Post-processor %s failed", name)

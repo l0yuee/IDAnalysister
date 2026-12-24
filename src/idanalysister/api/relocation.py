@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from idanalysister.api.checkpoints import SiteKey
 from idanalysister.api.fingerprints import label
 from idanalysister.api.results import ArgumentResult, CallSiteResult
+from idanalysister.core.bitslice import origins_of, with_origins
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import EvidenceStep, describe
 from idanalysister.core.values import Concrete, MemoryRef, Symbolic, Unknown, ValueKind, ValueLattice
@@ -170,15 +171,19 @@ class Relocation:
         if type(value) is MemoryRef:
             return MemoryRef(self._address(value.addr), self._value(value.value, depth + 1))
         if type(value) is Concrete:
+            moved = value
             if value.kind is ValueKind.POINTER and type(value.value) is int and value.value != 0:
-                return Concrete(self._address(value.value), ValueKind.POINTER)
+                moved = Concrete(self._address(value.value), ValueKind.POINTER)
             if value.kind is ValueKind.AGGREGATE and type(value.value) is AggregateValue:
                 obj = value.value
                 # Validate the whole input once, before expanding shared subtrees.
                 if not validated:
                     obj.as_tuple()
                 fields = tuple((key, self._value(part, depth + 1, validated=True)) for key, part in obj.items)
-                return Concrete(AggregateValue(obj.kind, fields), ValueKind.AGGREGATE)
+                moved = Concrete(AggregateValue(obj.kind, fields), ValueKind.AGGREGATE)
+            if value.from_memory is not None:
+                return with_origins(moved, tuple(self._address(addr) for addr in origins_of(value)))
+            return moved
         if type(value) is Unknown:
             return replace(value, detail=self._diagnostic(value.reason, value.detail))
         if type(value) is Symbolic and (match := _RETURN.fullmatch(value.expr)):

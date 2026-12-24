@@ -15,9 +15,9 @@ class MemoryQueries:
         request: MemoryRequest,
         *,
         summaries: Mapping[int, MemorySummary] | None = None,
-        convention: CallingConvention | None = None,
+        convention: CallingConvention | str | None = None,
         num_args: int | None = None,
-        func_ea: int | None = None,
+        func_ea: int | str | None = None,
         after_call: bool = False,
         max_steps: int | None = None,
         max_paths: int = 64,
@@ -30,9 +30,11 @@ class MemoryQueries:
         bindings. func_ea can supply an assumed indirect target. Declaration
         errors are exceptions, incomplete analysis is an explicit Unknown.
         """
+        from idanalysister.api.facade import _named
         from idanalysister.memory.engine import trace
 
         return trace(
-            self, target_ea, request, summaries=summaries, convention=convention, num_args=num_args,
-            func_ea=func_ea, after_call=after_call, max_steps=max_steps, max_paths=max_paths, max_bytes=max_bytes,
+            self, target_ea, request, summaries=summaries, convention=_named(convention), num_args=num_args,
+            func_ea=self._address(func_ea), after_call=after_call, max_steps=max_steps,
+            max_paths=max_paths, max_bytes=max_bytes,
         )

@@ -11,10 +11,10 @@ import struct
 from typing import TYPE_CHECKING
 
 from idanalysister.conventions.base import ArgSlot, SlotKind, split_size
-from idanalysister.core.bitslice import int_of, opaque
+from idanalysister.core.bitslice import computed, int_of, opaque
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.ida_types import ArgPart
-from idanalysister.core.values import Concrete, MemoryRef, Unknown, ValueKind, ValueLattice, unknown
+from idanalysister.core.values import MemoryRef, Unknown, ValueKind, ValueLattice, unknown
 from idanalysister.errors import ConventionError
 
 if TYPE_CHECKING:
@@ -55,6 +55,7 @@ def _assemble(
     port = resolver.port
     word = port.pointer_size()
     result = 0
+    sources = []
     seen = []
     for part in sorted(parts, key=lambda p: p.offset):
         if part.stack_offset is None:
@@ -87,7 +88,8 @@ def _assemble(
         if type(bits) is not int:
             return opaque(value, f"unresolved split argument at byte {part.offset}")
         result |= (bits & ((1 << (part.size * 8)) - 1)) << (part.offset * 8)
-    return Concrete(result)
+        sources.append(value)
+    return computed(result, ValueKind.INT, *sources)
 
 
 def resolve_wide_stack(resolver: BackwardResolver, ea: int, offset: int, size: int) -> ValueLattice:
@@ -116,7 +118,7 @@ def _floating(value: ValueLattice, size: int) -> ValueLattice:
     (number,) = struct.unpack("<f" if size == 4 else "<d", raw)
     if not math.isfinite(number):
         return _invalid("non-finite floating-point value")
-    return Concrete(number, ValueKind.FLOAT)
+    return computed(number, ValueKind.FLOAT, value)
 
 
 def resolve_special_slot(

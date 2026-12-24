@@ -59,13 +59,16 @@ def assess(arg: ArgumentResult) -> EvidenceLevel:
         return EvidenceLevel.UNKNOWN
     if type(leaf) is not Concrete:
         return EvidenceLevel.UNKNOWN
+    raw = _leaf(arg.raw_value)
     if arg.assumptions or arg.source in ("hexrays", "hexrays_fallback"):
+        return EvidenceLevel.ASSUMPTION_BASED
+    if arg.trace is not None and (leaf.from_memory is not None or type(raw) is Concrete and raw.from_memory is not None):
         return EvidenceLevel.ASSUMPTION_BASED
     if (
         arg.trace is None
         or arg.trace.truncated
         or not arg.is_unique
-        or type(_leaf(arg.raw_value)) is not Concrete
+        or type(raw) is not Concrete
         or arg.source != "raw"
     ):
         return EvidenceLevel.PARTIAL
@@ -77,6 +80,9 @@ def restrict(value: ValueLattice, recorder: TraceRecorder | None) -> ValueLattic
     if not value.is_known:
         return value
     if recorder is not None:
+        leaf = _leaf(value)
+        if type(leaf) is Concrete and leaf.from_memory is not None:
+            recorder.assume("static_memory_snapshot", recorder.current_ea)
         trace = recorder.finish()
         if trace.is_complete and not trace.truncated and not trace.assumptions and len(trace.candidates) == 1:
             return value

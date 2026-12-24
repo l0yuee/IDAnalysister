@@ -137,13 +137,10 @@ FASTCALL, THISCALL, MS_X64, SYSV_X64`):
 `num_args` is required here — a template alone has no way to know how many
 arguments a specific call actually has.
 
-The function can also be given by name, and a built-in template by the name
-of its convention: `extractor.extract_calls("CreateFileA", "stdcall", 7)`. This works
-wherever a method takes `func_ea`, and for the targets of a batch. A
-misspelled name raises a `ValueError` that suggests similar ones.
+For a named function and a built-in convention, use `extractor.extract_calls("CreateFileA", "stdcall", 7)`.
+This also works for `func_ea` in path, memory and function summary queries, for the caller in `discover_calls` and for ordinary and incremental batch targets. A single string denotes one target. A `BatchTarget` may have its own function and convention names. Unresolved or ambiguous names raise `ValueError` and may include suggestions. Supply an exact decorated name or address if several declarations match. Keep instruction addresses and signature map keys numeric.
 
-Calls that go through a jump stub, as for many imports, are listed as calls
-of the function itself.
+Calls through verified jump stubs are listed under the destination. A trace records the first stub in a `jump_stub` event. An uncalled stub keeps its own jump even when another stub or a direct call reaches the same destination. See [audit examples](audit-2.0.1.md).
 
 "Pushed" describes where the argument ends up, not the instruction that put
 it there. `CDECL` also finds arguments stored with `mov [esp+N], ...` (older

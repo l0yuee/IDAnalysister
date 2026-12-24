@@ -18,6 +18,7 @@ from idanalysister.api.results import (
     ArgumentResult, ArgumentTrackingResult, BatchFailure, BatchReport, CallSiteResult, ExtractionReport,
 )
 from idanalysister.conventions.base import EntrySlot
+from idanalysister.core.bitslice import origins_of
 from idanalysister.core.diagnostics import UnknownReason
 from idanalysister.core.evidence import ArgumentTrace
 from idanalysister.core.tracking import ArgumentAccess, TrackedLocation
@@ -85,12 +86,18 @@ def _payload(value: Concrete):
     raise TypeError("Concrete.value must be a JSON scalar, bytes or bytearray")
 
 
+def _include_sources(record: dict, value: Concrete) -> None:
+    if value.from_memory is not None:
+        record["memory_origins"] = [_address(ea) for ea in origins_of(value)]
+
+
 def _field_kinds(data: AggregateValue) -> list:
     # Keep the v1 payload readable. Explicit keys survive JSON object
     # reordering, and a field's kind need not describe its storage type.
     declarations = []
     for key, field in data.items:
         item = dict(key=key, kind=field.kind.name)
+        _include_sources(item, field)
         if type(field.value) is AggregateValue:
             item["fields"] = _field_kinds(field.value)
         elif type(field.value) is int and abs(field.value) > _MAX_SAFE_INTEGER:
@@ -104,6 +111,7 @@ def _value(value: ValueLattice, depth: int = 0) -> dict:
         if type(value.kind) is not ValueKind:
             raise TypeError("expected a ValueKind")
         result = {"type": "Concrete", "kind": value.kind.name, "value": _payload(value)}
+        _include_sources(result, value)
         if type(value.value) is AggregateValue:
             result["field_kinds"] = _field_kinds(value.value)
         if type(value.value) is int and value.kind is not ValueKind.POINTER and abs(value.value) > _MAX_SAFE_INTEGER:

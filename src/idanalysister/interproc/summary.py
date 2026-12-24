@@ -21,6 +21,7 @@ from idanalysister.core.insn_model import Instruction, OperandKind
 from idanalysister.core.merge import join_all
 from idanalysister.core.state import AbstractState
 from idanalysister.core.values import ArgumentValue, Concrete, Unknown, ValueLattice, unknown
+from idanalysister.core.x86_model import only_pushes_its_address, runs_part_of_own_function
 from idanalysister.interproc.models import CallRelation, FunctionSummary, ValueRelation, relation
 from idanalysister.interproc.transport import special, transport
 from idanalysister.locators.register_locators import MovRegImmLocator
@@ -91,6 +92,9 @@ class _FramePort:
             if self.port.get_sp_delta(entry.start_ea, instr.ea) is not None:
                 break
             self.deltas[instr.ea] = delta
+            if only_pushes_its_address(instr):
+                delta -= word
+                continue
             if instr.is_call:
                 target = _direct(instr)
                 calls += 1
@@ -318,7 +322,9 @@ class _FunctionWalk(ForwardSymbolicEngine):
         if new and len(self.calls) >= _MAX_CALLS:
             self.failure = unknown(UnknownReason.BUDGET_EXCEEDED, "call site limit")
             return self.failure
-        if target is None or (target != self.ea and self.cfg.block_containing(target) is not None):
+        if target is None or runs_part_of_own_function(instr) or (
+            target != self.ea and self.cfg.block_containing(target) is not None
+        ):
             failure = unknown(UnknownReason.INDIRECT_CONTROL_FLOW, "indirect or unsupported transfer")
             self.calls[instr.ea] = CallRelation(instr.ea, target, (), tail, failure)
             return failure
@@ -342,12 +348,14 @@ class _FunctionWalk(ForwardSymbolicEngine):
         return ArgumentValue(f"ret({instr.ea:#x})", token, called.return_size, called.return_size)
 
     def _apply_call(self, instr: Instruction, state: AbstractState, func_ea: int) -> AbstractState:
+        if only_pushes_its_address(instr):
+            return super()._apply_call(instr, state, func_ea)
         target = _direct(instr)
         result = self._observe_call(instr, target, state)
         if self.failure is not None:
             return state
         state = super()._apply_call(instr, state, func_ea)
-        if self.retreg is not None:
+        if self.retreg is not None and all(reg != self.retreg for reg, _ in instr.call_results):
             if isinstance(result, ArgumentValue):
                 state.seed_argument(self.retreg, result)
             else:
@@ -361,7 +369,7 @@ class _FunctionWalk(ForwardSymbolicEngine):
             # uses System V or the ABI is not known.
             for name in ("rsi", "rdi"):
                 reg = self.port.register_by_name(name)
-                if reg is not None:
+                if reg is not None and all(written != reg for written, _ in instr.call_results):
                     state.invalidate_register(reg, UnknownReason.INDIRECT_CONTROL_FLOW)
         top = self._stack_top(instr, self.ea)
         if top is None or called is None or not called.stack_complete:
